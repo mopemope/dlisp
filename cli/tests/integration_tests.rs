@@ -123,6 +123,91 @@ fn repl_has_no_script_arguments() {
 }
 
 #[test]
+fn repl_evaluates_multiline_input_once_and_records_one_history_entry_per_submission() {
+    let state = TempDir::new().unwrap();
+    let form = "(progn ; wrong ] } and \" in a comment\n  (print \"once\")\n  (= \"[(;\n)]\" \"[(;\n)]\"))";
+    let form = format!("{form} ; trailing )");
+    let quoted = "' ; a reader prefix continues after this comment ]\n  (7 8)";
+    dlisp_cmd()
+        .env("XDG_STATE_HOME", state.path())
+        .write_stdin(format!("; [ comment only\n{form}\n{quoted}\n"))
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("once\n").count(1))
+        .stdout(predicate::str::contains("=> true\n"))
+        .stdout(predicate::str::contains("=> (7 8)\n"))
+        .stderr("");
+
+    let mut editor = rustyline::DefaultEditor::new().unwrap();
+    editor
+        .load_history(&state.path().join("dlisp/history.txt"))
+        .unwrap();
+    assert_eq!(
+        editor.history().into_iter().collect::<Vec<_>>(),
+        ["; [ comment only", form.as_str(), quoted]
+    );
+}
+
+#[test]
+fn repl_reports_mismatched_delimiters_and_unfinished_eof_without_evaluating_the_prefix() {
+    let state = TempDir::new().unwrap();
+    dlisp_cmd()
+        .env("XDG_STATE_HOME", state.path())
+        .write_stdin(")\n(print \"discarded\") (list\n ]\n(+ 4 5)\n(print \"unfinished\") '\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("=> 9\n"))
+        .stdout(predicate::str::contains("discarded").not())
+        .stdout(predicate::str::contains("unfinished").not())
+        .stderr(predicate::str::contains("<repl>:1:1: Parse Error:"))
+        .stderr(predicate::str::contains("<repl>:2:2: Parse Error:"))
+        .stderr(predicate::str::contains(" ]\n ^"))
+        .stderr(predicate::str::contains("<repl>:1:23: Parse Error:"))
+        .stderr(predicate::str::contains("end of input"));
+}
+
+#[test]
+fn file_and_compile_parse_diagnostics_report_utf8_source_and_keep_exit_status() {
+    let (_dir, script, output) =
+        write_temp_script("構文 error", "(print \"discarded\")\r\n(list \"猫\" ]\r\n");
+    let location = format!("{}:2:11: Parse Error:", script.display());
+    for compile in [false, true] {
+        let mut cmd = dlisp_cmd();
+        if compile {
+            cmd.arg("compile");
+        }
+        cmd.arg(&script);
+        if compile {
+            cmd.arg("-o").arg(&output);
+        }
+        cmd.assert()
+            .code(1)
+            .stdout("")
+            .stderr(predicate::str::contains(location.as_str()))
+            .stderr(predicate::str::contains("(list \"猫\" ]\n           ^"));
+    }
+    assert!(!output.exists());
+    assert!(!script.with_extension("o").exists());
+}
+
+#[test]
+fn file_and_compiled_execution_accept_a_multiline_reader_prefix() {
+    let (_dir, script, output) = write_temp_script(
+        "multiline_quote",
+        "(defun main () (print (car '\n ; quoted list below\n (5 9))))",
+    );
+    dlisp_cmd().arg(&script).assert().success().stdout("5\n");
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+    Command::new(&output).assert().success().stdout("5\n");
+}
+
+#[test]
 fn write_file_does_not_truncate_nul_in_compiled_string_literals() {
     let (dir, script, output) = write_temp_script(
         "nul_string",

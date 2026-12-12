@@ -6,6 +6,8 @@ edition = "2021"
 [dependencies]
 dlisp-core = { path = "../core" }
 rustyline = { workspace = true }
+chumsky = { workspace = true }
+unicode-width = "0.2"
 anyhow = { workspace = true }
 dirs = { workspace = true }
 tracing = { workspace = true }

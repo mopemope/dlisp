@@ -1,5 +1,6 @@
 mod compile;
 mod config;
+mod diagnostics;
 mod repl;
 
 // Rustyline temporarily changes the process-wide umask while saving history.
@@ -9,6 +10,7 @@ static TEST_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 use clap::{Parser, Subcommand};
 use config::setup_logging;
+use diagnostics::report_parse_errors;
 use dlisp_core::ast::Value;
 use dlisp_core::builtins::sys::init_script_args;
 use dlisp_core::forms::require::normalize_source_dir;
@@ -133,8 +135,8 @@ async fn main() -> anyhow::Result<()> {
 
                         Ok(())
                     }
-                    Err(e) => {
-                        eprintln!("\x1b[31mParse Error:\x1b[0m {:?}", e);
+                    Err(errors) => {
+                        report_parse_errors(file.display(), &content, &errors);
                         std::process::exit(1);
                     }
                 }

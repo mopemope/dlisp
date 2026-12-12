@@ -3,6 +3,8 @@ use dlisp_core::parser::parse;
 
 #[test]
 fn test_parse_comments() {
+    assert!(parse(" ; a comment with ] and \"").unwrap().is_empty());
+
     // Comment on its own line
     let src = "
         ; this is a comment
@@ -24,5 +26,27 @@ fn test_parse_comments() {
     let list = &vals3[0];
     if let Value::List(v) = list {
         assert_eq!(v.len(), 3); // +, 1, 2
+    }
+}
+
+#[test]
+fn test_reader_prefixes_continue_across_whitespace_and_comments() {
+    for prefix in ["'", "`", ",", ",@"] {
+        let expected = parse(&format!("{prefix}(a)")).unwrap();
+        for separator in ["\n  ", "\n ; comment with ] and \"\n  "] {
+            assert_eq!(parse(&format!("{prefix}{separator}(a)")).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn test_comments_in_empty_collections() {
+    for (open, close) in [('(', ')'), ('[', ']'), ('{', '}')] {
+        let expected = parse(&format!("{open}{close}")).unwrap();
+        assert_eq!(parse(&format!("{open}\n {close}")).unwrap(), expected);
+        assert_eq!(
+            parse(&format!("{open} ; comment with {close}\n {close}")).unwrap(),
+            expected
+        );
     }
 }

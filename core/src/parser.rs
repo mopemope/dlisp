@@ -184,27 +184,25 @@ pub fn parser<'src>() -> impl Parser<'src, &'src str, Vec<Value>, extra::Err<Ric
         .padded();
 
     recursive(|expr| {
-        let list = expr
-            .clone()
-            .padded()
-            .repeated()
-            .collect()
-            .delimited_by(just('('), just(')'))
-            .map(Value::List);
-
-        let vector = expr
-            .clone()
-            .padded()
-            .repeated()
-            .collect()
-            .delimited_by(just('['), just(']'))
-            .map(Value::Vector);
-
-        let map = expr
+        let items = expr
             .clone()
             .padded()
             .repeated()
             .collect::<Vec<Value>>()
+            .padded_by(comment.repeated())
+            .padded();
+
+        let list = items
+            .clone()
+            .delimited_by(just('('), just(')'))
+            .map(Value::List);
+
+        let vector = items
+            .clone()
+            .delimited_by(just('['), just(']'))
+            .map(Value::Vector);
+
+        let map = items
             .delimited_by(just('{'), just('}'))
             .try_map(|vec, span| {
                 if vec.len() % 2 != 0 {
@@ -221,20 +219,21 @@ pub fn parser<'src>() -> impl Parser<'src, &'src str, Vec<Value>, extra::Err<Ric
                 }
             });
 
+        let reader_operand = expr.padded();
         let quoted = just('\'')
-            .ignore_then(expr.clone())
+            .ignore_then(reader_operand.clone())
             .map(|v| Value::List(vec![Value::Symbol("quote".to_string()), v]));
 
         let backquoted = just('`')
-            .ignore_then(expr.clone())
+            .ignore_then(reader_operand.clone())
             .map(|v| Value::List(vec![Value::Symbol("backquote".to_string()), v]));
 
         let unquote_spliced = just(",@")
-            .ignore_then(expr.clone())
+            .ignore_then(reader_operand.clone())
             .map(|v| Value::List(vec![Value::Symbol("unquote-splicing".to_string()), v]));
 
         let unquoted = just(',')
-            .ignore_then(expr.clone())
+            .ignore_then(reader_operand)
             .map(|v| Value::List(vec![Value::Symbol("unquote".to_string()), v]));
 
         // Order matters: float before int, boolean/nil before symbol if strictly overlapping,
@@ -257,10 +256,11 @@ pub fn parser<'src>() -> impl Parser<'src, &'src str, Vec<Value>, extra::Err<Ric
         ))
         .padded_by(comment.repeated()) // parsing comments trailing/surrounding values
     })
-    .padded_by(comment.repeated())
     .padded()
     .repeated()
     .collect()
+    .padded_by(comment.repeated())
+    .padded()
     .then_ignore(end())
 }
 

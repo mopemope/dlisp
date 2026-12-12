@@ -1,3 +1,4 @@
+use crate::diagnostics::report_parse_errors;
 use dlisp_core::compiler::{AOTCompiler, CompilerOptions, OptimizationLevel};
 use dlisp_core::parser::parse;
 use std::fs;
@@ -143,8 +144,8 @@ pub async fn compile_file(
                 }
             }
         }
-        Err(e) => {
-            eprintln!("\x1b[31mParse Error:\x1b[0m {:?}", e);
+        Err(errors) => {
+            report_parse_errors(file.display(), &content, &errors);
             std::process::exit(1);
         }
     }

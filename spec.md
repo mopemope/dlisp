@@ -83,6 +83,7 @@
 ## 評価補助とメタプログラミング
 - `quote` は値を評価せずに返す
 - `'expr` は `quote` の糖衣構文
+- 引用接頭辞（`'`、バッククォート、`,`、`,@`）と後続の式の間には空白、改行、コメントを書ける
 - backquote 系は macro 展開系の処理で扱う
 - `macroexpand` は macro の展開結果を確認する
 - `eval` は式を再評価する
@@ -143,7 +144,8 @@
   (〜400ネストで overflow、256 は安全側)より低く設定されている。小スタックスレッドに
   埋め込む場合は環境変数 `DLISP_MAX_EVAL_DEPTH`、または `Interpreter::max_eval_depth`
   を小さく設定すること
-- 終了コード:`dlisp file.lisp` (REPL / JIT path) と `dlisp compile` は成功で `0`、
+- `dlisp file.lisp` (interpreter / JIT) と `dlisp compile` は成功で `0`、
   パースエラー / 評価エラー / コンパイルエラーで `1`、コマンドライン引数の誤り (clap) で `2`。
   AOT バイナリの未捕捉 throw は `1`。内部異常 (未移行の FFI 型エラーの abort 等) は非ゼロで死ぬが
   コードは安定しない
+- REPL は入力途中の構文エラーから回復する。式が未完成のまま EOF に達した場合は位置を表示し、終了コード `0` で終了する

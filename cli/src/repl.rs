@@ -1,4 +1,6 @@
 use crate::config::get_history_path;
+use crate::diagnostics::report_parse_errors;
+use chumsky::error::RichReason;
 use dlisp_core::interpreter::{default_env, Interpreter};
 use dlisp_core::parser::parse;
 use rustyline::error::ReadlineError;
@@ -16,20 +18,25 @@ pub async fn run_repl() -> anyhow::Result<()> {
 
     let env = default_env();
     let mut interpreter = Interpreter::new();
+    let mut pending = String::new();
 
     println!("Welcome to dlisp v0.1.0");
     loop {
-        let readline = rl.readline("🐕️> ");
-        match readline {
+        let prompt = if pending.is_empty() {
+            "🐕️> "
+        } else {
+            "... "
+        };
+        match rl.readline(prompt) {
             Ok(line) => {
-                rl.add_history_entry(line.as_str())?;
-
-                if line.trim().is_empty() {
-                    continue;
+                if !pending.is_empty() {
+                    pending.push('\n');
                 }
+                pending.push_str(&line);
 
-                match parse(&line) {
+                match parse(&pending) {
                     Ok(vals) => {
+                        rl.add_history_entry(pending.as_str())?;
                         for val in vals {
                             match interpreter.eval(val, &mut env.clone()).await {
                                 Ok(res) => println!("=> {}", res),
@@ -37,18 +44,37 @@ pub async fn run_repl() -> anyhow::Result<()> {
                             }
                         }
                     }
-                    Err(errs) => {
-                        for e in errs {
-                            println!("Parse Error: {:?}", e);
-                        }
+                    Err(errors)
+                        if errors.iter().all(|error| {
+                            error.span().start == pending.len()
+                                && matches!(
+                                    error.reason(),
+                                    RichReason::ExpectedFound { found: None, .. }
+                                )
+                        }) =>
+                    {
+                        continue;
+                    }
+                    Err(errors) => {
+                        rl.add_history_entry(pending.as_str())?;
+                        report_parse_errors("<repl>", &pending, &errors);
                     }
                 }
+                pending.clear();
             }
             Err(ReadlineError::Interrupted) => {
                 println!("CTRL-C");
-                break;
+                if pending.is_empty() {
+                    break;
+                }
+                pending.clear();
             }
             Err(ReadlineError::Eof) => {
+                if !pending.is_empty() {
+                    if let Err(errors) = parse(&pending) {
+                        report_parse_errors("<repl>", &pending, &errors);
+                    }
+                }
                 println!("CTRL-D");
                 break;
             }
