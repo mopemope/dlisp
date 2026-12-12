@@ -104,9 +104,12 @@ pub unsafe extern "C" fn dlisp_string_append(
     b: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
-        if (*a).type_ != ValueType::String || (*b).type_ != ValueType::String {
-            eprintln!("Type Error: string-append requires strings");
-            std::process::abort();
+        if a.is_null()
+            || b.is_null()
+            || (*a).type_ != ValueType::String
+            || (*b).type_ != ValueType::String
+        {
+            return raise_message("string-append requires string arguments");
         }
         let s1 = CStr::from_ptr((*a).payload.str_val).to_string_lossy();
         let s2 = CStr::from_ptr((*b).payload.str_val).to_string_lossy();

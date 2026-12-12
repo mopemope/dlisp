@@ -283,6 +283,19 @@ fn substring_rejects_bad_indices_and_types_without_losing_side_effects() {
 }
 
 #[test]
+fn string_append_checks_every_argument_after_evaluation() {
+    run_string_case(
+        r#"(print (try (string-append 42) (catch e (error-value e))))
+           (print (try (string-append "a" 2 (print "once")) (catch e :type)))
+           (print (try (string-append nil (throw :stop) (print :skipped)) (catch e (error-value e))))
+           (print (= (string-append) ""))
+           (print (string-append "東京"))
+           (print (string-append "a" "b" "c"))"#,
+        "string-append requires string arguments\nonce\n:type\n:stop\ntrue\n東京\nabc\n",
+    );
+}
+
+#[test]
 fn string_split_preserves_earlier_elements_across_collections() {
     let input = (0..10_000)
         .map(|i| format!("p{i}"))
