@@ -25,5 +25,8 @@ jobs:
       - name: Static gate (fmt / clippy / surface / codegen parity / doc refs)
         run: bash scripts/check.sh
 
+      - name: Build the static runtime for AOT tests
+        run: cargo build --locked -p dlisp_runtime
+
       - name: Workspace tests
         run: cargo test --workspace --quiet
