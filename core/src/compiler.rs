@@ -201,7 +201,13 @@ impl AOTCompiler {
                         rest_param.clone(),
                     );
                 }
+                // A later setq reserves a global slot even for calls that
+                // precede the assignment. Populate it at the definition.
+                let needs_binding = self.codegen.global_variables.contains_key(&name);
                 functions.push((name, arg_names, rest_param, body.to_vec()));
+                if needs_binding {
+                    init_exprs.push(expr);
+                }
                 continue;
             }
 

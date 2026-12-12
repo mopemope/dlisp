@@ -762,6 +762,11 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             && let Some(Value::Symbol(op)) = list.first()
         {
             return match op.as_str() {
+                "defun" if let Some(Value::Symbol(name)) = list.get(1) => {
+                    let function = self.resolve_global_function(name)?;
+                    self.assign_symbol(name, function)?;
+                    Ok(function)
+                }
                 "defvar" => self.compile_defvar(list),
                 "setq" => self.compile_setq(list),
                 _ => self.compile_expr(expr),

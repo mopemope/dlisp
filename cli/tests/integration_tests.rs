@@ -636,6 +636,41 @@ fn captured_assignments_cannot_initialize_skipped_globals() {
 }
 
 #[test]
+fn top_level_setq_preserves_the_existing_function_until_assignment() {
+    let (_dir, script, output) = write_temp_script(
+        "rebind",
+        r#"(defun f (n &rest extra) (+ n (count extra)))
+           (print (f 2 3))
+           (defvar original f)
+           (defvar current (lambda () (f 1)))
+           (print (current))
+           (setq f (let ((prev f)) (lambda (x) (+ (prev x) 10))))
+           (print (f 2))
+           (print (current))
+           (print (original 3 4 5))"#,
+    );
+    let expected = "3\n1\n12\n11\n5\n";
+    dlisp_cmd()
+        .arg(&script)
+        .assert()
+        .success()
+        .stdout(expected)
+        .stderr("");
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+    Command::new(&output)
+        .assert()
+        .success()
+        .stdout(expected)
+        .stderr("");
+}
+
+#[test]
 fn top_level_setq_can_replace_existing_functions() {
     let (_dir, script, output) = write_temp_script(
         "rebind",
