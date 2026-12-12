@@ -567,21 +567,25 @@ fn compile_substring<M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
     list: &[Value],
 ) -> Result<IrValue, String> {
-    if list.len() != 4 {
-        return Err("substring requires exactly 3 arguments".to_string());
+    let mut args = Vec::new();
+    for expr in &list[1..] {
+        args.push(ctx.compile_expr(expr)?);
+        ensure_open_block(ctx);
     }
-    let s_val = ctx.compile_expr(&list[1])?;
-    let start_val = ctx.compile_expr(&list[2])?;
-    let end_val = ctx.compile_expr(&list[3])?;
+    if args.len() != 3 {
+        let message = ctx.compile_expr(&Value::String(
+            "substring requires exactly 3 arguments (string start end)".into(),
+        ))?;
+        super::try_catch::throw_value(ctx, message);
+        ensure_open_block(ctx);
+        return ctx.make_nil();
+    }
 
     let local_func = ctx
         .module
         .declare_func_in_func(ctx.builtins.funcs.dlisp_substring, ctx.builder.func);
-    let call = ctx
-        .builder
-        .ins()
-        .call(local_func, &[s_val, start_val, end_val]);
-    Ok(ctx.builder.inst_results(call)[0])
+    let call = ctx.builder.ins().call(local_func, &args);
+    ctx.escape_on_thrown(ctx.builder.inst_results(call)[0])
 }
 
 fn compile_hash_map<M: Module>(

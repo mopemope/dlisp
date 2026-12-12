@@ -1,7 +1,7 @@
 use std::ffi::CStr;
 
 use crate::constructors::dlisp_make_int;
-use crate::errors::gc_string;
+use crate::errors::{gc_string, raise_message};
 use crate::value::{DlispValue, ValueType};
 
 /// # Safety
@@ -67,21 +67,28 @@ pub unsafe extern "C" fn dlisp_substring(
     end_val: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
-        if (*s_val).type_ != ValueType::String
-            || (*start_val).type_ != ValueType::Int
-            || (*end_val).type_ != ValueType::Int
-        {
-            eprintln!("Type Error: substring requires string, int, int");
-            std::process::abort();
+        if s_val.is_null() || (*s_val).type_ != ValueType::String {
+            return raise_message("substring first argument must be a string");
         }
-        let c_str = CStr::from_ptr((*s_val).payload.str_val);
-        let s = c_str.to_string_lossy();
-        let start = (*start_val).payload.int_val as usize;
-        let end = (*end_val).payload.int_val as usize;
-
+        if start_val.is_null() || (*start_val).type_ != ValueType::Int {
+            return raise_message("substring start must be an integer");
+        }
+        let Ok(start) = usize::try_from((*start_val).payload.int_val) else {
+            return raise_message("substring start must be non-negative");
+        };
+        if end_val.is_null() || (*end_val).type_ != ValueType::Int {
+            return raise_message("substring end must be an integer");
+        }
+        let Ok(end) = usize::try_from((*end_val).payload.int_val) else {
+            return raise_message("substring end must be non-negative");
+        };
+        let s = CStr::from_ptr((*s_val).payload.str_val).to_string_lossy();
         let chars: Vec<char> = s.chars().collect();
-        if start > chars.len() || end > chars.len() || start > end {
-            return gc_string("");
+        if start > end || end > chars.len() {
+            return raise_message(&format!(
+                "substring index out of bounds: start={start}, end={end}, length={}",
+                chars.len()
+            ));
         }
 
         let sub: String = chars[start..end].iter().collect();
