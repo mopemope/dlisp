@@ -131,7 +131,8 @@
 - `(json-parse text)` は JSON 文書を読み取る。`(json-stringify value)` は対応する値を余分な空白のない JSON 文字列に変換する。いずれも引数は一つで、interpreter / JIT / AOT で利用できる
 - JSON の null は `nil`、真偽値は Bool、文字列は String、配列は Vector、オブジェクトは String キーを持つ Map に対応する。オブジェクトに同じキーが複数ある場合は最後の値を使う
 - 小数点や指数表記のある数値は有限の Float、それ以外の数値は符号付き 64 ビット整数として読み取る。範囲外の整数、無限大、NaN はエラーとなる
-- 配列とオブジェクトの入れ子は合計 128 層まで。文字列とキーに含まれる NUL、String 以外の Map キー、List などの対応外の値、不正な JSON は `try` で捕捉できる
+- 配列とオブジェクトの入れ子は合計 128 層まで。String 以外の Map キー、List などの対応外の値、不正な JSON は `try` で捕捉できる
+- JSON 入力の文字列やキーにある `\u0000` と、変換時に検出された NUL は `try` で捕捉できる。DLisp ソースの文字列リテラルに生の NUL を直接含めると、AOT ではコンパイル時にエラーになる
 - `json-parse` と `json-stringify` も、ユーザー定義が組み込みの束縛より優先される
 
 ## JIT / AOT
