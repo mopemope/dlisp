@@ -613,6 +613,17 @@ mod tests {
                (let ((select (lambda (ignored result) result))) (select (lambda () 7) 31)))
              (defun returned-closure () (choose 17 (lambda () 7)))
              (defun callback-number () (let ((f (lambda () 43))) (f)))
+             (defun branch-return ()
+               (let ((v nil)) (if true (setq v (lambda () 7)) nil) v))
+             (defun captured-return ()
+               (let* ((x nil) (read-x (lambda () x))) (setq x (lambda () 7)) (read-x)))
+             (defun branch-number ()
+               (let ((v 0)) (if true (setq v 53) (setq v 59)) v))
+             (defun captured-number ()
+               (let* ((x nil) (ignored (setq x 61)) (read-x (lambda () x))) (read-x)))
+             (defun shadowed-number ()
+               (let* ((x 67) (read-x (lambda () x)))
+                 (let ((x nil)) (if true (setq x (lambda () 7)) nil) (read-x))))
              (defun condition-number () (cond ((lambda () 7) 37)))
              (defun loop-number ()
                (loop [value 0 ignored nil n 0]
@@ -630,6 +641,11 @@ mod tests {
             ("local-ignored-closure", Some(31)),
             ("returned-closure", None),
             ("callback-number", Some(43)),
+            ("branch-return", None),
+            ("captured-return", None),
+            ("branch-number", Some(53)),
+            ("captured-number", Some(61)),
+            ("shadowed-number", Some(67)),
             ("condition-number", Some(37)),
             ("loop-number", Some(4)),
             ("catch-number", Some(47)),
@@ -654,5 +670,26 @@ mod tests {
                 );
             }
         }
+
+        interpreter
+            .eval(
+                parse(
+                    "(defun updated-number ()
+                          (let* ((x nil) (read-x (lambda () x))) (setq x 73) (read-x)))",
+                )
+                .unwrap()
+                .remove(0),
+                &mut env,
+            )
+            .await
+            .unwrap();
+        let Some(Value::UserFunc {
+            jit_code: Some(code),
+            ..
+        }) = env.borrow().get("updated-number")
+        else {
+            panic!("updated-number must compile");
+        };
+        assert!(!interpreter.jit.returns_closure(code));
     }
 }

@@ -137,7 +137,8 @@ fn closure_arguments_match_cli_and_aot_output() {
     fs::write(
         &source,
         r#"(defun pass-through (x) x)
-           (defun make-probe () (print "once") (pass-through (lambda () 7)))
+           (defun pass-branch (x) (let ((v nil)) (if true (setq v x) nil) v))
+           (defun make-probe () (print "once") (pass-branch (lambda () 7)))
            (defun call-it (f x) (f x))
            (defun make-indirect () (call-it pass-through (lambda () 13)))
            (defun make-local ()
@@ -167,6 +168,27 @@ fn closure_arguments_match_cli_and_aot_output() {
     assert_parity(name, &interpreted, &compiled);
     assert_eq!(compiled.stdout, "once\n7\n13\n17\n19\n13\n23\n");
     assert_eq!(compiled.code, 0);
+}
+
+#[test]
+fn cli_returns_closure_from_updated_capture() {
+    let dir = tempfile::tempdir().expect("failed to create source directory");
+    let source = dir.path().join("updated_capture.lisp");
+    fs::write(
+        &source,
+        r#"(defun make ()
+             (print "once")
+             (let* ((x nil) (read-x (lambda () x)))
+               (setq x (lambda () 7))
+               (read-x)))
+           (let ((f (make))) (print (f)))"#,
+    )
+    .unwrap();
+    cargo_bin_cmd!("dlisp")
+        .arg(&source)
+        .assert()
+        .success()
+        .stdout("once\n7\n");
 }
 
 #[test]

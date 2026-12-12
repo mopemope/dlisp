@@ -1,7 +1,7 @@
 use super::is_codegen_special_form;
 use crate::ast::Value;
 use crate::environment::Environment;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -40,7 +40,74 @@ impl Source {
 }
 
 type Sources = HashSet<Source>;
-type Bindings<'a> = HashMap<&'a str, ClosureInfo>;
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum BindingId<'a> {
+    Local(*const u8),
+    Global(&'a str),
+}
+
+#[derive(Clone, Default)]
+struct Bindings<'a> {
+    names: HashMap<&'a str, BindingId<'a>>,
+    values: HashMap<BindingId<'a>, ClosureInfo>,
+}
+
+impl<'a> Bindings<'a> {
+    fn id(&self, name: &'a str) -> BindingId<'a> {
+        self.names
+            .get(name)
+            .copied()
+            .unwrap_or(BindingId::Global(name))
+    }
+
+    fn get(&self, name: &'a str) -> Option<&ClosureInfo> {
+        self.values.get(&self.id(name))
+    }
+
+    fn bind(&mut self, declaration: &'a str, info: ClosureInfo) {
+        // Each declaration in the analyzed syntax has a distinct identity,
+        // including two declarations of the same name in sequential scopes.
+        let id = BindingId::Local(declaration.as_ptr());
+        self.names.insert(declaration, id);
+        self.values.insert(id, info);
+    }
+
+    fn bind_pattern(&mut self, pattern: &'a Value, info: ClosureInfo) {
+        match pattern {
+            Value::Symbol(name) if name != "&rest" => self.bind(name, info),
+            Value::List(items) => {
+                let info = ClosureInfo {
+                    value: info.value.clone(),
+                    callback_result: info.value,
+                    ..ClosureInfo::default()
+                };
+                for item in items {
+                    self.bind_pattern(item, info.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn leave_scope(&mut self, scope: Self) {
+        for (id, info) in scope.values {
+            if matches!(id, BindingId::Global(_)) || self.values.contains_key(&id) {
+                self.values.insert(id, info);
+            }
+        }
+    }
+
+    fn join(&mut self, branch: Self) -> bool {
+        let mut changed = false;
+        for (id, info) in branch.values {
+            if matches!(id, BindingId::Global(_)) || self.values.contains_key(&id) {
+                changed |= self.values.entry(id).or_default().join(info);
+            }
+        }
+        changed
+    }
+}
 
 /// A compiled result can contain a closure directly, or get one from an
 /// argument or callback. Each lambda has distinct parameter IDs, so its
@@ -54,8 +121,8 @@ struct ClosureReturn {
 }
 
 impl ClosureReturn {
-    fn captured_sources(&self) -> Sources {
-        self.sources
+    fn captured_sources(&self, sources: &Sources) -> Sources {
+        sources
             .iter()
             .copied()
             .filter(|source| {
@@ -71,13 +138,49 @@ impl ClosureReturn {
 struct ClosureInfo {
     value: Sources,
     callback_result: Sources,
+    callback_thrown: Sources,
     signature: Option<ClosureReturn>,
+}
+
+impl ClosureInfo {
+    fn callable(signature: Option<ClosureReturn>) -> Self {
+        Self {
+            value: Sources::from([Source::Closure]),
+            callback_result: signature
+                .as_ref()
+                .map(|signature| signature.captured_sources(&signature.sources))
+                .unwrap_or_default(),
+            callback_thrown: signature
+                .as_ref()
+                .map(|signature| signature.captured_sources(&signature.thrown))
+                .unwrap_or_default(),
+            signature,
+        }
+    }
+
+    fn join(&mut self, other: Self) -> bool {
+        let previous = self.value.len() + self.callback_result.len() + self.callback_thrown.len();
+        self.value.extend(other.value);
+        self.callback_result.extend(other.callback_result);
+        self.callback_thrown.extend(other.callback_thrown);
+        let signature_changed = self.signature.is_some() && self.signature != other.signature;
+        if signature_changed {
+            self.signature = None;
+        }
+        signature_changed
+            || previous
+                != self.value.len() + self.callback_result.len() + self.callback_thrown.len()
+    }
 }
 
 struct Analysis<'a> {
     env: &'a Environment,
     compiled: &'a HashMap<usize, ClosureReturn>,
     next_parameter: usize,
+    parameter_ranges: HashMap<*const u8, Range<usize>>,
+    captured: HashSet<*const u8>,
+    assignments: HashMap<*const u8, ClosureInfo>,
+    assignments_changed: bool,
     thrown: Sources,
     recur: Option<Vec<ClosureInfo>>,
 }
@@ -90,20 +193,28 @@ impl Analysis<'_> {
         body: &'a [Value],
         mut bindings: Bindings<'a>,
     ) -> ClosureReturn {
-        let start = self.next_parameter;
-        for name in parameters {
-            let position = self.next_parameter;
-            self.next_parameter += 1;
-            bindings.insert(
+        let names: Vec<_> = parameters.into_iter().collect();
+        // Reanalyzing a lambda must refer to the same parameter sources.
+        let parameters = names.first().map_or(0..0, |name| {
+            self.parameter_ranges
+                .entry(name.as_ptr())
+                .or_insert_with(|| {
+                    let start = self.next_parameter;
+                    self.next_parameter += names.len();
+                    start..self.next_parameter
+                })
+                .clone()
+        });
+        for (name, position) in names.into_iter().zip(parameters.clone()) {
+            bindings.bind(
                 name,
                 ClosureInfo {
                     value: Sources::from([Source::Argument(position)]),
                     callback_result: Sources::from([Source::CallbackResult(position)]),
-                    signature: None,
+                    ..ClosureInfo::default()
                 },
             );
         }
-        let parameters = start..self.next_parameter;
         // A lambda has its own control flow, so analyzing its body must not
         // register throws or loop jumps in the function creating the lambda.
         let outer_recur = self.recur.take();
@@ -119,7 +230,7 @@ impl Analysis<'_> {
         }
     }
 
-    fn binding<'a>(&mut self, expr: &'a Value, bindings: &Bindings<'a>) -> ClosureInfo {
+    fn binding<'a>(&mut self, expr: &'a Value, bindings: &mut Bindings<'a>) -> ClosureInfo {
         match expr {
             Value::Symbol(name) => {
                 bindings
@@ -128,18 +239,9 @@ impl Analysis<'_> {
                     .unwrap_or_else(|| match self.env.get(name) {
                         Some(Value::UserFunc { jit_code, .. }) => {
                             let signature = jit_code.and_then(|code| self.compiled.get(&code));
-                            ClosureInfo {
-                                value: Sources::from([Source::Closure]),
-                                callback_result: signature
-                                    .map(ClosureReturn::captured_sources)
-                                    .unwrap_or_default(),
-                                signature: signature.cloned(),
-                            }
+                            ClosureInfo::callable(signature.cloned())
                         }
-                        Some(Value::NativeFunc(_)) => ClosureInfo {
-                            value: Sources::from([Source::Closure]),
-                            ..ClosureInfo::default()
-                        },
+                        Some(Value::NativeFunc(_)) => ClosureInfo::callable(None),
                         _ => ClosureInfo::default(),
                     })
             }
@@ -159,24 +261,29 @@ impl Analysis<'_> {
                     .iter()
                     .position(|&name| name == "&rest")
                     .unwrap_or(parameters.len());
+                let mut captures = bindings.clone();
+                for (&id, info) in &mut captures.values {
+                    if let BindingId::Local(declaration) = id {
+                        self.captured.insert(declaration);
+                        if let Some(assigned) = self.assignments.get(&declaration) {
+                            info.join(assigned.clone());
+                        }
+                    }
+                }
                 let signature = self.summarize(
                     fixed_args,
                     parameters.into_iter().filter(|&name| name != "&rest"),
                     body,
-                    bindings.clone(),
+                    captures,
                 );
-                ClosureInfo {
-                    value: Sources::from([Source::Closure]),
-                    callback_result: signature.captured_sources(),
-                    signature: Some(signature),
-                }
+                ClosureInfo::callable(Some(signature))
             }
             _ => {
                 let value = self.expr(expr, bindings);
                 ClosureInfo {
                     callback_result: value.clone(),
                     value,
-                    signature: None,
+                    ..ClosureInfo::default()
                 }
             }
         }
@@ -186,7 +293,7 @@ impl Analysis<'_> {
         &mut self,
         signature: &ClosureReturn,
         args: &'a [Value],
-        bindings: &Bindings<'a>,
+        bindings: &mut Bindings<'a>,
     ) -> Sources {
         let args: Vec<_> = args.iter().map(|arg| self.binding(arg, bindings)).collect();
         self.thrown
@@ -228,23 +335,36 @@ impl Analysis<'_> {
             return Sources::new();
         };
         for expr in prefix {
-            if let Value::List(items) = expr
-                && matches!(items.first(), Some(Value::Symbol(op)) if op == "setq" || op == "defvar")
-            {
-                for [target, value] in items[1..].as_chunks::<2>().0 {
-                    if let Value::Symbol(name) = target {
-                        let closure = self.binding(value, bindings);
-                        bindings.insert(name, closure);
-                    }
-                }
-            } else {
-                self.expr(expr, bindings);
-            }
+            self.expr(expr, bindings);
         }
         self.expr(result, bindings)
     }
 
-    fn loop_result<'a>(&mut self, args: &'a [Value], bindings: &Bindings<'a>) -> Sources {
+    fn assignment<'a>(&mut self, args: &'a [Value], bindings: &mut Bindings<'a>) -> Sources {
+        let mut result = Sources::new();
+        for [target, value] in args.as_chunks::<2>().0 {
+            if let Value::Symbol(name) = target {
+                let info = self.binding(value, bindings);
+                let id = bindings.id(name);
+                if let BindingId::Local(id) = id
+                    && self.captured.contains(&id)
+                {
+                    self.assignments_changed |= match self.assignments.entry(id) {
+                        Entry::Occupied(mut slot) => slot.get_mut().join(info.clone()),
+                        Entry::Vacant(slot) => {
+                            slot.insert(info.clone());
+                            true
+                        }
+                    };
+                }
+                result = info.value.clone();
+                bindings.values.insert(id, info);
+            }
+        }
+        result
+    }
+
+    fn loop_result<'a>(&mut self, args: &'a [Value], bindings: &mut Bindings<'a>) -> Sources {
         let Some((Value::List(items) | Value::Vector(items), body)) = args.split_first() else {
             return Sources::new();
         };
@@ -263,7 +383,9 @@ impl Analysis<'_> {
         let result = loop {
             self.recur = Some(vec![ClosureInfo::default(); slots.len()]);
             let mut scope = bindings.clone();
-            scope.extend(slots.iter().cloned());
+            for (name, info) in &slots {
+                scope.bind(name, info.clone());
+            }
             let result = self.body(body, &mut scope);
 
             // Each recur argument rebinds its corresponding slot. Iterate
@@ -271,8 +393,9 @@ impl Analysis<'_> {
             let mut changed = false;
             let updates = self.recur.take().expect("loop has active recur bindings");
             for ((_, slot), update) in slots.iter_mut().zip(updates) {
-                changed |= merge_loop_binding(slot, update);
+                changed |= slot.join(update);
             }
+            changed |= bindings.join(scope);
             if !changed {
                 break result;
             }
@@ -284,7 +407,7 @@ impl Analysis<'_> {
     fn expressions<'a>(
         &mut self,
         items: impl IntoIterator<Item = &'a Value>,
-        bindings: &Bindings<'a>,
+        bindings: &mut Bindings<'a>,
     ) -> Sources {
         items
             .into_iter()
@@ -292,7 +415,7 @@ impl Analysis<'_> {
             .collect()
     }
 
-    fn expr<'a>(&mut self, expr: &'a Value, bindings: &Bindings<'a>) -> Sources {
+    fn expr<'a>(&mut self, expr: &'a Value, bindings: &mut Bindings<'a>) -> Sources {
         match expr {
             Value::Symbol(_) => self.binding(expr, bindings).value,
             Value::Vector(items) => self.expressions(items, bindings),
@@ -305,12 +428,13 @@ impl Analysis<'_> {
                 };
 
                 if !is_codegen_special_form(op)
-                    && let Some(binding) = bindings.get(op.as_str())
+                    && let Some(binding) = bindings.get(op).cloned()
                 {
                     return match &binding.signature {
                         Some(signature) => self.call(signature, args, bindings),
                         // An unknown callback may forward any of its arguments.
                         None => {
+                            self.thrown.extend(binding.callback_thrown);
                             let mut sources = binding.callback_result.clone();
                             sources.extend(self.expressions(args, bindings));
                             sources
@@ -328,59 +452,113 @@ impl Analysis<'_> {
                 let mut result = match op.as_str() {
                     "lambda" => Sources::from([Source::Closure]),
                     "let" | "let*" => {
-                        let Some((Value::List(pairs), body)) = args.split_first() else {
-                            return self
-                                .body(args.get(1..).unwrap_or_default(), &mut bindings.clone());
+                        let Some((pairs, body)) = args.split_first() else {
+                            return Sources::new();
                         };
+                        let pairs = match pairs {
+                            Value::List(pairs) => pairs.as_slice(),
+                            _ => &[],
+                        };
+                        let sequential = op == "let*";
                         let mut scope = bindings.clone();
+                        let mut pending = Vec::new();
                         let mut result = Sources::new();
                         for pair in pairs {
                             if let Value::List(pair) = pair
                                 && let [pattern, value] = pair.as_slice()
                             {
                                 let closure = self
-                                    .binding(value, if op == "let*" { &scope } else { bindings });
-                                if let Value::Symbol(name) = pattern {
-                                    scope.insert(name, closure);
-                                } else {
+                                    .binding(value, if sequential { &mut scope } else { bindings });
+                                if !matches!(pattern, Value::Symbol(_)) {
                                     // Destructure closure-bearing values in the evaluator.
-                                    result.extend(closure.value);
+                                    result.extend(&closure.value);
+                                }
+                                if sequential {
+                                    scope.bind_pattern(pattern, closure);
+                                } else {
+                                    pending.push((pattern, closure));
                                 }
                             }
                         }
+                        if !sequential {
+                            scope = bindings.clone();
+                            for (pattern, closure) in pending {
+                                scope.bind_pattern(pattern, closure);
+                            }
+                        }
                         result.extend(self.body(body, &mut scope));
+                        bindings.leave_scope(scope);
                         result
                     }
                     "if" => {
                         self.expressions(args.first(), bindings);
-                        self.expressions(args.iter().skip(1), bindings)
+                        let mut then_branch = bindings.clone();
+                        let mut result = self.expressions(args.get(1), &mut then_branch);
+                        result.extend(self.expressions(args.get(2), bindings));
+                        bindings.join(then_branch);
+                        result
                     }
-                    "when" | "unless" | "while" => {
+                    "when" | "unless" => {
                         self.expressions(args.first(), bindings);
-                        self.body(args.get(1..).unwrap_or_default(), &mut bindings.clone())
+                        let mut taken = bindings.clone();
+                        let result = self.body(args.get(1..).unwrap_or_default(), &mut taken);
+                        bindings.join(taken);
+                        result
                     }
-                    "progn" | "do" => self.body(args, &mut bindings.clone()),
-                    "and" | "or" => self.expressions(args, bindings),
-                    "cond" => args
-                        .iter()
-                        .flat_map(|branch| match branch {
-                            Value::List(items) if items.len() == 1 => {
-                                self.expr(&items[0], bindings)
+                    "while" => {
+                        self.expressions(args.first(), bindings);
+                        let mut result = Sources::new();
+                        loop {
+                            let mut iteration = bindings.clone();
+                            result.extend(
+                                self.body(args.get(1..).unwrap_or_default(), &mut iteration),
+                            );
+                            self.expressions(args.first(), &mut iteration);
+                            if !bindings.join(iteration) {
+                                break result;
                             }
-                            Value::List(items) => {
-                                self.expressions(items.first(), bindings);
-                                self.body(items.get(1..).unwrap_or_default(), &mut bindings.clone())
+                        }
+                    }
+                    "progn" | "do" => self.body(args, bindings),
+                    "and" | "or" => {
+                        let mut result = self.expressions(args.first(), bindings);
+                        let mut next = bindings.clone();
+                        for item in args.iter().skip(1) {
+                            result.extend(self.expr(item, &mut next));
+                            bindings.join(next.clone());
+                        }
+                        result
+                    }
+                    "cond" => {
+                        let mut result = Sources::new();
+                        let mut taken = Vec::new();
+                        for branch in args {
+                            if let Value::List(items) = branch
+                                && let Some((condition, body)) = items.split_first()
+                            {
+                                let test = self.expr(condition, bindings);
+                                if body.is_empty() {
+                                    result.extend(test);
+                                    taken.push(bindings.clone());
+                                } else {
+                                    let mut scope = bindings.clone();
+                                    result.extend(self.body(body, &mut scope));
+                                    taken.push(scope);
+                                }
                             }
-                            _ => Sources::new(),
-                        })
-                        .collect(),
+                        }
+                        for scope in taken {
+                            bindings.join(scope);
+                        }
+                        result
+                    }
                     "loop" => self.loop_result(args, bindings),
                     "recur" => {
                         let updates: Vec<_> =
                             args.iter().map(|arg| self.binding(arg, bindings)).collect();
                         if let Some(recur) = &mut self.recur {
                             for (slot, update) in recur.iter_mut().zip(updates) {
-                                merge_loop_binding(slot, update);
+                                slot.join(update);
                             }
                         }
                         Sources::new()
@@ -394,14 +572,19 @@ impl Analysis<'_> {
                                 ClosureInfo {
                                     callback_result: value.clone(),
                                     value,
-                                    signature: None,
+                                    ..ClosureInfo::default()
                                 }
                             } else {
                                 ClosureInfo::default()
                             };
-                            let mut scope = bindings.clone();
-                            scope.insert(name, info);
-                            self.body(body, &mut scope);
+                            loop {
+                                let mut scope = bindings.clone();
+                                scope.bind(name, info.clone());
+                                self.body(body, &mut scope);
+                                if !bindings.join(scope) {
+                                    break;
+                                }
+                            }
                         }
                         Sources::new()
                     }
@@ -410,11 +593,13 @@ impl Analysis<'_> {
                             && matches!(clause.first(), Some(Value::Symbol(op)) if op == "catch")
                         {
                             let outer_thrown = std::mem::take(&mut self.thrown);
-                            let mut result = self.body(body, &mut bindings.clone());
+                            let mut completed = bindings.clone();
+                            let mut result = self.body(body, &mut completed);
                             let caught = std::mem::replace(&mut self.thrown, outer_thrown);
                             let mut scope = bindings.clone();
+                            scope.join(completed.clone());
                             if let Some(Value::Symbol(name)) = clause.get(1) {
-                                scope.insert(
+                                scope.bind(
                                     name,
                                     ClosureInfo {
                                         value: caught,
@@ -424,9 +609,11 @@ impl Analysis<'_> {
                             }
                             result
                                 .extend(self.body(clause.get(2..).unwrap_or_default(), &mut scope));
+                            bindings.leave_scope(scope);
+                            bindings.join(completed);
                             result
                         } else {
-                            self.body(args, &mut bindings.clone())
+                            self.body(args, bindings)
                         }
                     }
                     "throw" => {
@@ -437,8 +624,18 @@ impl Analysis<'_> {
                     "list" | "cons" | "car" | "first" | "cdr" | "rest" | "nth" | "get"
                     | "append" | "conj" | "reverse" | "last" | "butlast" | "flatten" | "take"
                     | "drop" | "vector" | "hash-map" | "keys" | "vals" | "assoc" | "dissoc"
-                    | "merge" | "select-keys" | "get-in" | "setq" | "defvar" | "error-value" => {
+                    | "merge" | "select-keys" | "get-in" | "error-value" => {
                         self.expressions(args, bindings)
+                    }
+                    "setq" => self.assignment(args, bindings),
+                    "defvar" => {
+                        if let [Value::Symbol(name), init, ..] = args {
+                            let mut initialized = bindings.clone();
+                            let info = self.binding(init, &mut initialized);
+                            initialized.values.insert(BindingId::Global(name), info);
+                            bindings.join(initialized);
+                        }
+                        Sources::new()
                     }
                     "map" | "filter" | "reduce" | "find" | "some" | "merge-with" => {
                         let Some((callback, inputs)) = args.split_first() else {
@@ -470,13 +667,6 @@ impl Analysis<'_> {
     }
 }
 
-fn merge_loop_binding(slot: &mut ClosureInfo, update: ClosureInfo) -> bool {
-    let previous = slot.value.len() + slot.callback_result.len();
-    slot.value.extend(update.value);
-    slot.callback_result.extend(update.callback_result);
-    previous != slot.value.len() + slot.callback_result.len()
-}
-
 pub(super) fn record<'a>(
     registry: &ClosureReturnRegistry,
     env: &Environment,
@@ -504,19 +694,32 @@ pub(super) fn record<'a>(
     loop {
         let mut changed = false;
         for &(code, args, rest_param, body) in &functions {
-            let result = Analysis {
+            let mut analysis = Analysis {
                 env,
                 compiled: &known_returns,
                 next_parameter: 0,
+                parameter_ranges: HashMap::new(),
+                captured: HashSet::new(),
+                assignments: HashMap::new(),
+                assignments_changed: false,
                 thrown: Sources::new(),
                 recur: None,
-            }
-            .summarize(
-                args.len(),
-                args.iter().chain(rest_param).map(String::as_str),
-                body,
-                Bindings::new(),
-            );
+            };
+            // Captures share lexical bindings. Account for assignments that
+            // occur after a lambda's creation, then propagate those sources
+            // through any other assignments that consume its result.
+            let result = loop {
+                analysis.assignments_changed = false;
+                let result = analysis.summarize(
+                    args.len(),
+                    args.iter().chain(rest_param).map(String::as_str),
+                    body,
+                    Bindings::default(),
+                );
+                if !analysis.assignments_changed {
+                    break result;
+                }
+            };
             if known_returns.get(&code) != Some(&result) {
                 known_returns.insert(code, result);
                 changed = true;

@@ -1063,6 +1063,23 @@ async fn test_closure_argument_returns_through_compiled_helpers() {
 async fn test_closure_return_dependencies_in_control_flow() {
     let cases = [
         ("cond", "(cond (x))", "(make-probe counter)"),
+        (
+            "branch-assignment",
+            "(let ((v nil)) (if true (setq v x) nil) v)",
+            "(make-probe counter)",
+        ),
+        (
+            "captured-assignment",
+            "(let* ((v nil) (read-v (lambda () v))) (setq v x) (read-v))",
+            "(make-probe counter)",
+        ),
+        (
+            "captured-else-assignment",
+            "(let* ((v nil) (read-v (lambda () v)))
+               (if false (setq v nil) (let ((spare nil)) (setq v x)))
+               (let ((v nil)) (read-v)))",
+            "(make-probe counter)",
+        ),
         ("loop-empty", "(loop () x)", "(make-probe counter)"),
         ("loop-init", "(loop (z x) z)", "(make-probe counter)"),
         (
