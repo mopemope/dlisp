@@ -143,7 +143,18 @@ async fn test_collection_lookup_interpreter_and_jit_paths() {
                (nth (list 1) 2)
                (try (nth [1] -1) (catch e (error-value e)))
                (try (nth [1] ["key"]) (catch e (error-value e)))
-               (try (nth 42 0) (catch e (error-value e)))])
+               (try (nth 42 0) (catch e (error-value e)))
+               (get (list) 0 99)
+               (try (nth [1] (list)) (catch e (error-value e)))
+               (try (get [(throw "vector")] 0 99) (catch e (error-value e)))
+               (try (get {(throw "map-key") (throw "never")} :key 99)
+                    (catch e (error-value e)))
+               (try (get {:key (throw "map-value")} :key 99)
+                    (catch e (error-value e)))
+               (let ((counter (atom 0)))
+                 [(try (get (list (nth [1] -1) (reset! counter 1)) 0 99)
+                       (catch e (error-value e)))
+                  (deref counter)])])
             (defun failing-nth (counter)
               (reset! counter (+ (deref counter) 1))
               (nth [1] -1)
@@ -180,6 +191,15 @@ async fn test_collection_lookup_interpreter_and_jit_paths() {
                 Value::String("nth: index cannot be negative".into()),
                 Value::String("nth: index must be integer, got [key]".into()),
                 Value::String("nth: expected collection, got 42".into()),
+                Value::Integer(99),
+                Value::String("nth: index must be integer, got nil".into()),
+                Value::String("vector".into()),
+                Value::String("map-key".into()),
+                Value::String("map-value".into()),
+                Value::Vector(vec![
+                    Value::String("nth: index cannot be negative".into()),
+                    Value::Integer(0),
+                ]),
             ])
         );
 

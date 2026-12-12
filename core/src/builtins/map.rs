@@ -21,41 +21,21 @@ pub fn get(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
             "get requires 2 or 3 arguments".to_string()
         )));
     }
-    match &args[0] {
-        Value::Map(m) => {
-            let key = &args[1];
-            let default = if args.len() == 3 {
-                &args[2]
-            } else {
-                &Value::Nil
-            };
-            let res = m.get(key).unwrap_or(default).clone();
-            Box::pin(future::ready(Ok(res)))
-        }
-        Value::Vector(v) => {
-            let default = if args.len() == 3 {
-                &args[2]
-            } else {
-                &Value::Nil
-            };
-            if let Value::Integer(i) = args[1]
-                && i >= 0
-                && i < v.len() as i64
-            {
-                return Box::pin(future::ready(Ok(v[i as usize].clone())));
-            }
-            Box::pin(future::ready(Ok(default.clone())))
-        }
-        Value::Nil => {
-            let default = if args.len() == 3 {
-                &args[2]
-            } else {
-                &Value::Nil
-            };
-            Box::pin(future::ready(Ok(default.clone())))
-        }
-        _ => Box::pin(future::ready(Ok(Value::Nil))),
-    }
+    let default = args.get(2).unwrap_or(&Value::Nil);
+    let result = match &args[0] {
+        Value::Map(map) => map.get(&args[1]).unwrap_or(default),
+        Value::Vector(items) => match args[1] {
+            Value::Integer(index) => usize::try_from(index)
+                .ok()
+                .and_then(|index| items.get(index))
+                .unwrap_or(default),
+            _ => default,
+        },
+        Value::Nil => default,
+        Value::List(items) if items.is_empty() => default,
+        _ => &Value::Nil,
+    };
+    Box::pin(future::ready(Ok(result.clone())))
 }
 
 pub fn assoc(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {

@@ -178,9 +178,12 @@ live in `core/tests/jit_parity_tests.rs`,
   lowerings matching the interpreter special forms
 - `dlisp_eq`: deep equality on lists and vectors
 - `nth`: supports lists, vectors, and nil, and raises catchable errors for
-  negative or non-integer indices and unsupported collection types
+  negative or non-integer indices and unsupported collection types. An empty
+  list used as an index is rendered as nil in the error
 - `get`: returns the default for missing vector indices and preserves stored
-  nil values
+  nil values. A nil or empty list collection returns the default
+- Vector and map literals propagate exceptions from their elements or entries.
+  `list` evaluates arguments left to right and stops at the first exception
 - `dlisp_vector_to_list`: vector→list normalization used by `dolist`
 - Vector literal lowering no longer reads a result from the void-returning
   `dlisp_vector_push`

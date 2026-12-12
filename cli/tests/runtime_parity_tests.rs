@@ -147,6 +147,45 @@ fn collection_lookup_argument_errors_skip_remaining_arguments() {
 }
 
 #[test]
+fn collection_lookups_treat_empty_list_as_nil() {
+    run_case(
+        r#"(print (get (list) 0 99))
+           (print (nth (list) 0))
+           (try (nth [1] (list)) (catch e (print (error-value e))))"#,
+        "99\nnil\nnth: index must be integer, got nil\n",
+    );
+}
+
+#[test]
+fn collection_lookup_literal_arguments_propagate_errors() {
+    run_case(
+        r#"(try (get [(throw "vector") (print "never")] 0 99)
+                (catch e (print (error-value e))))
+           (try (get {(throw "map-key") (print "never")} :key 99)
+                (catch e (print (error-value e))))
+           (try (get {:key (throw "map-value")} :key 99)
+                (catch e (print (error-value e))))
+           (print "after")"#,
+        "vector\nmap-key\nmap-value\nafter\n",
+    );
+}
+
+#[test]
+fn collection_lookup_list_arguments_evaluate_left_to_right() {
+    run_case(
+        r#"(try (get (list (nth [1] -1) (print "never")) 0 99)
+                (catch e (print (error-value e))))
+           (print (list (progn (print "first") 1) (progn (print "second") 2)))"#,
+        "nth: index cannot be negative\nfirst\nsecond\n(1 2)\n",
+    );
+    run_case(
+        r#"(try (get (list (throw "list") (print "never")) 0 99)
+                (catch e (print (error-value e))))"#,
+        "list\n",
+    );
+}
+
+#[test]
 fn collection_nth_uncaught_errors_exit_one() {
     run_case_status(
         r#"(print "once") (nth nil :key) (print "never")"#,

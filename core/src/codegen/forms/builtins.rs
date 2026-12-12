@@ -206,8 +206,12 @@ fn compile_list_builtin<M: Module>(
         .module
         .declare_func_in_func(ctx.builtins.funcs.dlisp_make_cons, ctx.builder.func);
 
-    for arg in list[1..].iter().rev() {
-        let arg_val = ctx.compile_expr(arg)?;
+    let mut items = Vec::with_capacity(list.len() - 1);
+    for arg in &list[1..] {
+        items.push(ctx.compile_expr(arg)?);
+        ensure_open_block(ctx);
+    }
+    for arg_val in items.into_iter().rev() {
         let call = ctx.builder.ins().call(cons_func, &[arg_val, current]);
         current = ctx.builder.inst_results(call)[0];
     }
