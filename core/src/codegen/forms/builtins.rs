@@ -12,9 +12,22 @@ pub fn compile_builtin<M: Module>(
     list: &[Value],
 ) -> Result<IrValue, String> {
     match op {
-        "sleep" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_sleep, false),
-        "print" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_print, true),
-        "read-file" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_read_file, false),
+        "sleep" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_sleep),
+        "print" => {
+            let value = if list.len() == 2 {
+                let arg = ctx.compile_expr(&list[1])?;
+                ensure_open_block(ctx);
+                arg
+            } else {
+                compile_string_concat(ctx, op, &list[1..])?
+            };
+            let print = ctx
+                .module
+                .declare_func_in_func(ctx.builtins.funcs.dlisp_print, ctx.builder.func);
+            ctx.builder.ins().call(print, &[value]);
+            ctx.make_nil()
+        }
+        "read-file" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_read_file),
         "read-line" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_read_line),
         "read-stdin" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_read_stdin),
         "write-file" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_write_file),
@@ -22,10 +35,10 @@ pub fn compile_builtin<M: Module>(
         "json-stringify" => {
             compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_json_stringify)
         }
-        "car" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_car, false),
-        "first" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_car, false),
-        "cdr" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_cdr, false),
-        "rest" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_cdr, false),
+        "car" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_car),
+        "first" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_car),
+        "cdr" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_cdr),
+        "rest" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_cdr),
         "cons" => compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_cons),
         "list" => compile_list_builtin(ctx, list),
         "not" => compile_not(ctx, list),
@@ -66,7 +79,7 @@ pub fn compile_builtin<M: Module>(
         ),
         // Vector operations
         "vector" => compile_vector_literal(ctx, list),
-        "count" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_vector_count, false),
+        "count" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_vector_count),
         "nth" => compile_binary_builtin_with_throw_escape(
             ctx,
             op,
@@ -77,7 +90,7 @@ pub fn compile_builtin<M: Module>(
         "hash-map" => compile_hash_map(ctx, list),
         "assoc" => compile_assoc(ctx, list),
         "get" => compile_get(ctx, list),
-        "keys" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_keys, false),
+        "keys" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_keys),
         "vals" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_vals),
         "contains?" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_contains),
         "dissoc" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_dissoc),
@@ -96,39 +109,37 @@ pub fn compile_builtin<M: Module>(
         ">=" => compile_binary_comparison(ctx, op, list, ctx.builtins.funcs.dlisp_gte),
         "<=" => compile_binary_comparison(ctx, op, list, ctx.builtins.funcs.dlisp_lte),
         "/=" => compile_binary_comparison(ctx, op, list, ctx.builtins.funcs.dlisp_neq),
-        "string-length" => {
-            compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_string_length, false)
-        }
+        "string-length" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_string_length),
         "substring" => compile_substring(ctx, list), // Special case for 3 args
         "str" => compile_string_concat(ctx, op, &list[1..]),
         "string-append" => compile_string_concat(ctx, op, &list[1..]),
         // predicates
-        "nil?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_nil_p, false),
-        "list?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_list_p, false),
-        "number?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_number_p, false),
-        "string?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_string_p, false),
-        "symbol?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_symbol_p, false),
-        "keyword?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_keyword_p, false),
-        "map?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_map_p, false),
-        "vector?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_vector_p, false),
-        "type-of" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_type_of, false),
-        "error?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_error_p, false),
-        "error-value" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_error_value, false),
+        "nil?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_nil_p),
+        "list?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_list_p),
+        "number?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_number_p),
+        "string?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_string_p),
+        "symbol?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_symbol_p),
+        "keyword?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_keyword_p),
+        "map?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_map_p),
+        "vector?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_vector_p),
+        "type-of" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_type_of),
+        "error?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_error_p),
+        "error-value" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_error_value),
         // Phase 3 additions
-        "file-exists?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_file_exists, false),
-        "is-dir?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_is_dir, false),
-        "is-file?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_is_file, false),
-        "list-dir" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_list_dir, false),
-        "delete-file" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_delete_file, false),
-        "getenv" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_getenv, false),
+        "file-exists?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_file_exists),
+        "is-dir?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_is_dir),
+        "is-file?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_is_file),
+        "list-dir" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_list_dir),
+        "delete-file" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_delete_file),
+        "getenv" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_getenv),
         "setenv" => compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_setenv),
         "cwd" => compile_nullary(ctx, op, list, ctx.builtins.funcs.dlisp_cwd),
-        "set-cwd" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_set_cwd, false),
+        "set-cwd" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_set_cwd),
         "args" => compile_nullary(ctx, op, list, ctx.builtins.funcs.dlisp_args),
         "script-args" => {
             compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_script_args)
         }
-        "exit" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_exit, false),
+        "exit" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_exit),
         "sh" => {
             if list.len() < 2 {
                 return Err("sh requires at least 1 argument".to_string());
@@ -136,11 +147,11 @@ pub fn compile_builtin<M: Module>(
             compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_sh)
         }
         // Compiled list helpers
-        "reverse" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_reverse, false),
-        "last" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_last, false),
-        "butlast" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_butlast, false),
-        "flatten" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_flatten, false),
-        "empty?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_is_empty, false),
+        "reverse" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_reverse),
+        "last" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_last),
+        "butlast" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_butlast),
+        "flatten" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_flatten),
+        "empty?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_is_empty),
         "take" => compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_take),
         "drop" => compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_drop),
         "append" => compile_append_variadic(ctx, list),
@@ -157,27 +168,15 @@ pub fn compile_builtin<M: Module>(
             list,
             ctx.builtins.funcs.dlisp_string_replace,
         ),
-        "string-upper" => {
-            compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_string_upper, false)
+        "string-upper" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_string_upper),
+        "string-lower" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_string_lower),
+        "string-trim" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_string_trim),
+        "string-trim-left" => {
+            compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_string_trim_left)
         }
-        "string-lower" => {
-            compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_string_lower, false)
+        "string-trim-right" => {
+            compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_string_trim_right)
         }
-        "string-trim" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_string_trim, false),
-        "string-trim-left" => compile_unary(
-            ctx,
-            op,
-            list,
-            ctx.builtins.funcs.dlisp_string_trim_left,
-            false,
-        ),
-        "string-trim-right" => compile_unary(
-            ctx,
-            op,
-            list,
-            ctx.builtins.funcs.dlisp_string_trim_right,
-            false,
-        ),
         "string-starts-with?" => compile_binary_builtin_with_throw_escape(
             ctx,
             op,
@@ -202,20 +201,8 @@ pub fn compile_builtin<M: Module>(
             list,
             ctx.builtins.funcs.dlisp_string_index_of,
         ),
-        "string->number" => compile_unary(
-            ctx,
-            op,
-            list,
-            ctx.builtins.funcs.dlisp_string_to_number,
-            false,
-        ),
-        "number->string" => compile_unary(
-            ctx,
-            op,
-            list,
-            ctx.builtins.funcs.dlisp_number_to_string,
-            false,
-        ),
+        "string->number" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_string_to_number),
+        "number->string" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_number_to_string),
         "char-at" => compile_binary_builtin_with_throw_escape(
             ctx,
             op,
@@ -225,14 +212,14 @@ pub fn compile_builtin<M: Module>(
         // Concurrency
         "chan" => compile_nullary(ctx, op, list, ctx.builtins.funcs.dlisp_chan_new),
         "send" => compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_chan_send),
-        "recv" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_chan_recv, false),
-        "try-recv" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_chan_try_recv, false),
-        "close" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_chan_close, false),
-        "channel?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_channel_p, false),
-        "atom" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_atom_new, false),
-        "deref" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_atom_deref, false),
+        "recv" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_chan_recv),
+        "try-recv" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_chan_try_recv),
+        "close" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_chan_close),
+        "channel?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_channel_p),
+        "atom" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_atom_new),
+        "deref" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_atom_deref),
         "reset!" => compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_atom_reset),
-        "atom?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_atom_p, false),
+        "atom?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_atom_p),
         _ => unreachable!("Unknown builtin: {}", op),
     }
 }
@@ -319,7 +306,6 @@ fn compile_unary<M: Module>(
     op: &str,
     list: &[Value],
     func_id: FuncId,
-    returns_arg: bool,
 ) -> Result<IrValue, String> {
     if list.len() != 2 {
         return Err(format!("{} requires exactly 1 argument", op));
@@ -329,32 +315,28 @@ fn compile_unary<M: Module>(
     let local_func = ctx.module.declare_func_in_func(func_id, ctx.builder.func);
     let call = ctx.builder.ins().call(local_func, &[arg_val]);
 
-    if returns_arg {
-        Ok(arg_val)
+    let result = ctx.builder.inst_results(call)[0];
+    if matches!(
+        op,
+        "keys"
+            | "string-length"
+            | "string-upper"
+            | "string-lower"
+            | "string-trim"
+            | "string-trim-left"
+            | "string-trim-right"
+            | "string->number"
+            | "number->string"
+            | "read-file"
+            | "file-exists?"
+            | "is-dir?"
+            | "is-file?"
+            | "list-dir"
+            | "delete-file"
+    ) {
+        ctx.escape_on_thrown(result)
     } else {
-        let result = ctx.builder.inst_results(call)[0];
-        if matches!(
-            op,
-            "keys"
-                | "string-length"
-                | "string-upper"
-                | "string-lower"
-                | "string-trim"
-                | "string-trim-left"
-                | "string-trim-right"
-                | "string->number"
-                | "number->string"
-                | "read-file"
-                | "file-exists?"
-                | "is-dir?"
-                | "is-file?"
-                | "list-dir"
-                | "delete-file"
-        ) {
-            ctx.escape_on_thrown(result)
-        } else {
-            Ok(result)
-        }
+        Ok(result)
     }
 }
 
@@ -439,7 +421,7 @@ fn compile_string_concat<M: Module>(
         values.push(ctx.compile_expr(expr)?);
         ensure_open_block(ctx);
     }
-    if op == "str" {
+    if matches!(op, "str" | "print") {
         let convert = ctx
             .module
             .declare_func_in_func(ctx.builtins.funcs.dlisp_str, ctx.builder.func);
@@ -458,7 +440,16 @@ fn compile_string_concat<M: Module>(
     let append = ctx
         .module
         .declare_func_in_func(ctx.builtins.funcs.dlisp_string_append, ctx.builder.func);
+    let separator = if op == "print" && args.len() > 1 {
+        Some(ctx.compile_expr(&Value::String(" ".to_owned()))?)
+    } else {
+        None
+    };
     for value in values {
+        if let Some(space) = separator {
+            let call = ctx.builder.ins().call(append, &[result, space]);
+            result = ctx.escape_on_thrown(ctx.builder.inst_results(call)[0])?;
+        }
         let call = ctx.builder.ins().call(append, &[result, value]);
         result = ctx.escape_on_thrown(ctx.builder.inst_results(call)[0])?;
     }

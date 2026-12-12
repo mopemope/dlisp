@@ -339,6 +339,19 @@ fn string_type_errors_are_catchable_without_replaying_arguments() {
 }
 
 #[test]
+fn print_accepts_any_arity_and_returns_nil() {
+    run_string_case(
+        r#"(print (print 1))
+           (print (print))
+           (print (print "text" [1 2] :done nil))
+           (print (lambda () 1))
+           (print (print :first) (print :second))
+           (print (try (print :skip (throw :stop)) (catch e (error-value e))))"#,
+        "1\nnil\n\nnil\ntext [1 2] :done nil\nnil\n<user-func>\n:first\n:second\nnil nil\n:stop\n",
+    );
+}
+
+#[test]
 fn string_split_preserves_earlier_elements_across_collections() {
     let input = (0..10_000)
         .map(|i| format!("p{i}"))
