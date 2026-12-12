@@ -67,6 +67,18 @@ fn find_runtime_staticlib(release: bool) -> Option<PathBuf> {
     None
 }
 
+// Check identity without opening the output for reading on Unix.
+#[cfg(unix)]
+fn same_file(input: &Path, output: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let source = fs::metadata(input)?;
+    let target = fs::metadata(output)?;
+    Ok((source.dev(), source.ino()) == (target.dev(), target.ino()))
+}
+
+#[cfg(not(unix))]
+use same_file::is_same_file as same_file;
+
 pub async fn compile_file(
     file: PathBuf,
     output: Option<PathBuf>,
@@ -87,12 +99,20 @@ pub async fn compile_file(
             let base_dir = file.parent().unwrap_or_else(|| Path::new("."));
             match compiler.compile_with_base_dir(vals, base_dir).await {
                 Ok(bytes) => {
-                    let object_file = file.with_extension("o");
-                    fs::write(&object_file, bytes)?;
-
                     let output_file = output
                         .or_else(|| file.file_stem().map(PathBuf::from))
                         .unwrap_or_else(|| PathBuf::from("a.out"));
+                    if output_file.try_exists()? {
+                        anyhow::ensure!(
+                            !same_file(&file, &output_file)?,
+                            "input and output refer to the same file: {}",
+                            output_file.display()
+                        );
+                    }
+
+                    let temp = tempfile::tempdir()?;
+                    let object_file = temp.path().join("program.o");
+                    fs::write(&object_file, bytes)?;
 
                     info!("Linking object file {:?} to {:?}", object_file, output_file);
 
@@ -127,13 +147,7 @@ pub async fn compile_file(
 
                     let status = link_cmd.arg("-o").arg(&output_file).status()?;
 
-                    if !status.success() {
-                        eprintln!("Linking failed");
-                        std::process::exit(1);
-                    }
-
-                    // Cleanup object file
-                    let _ = fs::remove_file(object_file);
+                    anyhow::ensure!(status.success(), "Linking failed");
                     println!("Compiled to {:?}", output_file);
                     Ok(())
                 }

@@ -437,6 +437,67 @@ fn test_syntax_error() {
 }
 
 #[test]
+fn compile_preserves_adjacent_objects_and_handles_parallel_builds() {
+    let (dir, script, _) = write_temp_script("program", "(print 42)");
+    let object = script.with_extension("o");
+    fs::write(&object, b"existing object").unwrap();
+    let builds: Vec<_> = ["first", "second"]
+        .into_iter()
+        .map(|name| {
+            let output = dir.path().join(name);
+            let child = std::process::Command::new(env!("CARGO_BIN_EXE_dlisp"))
+                .arg("compile")
+                .arg(&script)
+                .arg("-o")
+                .arg(&output)
+                .spawn()
+                .unwrap();
+            (child, output)
+        })
+        .collect();
+    for (mut child, output) in builds {
+        assert!(child.wait().unwrap().success());
+        Command::new(output).assert().success().stdout("42\n");
+    }
+    assert_eq!(fs::read(object).unwrap(), b"existing object");
+}
+
+#[test]
+fn compile_preserves_source_when_output_aliases_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("script");
+    let alias = dir.path().join("alias");
+    fs::write(&source, "(print 42)").unwrap();
+    fs::hard_link(&source, &alias).unwrap();
+    for output in [None, Some(&source), Some(&alias)] {
+        let mut cmd = dlisp_cmd();
+        cmd.current_dir(dir.path()).args(["compile", "script"]);
+        if let Some(path) = output {
+            cmd.arg("-o").arg(path);
+        }
+        cmd.assert()
+            .code(1)
+            .stderr(predicate::str::contains("same file"));
+        assert_eq!(fs::read(&source).unwrap(), b"(print 42)");
+    }
+}
+
+#[test]
+fn compile_preserves_existing_files_if_link_fails() {
+    let (dir, script, _) = write_temp_script("broken", "(print 42)");
+    let object = script.with_extension("o");
+    fs::write(&object, b"existing object").unwrap();
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(dir.path())
+        .assert()
+        .failure();
+    assert_eq!(fs::read(object).unwrap(), b"existing object");
+}
+
+#[test]
 fn test_compile_executes_top_level_and_global_state() {
     let (_dir, script, output) = write_temp_script(
         "compiled_globals",
