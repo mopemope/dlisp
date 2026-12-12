@@ -54,11 +54,11 @@ pub async fn apply(
                     Some(reason)
                 } else if interpreter.jit.returns_closure(code_ptr) {
                     Some(Fallback::ClosureReturn)
-                } else if interpreter.jit.script_io_bindings_changed(
-                    code_ptr,
-                    &captured_env.as_ref().unwrap_or(env).borrow(),
-                ) {
-                    Some(Fallback::ChangedBindings)
+                } else if let Some(reason) = interpreter
+                    .jit
+                    .binding_fallback(code_ptr, &captured_env.as_ref().unwrap_or(env).borrow())
+                {
+                    Some(reason)
                 } else {
                     let call = unsafe {
                         invoke_jit_function(

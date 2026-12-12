@@ -1260,3 +1260,25 @@ async fn test_distinct_named_closure_factories_remain_distinct_map_keys() {
         Value::Vector(vec![Value::Keyword("first".into()), Value::Bool(false)])
     );
 }
+
+#[tokio::test]
+async fn jit_callers_follow_reassigned_dependencies() {
+    let mut env = default_env();
+    let mut interpreter = Interpreter::new();
+    for form in parse("(defun target () 1) (defun caller () (target)) (defun indirect () (caller))")
+        .unwrap()
+    {
+        interpreter.eval(form, &mut env).await.unwrap();
+    }
+    for name in ["target", "caller", "indirect"] {
+        let Some(Value::UserFunc { jit_code, .. }) = env.borrow().get(name) else {
+            panic!("missing {name}");
+        };
+        assert!(jit_code.is_some(), "{name} must compile");
+    }
+    let mut value = Value::Nil;
+    for form in parse("(setq target (lambda () 7)) (indirect)").unwrap() {
+        value = interpreter.eval(form, &mut env).await.unwrap();
+    }
+    assert_eq!(value, Value::Integer(7));
+}

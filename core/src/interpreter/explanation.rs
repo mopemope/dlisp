@@ -20,6 +20,7 @@ pub(crate) enum Fallback {
     LocalReceive,
     ClosureReturn,
     ChangedBindings,
+    ChangedFunctions,
     UnsupportedCall,
 }
 
@@ -29,6 +30,7 @@ impl Fallback {
             Self::LocalReceive => "blocking recv with local tasks",
             Self::LocalTasks => "blocking script I/O with local tasks",
             Self::ClosureReturn => "closure-bearing return",
+            Self::ChangedFunctions => "changed function bindings",
             Self::ChangedBindings => "changed builtin bindings",
             Self::UnsupportedCall => "unsupported arguments or arity",
         }
