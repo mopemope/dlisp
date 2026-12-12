@@ -1,6 +1,7 @@
 use crate::ast::Value;
 use crate::builtins::TRACKED_COMPILED_BUILTINS;
 use crate::environment::Environment;
+use crate::interpreter::explanation::Fallback;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -32,18 +33,9 @@ impl ScriptIoBindings {
 
     pub(super) fn record<'a>(
         &mut self,
-        functions: impl IntoIterator<Item = (&'a str, &'a [Value], *const u8)>,
+        functions: impl IntoIterator<Item = (&'a str, Vec<String>, *const u8)>,
     ) {
-        let functions: Vec<_> = functions
-            .into_iter()
-            .map(|(name, body, code)| {
-                let mut symbols = HashSet::new();
-                for expr in body {
-                    collect_symbols(expr, &mut symbols);
-                }
-                (name, symbols, code)
-            })
-            .collect();
+        let functions: Vec<_> = functions.into_iter().collect();
         let mut dependencies: HashMap<_, HashSet<_>> = functions
             .iter()
             .map(|(name, ..)| (*name, HashSet::new()))
@@ -53,14 +45,17 @@ impl ScriptIoBindings {
             let mut changed = false;
             for (name, symbols, _) in &functions {
                 let mut used = HashSet::new();
-                for symbol in symbols {
+                for name in symbols {
+                    let symbol = name.as_str();
                     if let Some(callee) = dependencies.get(symbol) {
                         used.extend(callee);
-                    } else if let Some(callee) = self.by_name.get(*symbol) {
+                    } else if let Some(callee) = self.by_name.get(symbol) {
                         used.extend(callee);
+                    } else if symbol == "recv" {
+                        used.insert("recv");
                     } else if let Some((builtin, _)) = TRACKED_COMPILED_BUILTINS
                         .iter()
-                        .find(|(builtin, _)| builtin == symbol)
+                        .find(|(builtin, _)| *builtin == symbol)
                     {
                         used.insert(*builtin);
                     }
@@ -92,33 +87,31 @@ impl ScriptIoBindings {
         })
     }
 
-    pub(super) fn may_block(&self, code: usize) -> bool {
+    pub(super) fn local_task_fallback(&self, code: usize) -> Option<Fallback> {
+        let registry = self.by_address.lock();
         // Compiled code from outside this session has no dependency metadata.
-        self.by_address.lock().get(&code).is_none_or(|used| {
-            used.iter()
-                .any(|&name| matches!(name, "read-line" | "read-stdin" | "write-file"))
-        })
+        let Some(used) = registry.get(&code) else {
+            return Some(Fallback::LocalTasks);
+        };
+        if used.contains("recv") {
+            Some(Fallback::LocalReceive)
+        } else if used
+            .iter()
+            .any(|&name| matches!(name, "read-line" | "read-stdin" | "write-file"))
+        {
+            Some(Fallback::LocalTasks)
+        } else {
+            None
+        }
     }
 }
 
-fn collect_symbols<'a>(expr: &'a Value, symbols: &mut HashSet<&'a str>) {
-    match expr {
-        Value::Symbol(name) => {
-            symbols.insert(name);
-        }
-        Value::List(items) if matches!(items.first(), Some(Value::Symbol(op)) if op == "quote") => {
-        }
-        Value::List(items) | Value::Vector(items) => {
-            for item in items {
-                collect_symbols(item, symbols);
-            }
-        }
-        Value::Map(items) => {
-            for (key, value) in items {
-                collect_symbols(key, symbols);
-                collect_symbols(value, symbols);
-            }
-        }
-        _ => {}
+/// Use the same lexical scopes as the compiler, including binding
+/// initializers whose target happens to be named `quote`.
+pub(super) fn dependencies(args: &[String], rest: Option<&String>, body: &[Value]) -> Vec<String> {
+    let mut names = crate::codegen::forms::binding_uses::free_variables(body, args);
+    if let Some(rest) = rest {
+        names.retain(|name| name != rest);
     }
+    names
 }

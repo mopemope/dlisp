@@ -17,6 +17,7 @@ pub(crate) enum Compilation {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Fallback {
     LocalTasks,
+    LocalReceive,
     ClosureReturn,
     ChangedBindings,
     UnsupportedCall,
@@ -25,6 +26,7 @@ pub(crate) enum Fallback {
 impl Fallback {
     fn description(self) -> &'static str {
         match self {
+            Self::LocalReceive => "blocking recv with local tasks",
             Self::LocalTasks => "blocking script I/O with local tasks",
             Self::ClosureReturn => "closure-bearing return",
             Self::ChangedBindings => "changed builtin bindings",
