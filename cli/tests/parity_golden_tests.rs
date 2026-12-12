@@ -216,6 +216,34 @@ fn map_uses_callback_before_evaluating_input() {
 }
 
 #[test]
+fn merge_with_uses_call_arguments_once() {
+    let dir = tempfile::tempdir().expect("failed to create source directory");
+    let name = "merge_with_argument_order.lisp";
+    let source = dir.path().join(name);
+    fs::write(
+        &source,
+        r#"(require "core")
+           (defun make ()
+             (let ((f 0) (tmp (lambda () 7)) (src (lambda () 7)))
+               (merge-with (progn (print "callback") (setq f tmp src 0) (lambda (a b) a))
+                           (progn (print "input") (setq tmp src) {:k 1})
+                           {:k 2})
+               f))
+           (let ((g (make))) (print (g)))"#,
+    )
+    .unwrap();
+    let aot_dir = tempfile::tempdir().expect("failed to create AOT directory");
+    let compiled = run_compiled(&source, &aot_dir, name);
+    assert_eq!(compiled.stdout, "callback\ninput\n7\n");
+    assert_eq!(compiled.code, 0);
+    cargo_bin_cmd!("dlisp")
+        .arg(&source)
+        .assert()
+        .success()
+        .stdout("callback\ninput\n7\n");
+}
+
+#[test]
 fn examples_match_interpreter_and_aot_output() {
     let dir = example_dir();
     assert!(

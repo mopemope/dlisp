@@ -289,16 +289,18 @@ impl Analysis<'_> {
         }
     }
 
-    fn call<'a>(
+    fn arguments<'a>(
         &mut self,
-        signature: &ClosureReturn,
         args: &'a [Value],
         bindings: &mut Bindings<'a>,
-    ) -> Sources {
-        let args: Vec<_> = args.iter().map(|arg| self.binding(arg, bindings)).collect();
+    ) -> Vec<ClosureInfo> {
+        args.iter().map(|arg| self.binding(arg, bindings)).collect()
+    }
+
+    fn call(&mut self, signature: &ClosureReturn, args: &[ClosureInfo]) -> Sources {
         self.thrown
-            .extend(Self::resolve(signature, &signature.thrown, &args));
-        Self::resolve(signature, &signature.sources, &args)
+            .extend(Self::resolve(signature, &signature.thrown, args));
+        Self::resolve(signature, &signature.sources, args)
     }
 
     fn resolve(signature: &ClosureReturn, sources: &Sources, args: &[ClosureInfo]) -> Sources {
@@ -431,7 +433,10 @@ impl Analysis<'_> {
                     && let Some(binding) = bindings.get(op).cloned()
                 {
                     return match &binding.signature {
-                        Some(signature) => self.call(signature, args, bindings),
+                        Some(signature) => {
+                            let arguments = self.arguments(args, bindings);
+                            self.call(signature, &arguments)
+                        }
                         // An unknown callback may forward any of its arguments.
                         None => {
                             self.thrown.extend(binding.callback_thrown);
@@ -449,6 +454,9 @@ impl Analysis<'_> {
                     }) if !is_codegen_special_form(op) => self.compiled.get(&code),
                     _ => None,
                 };
+                // A known function can also have builtin return rules below.
+                // Both consumers must see the same argument values and effects.
+                let arguments = signature.map(|_| self.arguments(args, bindings));
                 let mut result = match op.as_str() {
                     "lambda" => Sources::from([Source::Closure]),
                     "let" | "let*" => {
@@ -625,7 +633,15 @@ impl Analysis<'_> {
                     | "append" | "conj" | "reverse" | "last" | "butlast" | "flatten" | "take"
                     | "drop" | "vector" | "hash-map" | "keys" | "vals" | "assoc" | "dissoc"
                     | "merge" | "select-keys" | "get-in" | "error-value" => {
-                        self.expressions(args, bindings)
+                        if let Some(arguments) = &arguments {
+                            arguments
+                                .iter()
+                                .flat_map(|arg| &arg.value)
+                                .copied()
+                                .collect()
+                        } else {
+                            self.expressions(args, bindings)
+                        }
                     }
                     "setq" => self.assignment(args, bindings),
                     "defvar" => {
@@ -641,11 +657,20 @@ impl Analysis<'_> {
                         let Some((callback, inputs)) = args.split_first() else {
                             return Sources::new();
                         };
-                        // Input expressions can rebind the callback after it was read.
-                        let callback = self.binding(callback, bindings);
-                        let mut result = self.expressions(inputs, bindings);
+                        let (callback_result, mut result) = if let Some((callback, inputs)) =
+                            arguments.as_deref().and_then(<[_]>::split_first)
+                        {
+                            (
+                                callback.callback_result.clone(),
+                                inputs.iter().flat_map(|arg| &arg.value).copied().collect(),
+                            )
+                        } else {
+                            // Input expressions can rebind the callback after it was read.
+                            let callback = self.binding(callback, bindings);
+                            (callback.callback_result, self.expressions(inputs, bindings))
+                        };
                         if matches!(op.as_str(), "map" | "reduce" | "some" | "merge-with") {
-                            result.extend(callback.callback_result);
+                            result.extend(callback_result);
                         }
                         result
                     }
@@ -659,8 +684,8 @@ impl Analysis<'_> {
                         Sources::new()
                     }
                 };
-                if let Some(signature) = signature {
-                    result.extend(self.call(signature, args, bindings));
+                if let Some((signature, arguments)) = signature.zip(arguments) {
+                    result.extend(self.call(signature, &arguments));
                 }
                 result
             }
