@@ -309,6 +309,36 @@ fn str_converts_and_concatenates_values_in_order() {
 }
 
 #[test]
+fn string_type_errors_are_catchable_without_replaying_arguments() {
+    run_string_case(
+        r#"(print (try (string-length 2) (catch e (error-value e))))
+           (print (try (string-split 7 ",") (catch e (error-value e))))
+           (print (try (string-replace "x" "x" nil) (catch e (error-value e))))
+           (print (try (char-at "a" -1) (catch e (error-value e))))
+           (print (try (char-at "a" 0.1) (catch e (error-value e))))
+           (print [(try (string-upper nil) (catch e :upper))
+                   (try (string-lower 2) (catch e :lower))
+                   (try (string-trim 2) (catch e :trim))
+                   (try (string-trim-left 2) (catch e :left))
+                   (try (string-trim-right 2) (catch e :right))
+                   (try (string->number false) (catch e :parse))
+                   (try (number->string true) (catch e :number))])
+           (print [(try (string-starts-with? "" nil) (catch e :prefix))
+                   (try (string-ends-with? nil "") (catch e :suffix))
+                   (try (string-contains? "" nil) (catch e :contains))
+                   (try (string-index-of nil "") (catch e :index))])
+           (print (try (string-replace nil (print :once) (throw :stop)) (catch e (error-value e))))
+           (print [(string-length "東京") (char-at "東京" 2) (string->number "abc")])"#,
+        concat!(
+            "string-length requires a string argument\nstring-split first arg must be a string\n",
+            "string-replace third arg must be a string\nchar-at index must be non-negative\n",
+            "char-at second arg must be an integer\n[:upper :lower :trim :left :right :parse :number]\n",
+            "[:prefix :suffix :contains :index]\n:once\n:stop\n[2 nil nil]\n"
+        ),
+    );
+}
+
+#[test]
 fn string_split_preserves_earlier_elements_across_collections() {
     let input = (0..10_000)
         .map(|i| format!("p{i}"))

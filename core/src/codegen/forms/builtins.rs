@@ -145,12 +145,18 @@ pub fn compile_builtin<M: Module>(
         "drop" => compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_drop),
         "append" => compile_append_variadic(ctx, list),
         // Compiled string helpers
-        "string-split" => {
-            compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_string_split)
-        }
-        "string-replace" => {
-            compile_ternary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_string_replace)
-        }
+        "string-split" => compile_binary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_string_split,
+        ),
+        "string-replace" => compile_ternary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_string_replace,
+        ),
         "string-upper" => {
             compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_string_upper, false)
         }
@@ -172,18 +178,30 @@ pub fn compile_builtin<M: Module>(
             ctx.builtins.funcs.dlisp_string_trim_right,
             false,
         ),
-        "string-starts-with?" => {
-            compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_string_starts_with)
-        }
-        "string-ends-with?" => {
-            compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_string_ends_with)
-        }
-        "string-contains?" => {
-            compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_string_contains)
-        }
-        "string-index-of" => {
-            compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_string_index_of)
-        }
+        "string-starts-with?" => compile_binary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_string_starts_with,
+        ),
+        "string-ends-with?" => compile_binary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_string_ends_with,
+        ),
+        "string-contains?" => compile_binary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_string_contains,
+        ),
+        "string-index-of" => compile_binary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_string_index_of,
+        ),
         "string->number" => compile_unary(
             ctx,
             op,
@@ -198,7 +216,12 @@ pub fn compile_builtin<M: Module>(
             ctx.builtins.funcs.dlisp_number_to_string,
             false,
         ),
-        "char-at" => compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_char_at),
+        "char-at" => compile_binary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_char_at,
+        ),
         // Concurrency
         "chan" => compile_nullary(ctx, op, list, ctx.builtins.funcs.dlisp_chan_new),
         "send" => compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_chan_send),
@@ -313,6 +336,14 @@ fn compile_unary<M: Module>(
         if matches!(
             op,
             "keys"
+                | "string-length"
+                | "string-upper"
+                | "string-lower"
+                | "string-trim"
+                | "string-trim-left"
+                | "string-trim-right"
+                | "string->number"
+                | "number->string"
                 | "read-file"
                 | "file-exists?"
                 | "is-dir?"
@@ -502,8 +533,11 @@ fn compile_ternary_builtin<M: Module>(
         return Err(format!("{} requires exactly 3 arguments", op));
     }
     let arg1 = ctx.compile_expr(&list[1])?;
+    ensure_open_block(ctx);
     let arg2 = ctx.compile_expr(&list[2])?;
+    ensure_open_block(ctx);
     let arg3 = ctx.compile_expr(&list[3])?;
+    ensure_open_block(ctx);
     let local_func = ctx.module.declare_func_in_func(func_id, ctx.builder.func);
     let call = ctx.builder.ins().call(local_func, &[arg1, arg2, arg3]);
     Ok(ctx.builder.inst_results(call)[0])
