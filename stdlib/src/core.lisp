@@ -188,7 +188,10 @@
 ;; Alternating elements of two collections until either runs out.
 (defun interleave (a b)
   (reverse
-   (loop [ra a rb b acc nil]
+   ;; Convert each vector once so first/rest can advance through both lists.
+   (loop [ra (if (vector? a) (append a) a)
+          rb (if (vector? b) (append b) b)
+          acc nil]
      (if (or (empty? ra) (empty? rb))
          acc
          (recur (rest ra) (rest rb)
