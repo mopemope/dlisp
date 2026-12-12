@@ -22,6 +22,24 @@ fn run_file(dir: &TempDir, file: &str, source: &str, before: &[&str], after: &[&
 }
 
 #[test]
+fn variadic_print_resolves_dependencies_without_panics() {
+    let dir = TempDir::new().unwrap();
+    for (source, expected) in [
+        (r#"(defvar n 7) (defun main () (print "n=" n))"#, "n= 7\n"),
+        ("(defun main () (print :fn +))", ":fn <native-func>\n"),
+        (
+            "(defun main () (print :fn later)) (defun later () 1)",
+            ":fn <user-func>\n",
+        ),
+    ] {
+        let output = run(&dir, source, &[], &[]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, expected.as_bytes());
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
+}
+
+#[test]
 fn jit_keeps_earlier_text_arguments_alive_during_conversion() {
     let dir = TempDir::new().unwrap();
     let source = format!(
