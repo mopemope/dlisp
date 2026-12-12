@@ -15,6 +15,7 @@ async fn lambda_bindings_match_in_the_interpreter_and_jit() {
         for (name, expected) in [
             ("lambda-binding-probe", "[7 nil 7 8 41 9 40]"),
             ("mutable-binding-probe", "[41 2 [3 21 4 true 4] [1 5 5]]"),
+            ("binding-syntax-probe", "[7 2]"),
         ] {
             let mut function = env.borrow().get(name).unwrap();
             let Value::UserFunc { jit_code, body, .. } = &mut function else {

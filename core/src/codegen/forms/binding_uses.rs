@@ -105,6 +105,11 @@ fn visit_list(
     };
     match (op.as_str(), args) {
         ("quote", _) => {}
+        ("defvar", args) => {
+            if let Some(init) = args.get(1) {
+                visit_expr(init, bound, in_lambda, uses);
+            }
+        }
         ("let" | "let*", [bindings, body @ ..]) => {
             let mut inner_bound = bound.clone();
             if let Value::List(bindings) = bindings {
@@ -122,10 +127,15 @@ fn visit_list(
         }
         ("lambda", [Value::List(params), body @ ..]) => {
             let mut inner_bound = bound.clone();
-            for param in params {
-                if let Value::Symbol(name) = param {
-                    inner_bound.insert(name.clone());
+            let mut params = params.iter();
+            while let Some(Value::Symbol(name)) = params.next() {
+                if name == "&rest" {
+                    if let Some(Value::Symbol(rest_name)) = params.next() {
+                        inner_bound.insert(rest_name.clone());
+                    }
+                    break;
                 }
+                inner_bound.insert(name.clone());
             }
             visit_body(body, &inner_bound, true, uses);
         }
@@ -185,5 +195,17 @@ fn visit_list(
             }
             visit_body(args, bound, in_lambda, uses);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::free_variables;
+    use crate::parser::parse;
+
+    #[test]
+    fn defvar_only_visits_its_initializer() {
+        let body = parse("(defvar name init doc)").unwrap();
+        assert_eq!(free_variables(&body, &[]), ["init"]);
     }
 }

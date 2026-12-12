@@ -50,7 +50,15 @@
     (send start true)
     (let ((seen (recv done))) [seen x])))
 
+(defun binding-syntax-probe ()
+  [(let ((f (lambda () (defvar if) 7))) (f))
+   (let ((&rest 1))
+     (let ((f (lambda (&rest args) &rest)))
+       (setq &rest 2)
+       (f)))])
+
 (defun main ()
   (print (lambda-binding-probe))
   (print (mutable-binding-probe))
-  (print (spawned-binding-probe)))
+  (print (spawned-binding-probe))
+  (print (binding-syntax-probe)))
