@@ -15,13 +15,8 @@ use crate::value::{DlispValue, ValueType};
 
 /// Copy a NUL-free string into traced storage, avoiding CString leaks.
 pub(crate) fn gc_string(text: &str) -> *mut DlispValue {
-    debug_assert!(!text.contains('\0'));
-    unsafe {
-        let bytes = dlisp_gc_malloc(text.len() + 1) as *mut u8;
-        std::ptr::copy_nonoverlapping(text.as_ptr(), bytes, text.len());
-        *bytes.add(text.len()) = 0;
-        crate::constructors::dlisp_make_string(bytes.cast())
-    }
+    let bytes = crate::gc::gc_c_string(text).expect("runtime strings must be NUL-free");
+    unsafe { crate::constructors::dlisp_make_string(bytes) }
 }
 
 pub(crate) fn raise_message(message: &str) -> *mut DlispValue {

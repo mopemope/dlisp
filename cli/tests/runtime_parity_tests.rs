@@ -246,6 +246,23 @@ fn collection_lookup_list_arguments_evaluate_left_to_right() {
 }
 
 #[test]
+fn string_split_preserves_earlier_elements_across_collections() {
+    let input = (0..10_000)
+        .map(|i| format!("p{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let body = format!(
+        r#"(let ((parts (string-split "{input}" ",")))
+             (print (count parts))
+             (print (= (first parts) "p0"))
+             (print (= (nth parts 5000) "p5000"))
+             (print (= (last parts) "p9999")))
+           (print (= (string-split "aaa" "aa") (list "" "a")))"#
+    );
+    run_case(&body, "10000\ntrue\ntrue\ntrue\ntrue\n");
+}
+
+#[test]
 fn collection_nth_uncaught_errors_exit_one() {
     run_case_status(
         r#"(print "once") (nth nil :key) (print "never")"#,
