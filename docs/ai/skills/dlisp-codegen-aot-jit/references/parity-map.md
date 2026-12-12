@@ -95,9 +95,10 @@ Interpreter-only special forms (`eval`, `apply`,
   exists (the frame stack is popped before the escape target is chosen) and
   otherwise returns the sentinel out of the current function, matching the
   interpreter's outward bubbling. `(try)` evaluates to nil on all paths.
-- An uncaught throw escaping the AOT user main is detected by the runtime
-  entry shim (`run_user_main_wrapper` in `runtime/src/task.rs`), which
-  prints `Error in main: DLISP_THROW` and exits 1 like the interpreter.
+- The AOT entry returns an uncaught throw from top-level initialization
+  before invoking user `main`. The runtime entry shim (`run_user_main_wrapper`
+  in `runtime/src/task.rs`) reports uncaught throws from initialization or
+  user `main` as `Error in main: DLISP_THROW` and exits with status 1.
 - The JIT gate treats the trailing `(catch var handler...)` clause of `try`
   as structure (not a call); the catch variable is scoped to the handler
   body. `test_jit_gate_compiles_try_catch` pins this.
@@ -183,8 +184,6 @@ still differ from the interpreter in their failure mode:
 - `(dotimes (k n))` with a negative `n`: interpreter errors; compiled code
   runs zero iterations. A non-integer count aborts via the comparison FFI
   (interpreter raises a catchable error).
-- `(dolist (x coll))` with a non-collection: interpreter errors; compiled
-  code runs zero iterations.
 - `(some/every/find/for-each f coll)` with a non-collection: interpreter
   errors; compiled code returns the neutral value (nil, or true for every).
 - Concurrent `spawn` output: compiled tasks run on OS threads, so stdout
@@ -222,6 +221,8 @@ live in `core/tests/jit_parity_tests.rs`,
 - Vector and map literals propagate exceptions from their elements or entries.
   `list` evaluates arguments left to right and stops at the first exception
 - `dlisp_vector_to_list`: vector→list normalization used by `dolist`
+- `dolist`: evaluates its collection once, accepts lists, vectors, and nil,
+  and raises a catchable error for other input types before entering the body.
 - Vector literal lowering no longer reads a result from the void-returning
   `dlisp_vector_push`
 - `while` / `dotimes` / `dolist`: Cranelift loop lowering in

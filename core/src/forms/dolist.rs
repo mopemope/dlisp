@@ -5,6 +5,9 @@ use crate::interpreter::Interpreter;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+pub(crate) const INVALID_COLLECTION_ERROR: &str =
+    "dolist requires a list or vector to iterate over";
+
 /// `dolist` special form: iterate over elements of a list.
 ///
 /// Syntax: `(dolist (var list-expr) body...)`
@@ -44,11 +47,7 @@ pub async fn dolist_form(
         Value::List(l) => l,
         Value::Vector(v) => v,
         Value::Nil => Vec::new(),
-        _ => {
-            return Err("dolist requires a list or vector to iterate over"
-                .to_string()
-                .into());
-        }
+        _ => return Err(INVALID_COLLECTION_ERROR.to_string().into()),
     };
 
     let body = &args[1..];

@@ -377,6 +377,61 @@ async fn test_jit_dolist_loop() {
 }
 
 #[tokio::test]
+async fn test_dolist_input_type_checks_match_interpreter() {
+    let code = r#"
+        (defun dolist-probe (input)
+          (let ((evaluations 0) (total 0))
+            (let ((result
+                    (try
+                      (dolist (x (progn
+                                   (setq evaluations (+ evaluations 1))
+                                   input))
+                        (setq total (+ total x)))
+                      (catch e (error-value e)))))
+              [result evaluations total])))
+    "#;
+    let error = Value::String("dolist requires a list or vector to iterate over".into());
+    for compiled in [false, true] {
+        let mut env = default_env();
+        let mut interpreter = Interpreter::new();
+        for form in parse(code).unwrap() {
+            interpreter.eval(form, &mut env).await.unwrap();
+        }
+        let mut function = env.borrow().get("dolist-probe").unwrap();
+        let Value::UserFunc { jit_code, .. } = &mut function else {
+            panic!("dolist-probe must be a user function");
+        };
+        assert!(jit_code.is_some(), "dolist-probe must compile");
+        if !compiled {
+            *jit_code = None;
+            env.borrow_mut().set("dolist-probe".into(), function);
+        }
+
+        for (input, result, total) in [
+            (r#""""#, error.clone(), 0),
+            (r#""abc""#, error.clone(), 0),
+            ("{}", error.clone(), 0),
+            ("{:key 1}", error.clone(), 0),
+            ("1", error.clone(), 0),
+            ("false", error.clone(), 0),
+            ("'(1 2)", Value::Nil, 3),
+            ("'()", Value::Nil, 0),
+            ("[3 4]", Value::Nil, 7),
+            ("[]", Value::Nil, 0),
+            ("nil", Value::Nil, 0),
+        ] {
+            let source = format!("(dolist-probe {input})");
+            let form = parse(&source).unwrap().remove(0);
+            assert_eq!(
+                interpreter.eval(form, &mut env).await.unwrap(),
+                Value::Vector(vec![result, Value::Integer(1), Value::Integer(total)]),
+                "compiled={compiled}, input={input}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn test_jit_higher_order_predicates() {
     // some returns the first truthy result (arithmetic keeps the result
     // type stable across interpreter and compiled paths)

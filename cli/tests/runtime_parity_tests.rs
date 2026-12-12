@@ -217,6 +217,89 @@ fn collection_nth_uncaught_errors_exit_one() {
 }
 
 #[test]
+fn dolist_errors_and_iteration_match_across_execution_modes() {
+    run_case(
+        r#"(try (dolist (x (progn (print "input") 1)) (print "never"))
+                (print "never")
+                (catch e (print (error-value e))))
+           (dolist (invalid ["" "abc" {} {:key 1} false])
+             (try (dolist (x invalid) (print "never"))
+                  (catch e (print (error? e)))))
+           (try (dolist (x (progn (print "input") (throw "original")))
+                  (print "never"))
+                (catch e (print (error-value e))))
+           (try (dolist (x (throw "direct")) (print "never"))
+                (catch e (print (error-value e))))
+           (print (dolist (x '(1 2)) (print x)))
+           (print (dolist (x [3 4]) (print x)))
+           (print (dolist (x '()) (print "never")))
+           (print (dolist (x nil) (print "never")))
+           (print (dolist (x (if false 1)) (print "never")))
+           (print (empty? ""))
+           (print (empty? {}))"#,
+        concat!(
+            "input\ndolist requires a list or vector to iterate over\n",
+            "true\ntrue\ntrue\ntrue\ntrue\ninput\noriginal\ndirect\n",
+            "1\n2\nnil\n3\n4\nnil\nnil\nnil\nnil\ntrue\ntrue\n",
+        ),
+    );
+}
+
+#[test]
+fn dolist_uncaught_type_error_exits_one() {
+    run_case_status(
+        r#"(dolist (x (progn (print "once") false)) (print "never"))
+           (print "never")"#,
+        "once\n",
+        1,
+    );
+}
+
+#[test]
+fn top_level_uncaught_dolist_error_skips_main() {
+    for mode in ["interpreter", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("probe.lisp");
+        fs::write(
+            &source,
+            r#"(dolist (x (progn (print "before") 1)) (print "never"))
+               (print "never")
+               (defun main () (print "main-ran"))"#,
+        )
+        .unwrap();
+        source_command(&source, mode, &dir)
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .timeout(Duration::from_secs(10))
+            .assert()
+            .code(1)
+            .stdout("before\n");
+    }
+}
+
+#[test]
+fn top_level_caught_dolist_error_allows_main() {
+    for mode in ["interpreter", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("probe.lisp");
+        fs::write(
+            &source,
+            r#"(try (dolist (x (progn (print "before") 1)) (print "never"))
+                    (catch e (print (error-value e))))
+               (print "after")
+               (defun main () (print "main-ran"))"#,
+        )
+        .unwrap();
+        source_command(&source, mode, &dir)
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .timeout(Duration::from_secs(10))
+            .assert()
+            .success()
+            .stdout("before\ndolist requires a list or vector to iterate over\nafter\nmain-ran\n")
+            .stderr("");
+    }
+}
+
+#[test]
 fn failed_io_is_not_replayed_by_interpreter_fallback() {
     run_case(
         r#"(try (sh "printf once >> marker; printf '\000'")
