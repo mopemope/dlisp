@@ -53,7 +53,11 @@ pub fn compile_lambda<M: Module>(
     bound.extend(rest_param.iter().cloned());
     let mut free_vars = super::binding_uses::free_variables(body, &bound);
     free_vars.retain(|name| {
-        ctx.is_variable_bound(name) || !crate::codegen::COMPILED_BUILTINS.contains(&name.as_str())
+        // A global already has a stable slot available to the lambda. Keep
+        // it distinct from a captured local for conditional defvar checks.
+        !ctx.resolves_to_global(name)
+            && (ctx.is_variable_bound(name)
+                || !crate::codegen::COMPILED_BUILTINS.contains(&name.as_str()))
     });
 
     // 2. Allocate Environment
@@ -130,6 +134,7 @@ pub fn compile_lambda<M: Module>(
                 ptr_type: int,
                 global_functions: ctx.global_functions,
                 global_variables: ctx.global_variables,
+                conditional_globals: ctx.conditional_globals,
             };
 
             trans_ctx.bind_parameters(entry_block, &arg_names, rest_param.as_ref(), body);

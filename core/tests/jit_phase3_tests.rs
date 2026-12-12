@@ -202,6 +202,7 @@ fn compile_expr_in_function(module: &mut JITModule, ast: &Value, func_name: &str
         ptr_type: int,
         global_functions: &HashMap::new(),
         global_variables: &HashMap::new(),
+        conditional_globals: &std::collections::HashSet::new(),
     };
     trans_ctx.push_scope(HashMap::new());
 

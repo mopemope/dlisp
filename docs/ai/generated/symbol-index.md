@@ -148,6 +148,7 @@ Registered into the default environment.
 - `dlisp_atom_reset` — runtime/src/concurrency.rs:367
 - `dlisp_butlast` — runtime/src/lists.rs:174
 - `dlisp_call_closure` — runtime/src/constructors.rs:119
+- `dlisp_call_user_main` — runtime/src/task.rs:189
 - `dlisp_car` — runtime/src/lists.rs:8
 - `dlisp_cdr` — runtime/src/lists.rs:16
 - `dlisp_chan_close` — runtime/src/concurrency.rs:320

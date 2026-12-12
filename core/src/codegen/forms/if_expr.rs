@@ -51,7 +51,7 @@ pub fn compile_if<M: Module>(
     let else_val = if list.len() > 3 {
         ctx.compile_expr(&list[3])?
     } else {
-        ctx.builder.ins().iconst(ctx.ptr_type, 0)
+        ctx.make_nil()?
     };
     if !block_terminated(ctx) {
         ctx.store_stack_ptr(slot, else_val);

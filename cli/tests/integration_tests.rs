@@ -92,11 +92,12 @@ fn main_receives_an_empty_rest_list_even_with_script_arguments() {
 
 #[test]
 fn aot_rejects_required_main_parameters() {
-    for params in ["x", "x &rest xs"] {
-        let (_dir, script, output) = write_temp_script(
-            "required_main",
-            &format!("(defun main ({params}) (print x))"),
-        );
+    for source in [
+        "(defun main (x) (print x))",
+        "(defun main (x &rest xs) (print x))",
+        "(defun main (x) (print x)) (defvar main 5)",
+    ] {
+        let (_dir, script, output) = write_temp_script("required_main", source);
         dlisp_cmd()
             .arg("compile")
             .arg(&script)
@@ -543,6 +544,191 @@ fn compile_preserves_existing_files_if_link_fails() {
         .assert()
         .failure();
     assert_eq!(fs::read(object).unwrap(), b"existing object");
+}
+
+#[test]
+fn top_level_setq_requires_an_existing_binding() {
+    for source in [
+        "(defvar typo) (setq typo 42)",
+        "(setq typo 42) (print typo)",
+        "(setq typo 42) (defmacro typo () 1)",
+        "(setq typo 42) (defvar typo 1)",
+        "(defvar found 0) (setq found 3 typo 4)",
+    ] {
+        let (_dir, script, output) = write_temp_script("unbound", source);
+        for compile in [false, true] {
+            let mut cmd = dlisp_cmd();
+            if compile {
+                cmd.arg("compile").arg("-o").arg(&output);
+            }
+            cmd.arg(&script)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("Undefined variable 'typo'"));
+            assert!(!output.exists());
+        }
+    }
+}
+
+#[test]
+fn top_level_setq_respects_sequential_definitions_and_macros() {
+    for source in [
+        "(setq live (progn (defvar live 1) 2)) (print live)",
+        "(progn (do (defvar live 1))) (setq live 2) (print live)",
+        "(if true (defvar live 1) nil) (setq live 2) (print live)",
+        "(when true (defvar live (if false 1))) (setq live 2) (print live)",
+        "(when true (defvar live (spawn (lambda () 1)))) (setq live 2) (print live)",
+        "(defmacro live () 1) (setq live 2) (print live)",
+    ] {
+        let (_dir, script, output) = write_temp_script("sequential", source);
+        dlisp_cmd().arg(&script).assert().success().stdout("2\n");
+        dlisp_cmd()
+            .arg("compile")
+            .arg(&script)
+            .arg("-o")
+            .arg(&output)
+            .assert()
+            .success();
+        Command::new(&output).assert().success().stdout("2\n");
+    }
+}
+
+#[test]
+fn setq_checks_conditionally_initialized_globals_at_runtime() {
+    let (_dir, script, output) = write_temp_script(
+        "conditional",
+        "(defvar enabled false)
+         (when enabled (defvar live 1))
+         (print (try (setq live 2) (catch e (error-value e))))",
+    );
+    let expected = "Undefined variable 'live'\n";
+    dlisp_cmd().arg(&script).assert().success().stdout(expected);
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+    Command::new(&output).assert().success().stdout(expected);
+}
+
+#[test]
+fn captured_assignments_cannot_initialize_skipped_globals() {
+    let (_dir, script, output) = write_temp_script(
+        "conditional_closure",
+        "(when false (defvar live 1))
+         (defvar change (lambda () (setq live 2)))
+         (print (try (change) (catch e (error-value e))))
+         (let* ((live 4) (set-local (lambda () (setq live 5))))
+           (set-local) (print live))
+         (print (try (setq live 3) (catch e (error-value e))))",
+    );
+    let expected = "Undefined variable 'live'\n5\nUndefined variable 'live'\n";
+    dlisp_cmd().arg(&script).assert().success().stdout(expected);
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+    Command::new(&output).assert().success().stdout(expected);
+}
+
+#[test]
+fn reassignable_main_keeps_its_lisp_name() {
+    for (source, expected) in [
+        ("(defun main () (print 1)) (setq main nil)", ""),
+        (
+            r#"(defun type-of (x) "no") (defun main () (print 1))
+             (setq main (lambda () (print 2)))"#,
+            "2\n",
+        ),
+        (
+            "(defun main () (print 42)) (defvar dlisp_user_main 1)",
+            "42\n",
+        ),
+        (
+            "(defun main () (print 1))
+          (defvar saved main)
+          (setq main (lambda () (print 2))) (saved)",
+            "1\n2\n",
+        ),
+    ] {
+        let (_dir, script, output) = write_temp_script("main_binding", source);
+        dlisp_cmd()
+            .arg(&script)
+            .assert()
+            .success()
+            .stdout(expected)
+            .stderr("");
+        dlisp_cmd()
+            .arg("compile")
+            .arg(&script)
+            .arg("-o")
+            .arg(&output)
+            .assert()
+            .success();
+        Command::new(&output)
+            .assert()
+            .success()
+            .stdout(expected)
+            .stderr("");
+    }
+}
+
+#[test]
+fn top_level_setq_preserves_the_existing_function_until_assignment() {
+    let (_dir, script, output) = write_temp_script(
+        "rebind",
+        r#"(defun f (n &rest extra) (+ n (count extra)))
+           (print (f 2 3))
+           (defvar original f)
+           (defvar current (lambda () (f 1)))
+           (print (current))
+           (setq f (let ((prev f)) (lambda (x) (+ (prev x) 10))))
+           (print (f 2))
+           (print (current))
+           (print (original 3 4 5))"#,
+    );
+    let expected = "3\n1\n12\n11\n5\n";
+    dlisp_cmd()
+        .arg(&script)
+        .assert()
+        .success()
+        .stdout(expected)
+        .stderr("");
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+    Command::new(&output)
+        .assert()
+        .success()
+        .stdout(expected)
+        .stderr("");
+}
+
+#[test]
+fn top_level_setq_can_replace_existing_functions() {
+    let (_dir, script, output) = write_temp_script(
+        "rebind",
+        "(defun f () 1) (setq f (lambda () 2))
+         (setq string-length (lambda (x) x)) (print (string-length (f)))",
+    );
+    dlisp_cmd().arg(&script).assert().success().stdout("2\n");
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+    Command::new(&output).assert().success().stdout("2\n");
 }
 
 #[test]

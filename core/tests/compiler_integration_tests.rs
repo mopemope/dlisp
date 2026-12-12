@@ -116,6 +116,7 @@ fn test_add_lambda_jit() {
         ptr_type: int,
         global_functions: &HashMap::new(),
         global_variables: &HashMap::new(),
+        conditional_globals: &std::collections::HashSet::new(),
     };
     trans_ctx.push_scope(HashMap::new());
 

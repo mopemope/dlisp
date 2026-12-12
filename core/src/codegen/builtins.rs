@@ -14,6 +14,7 @@ pub struct BuiltinDefinitions {
     pub dlisp_make_closure: FuncId,
     pub dlisp_make_compiled_closure: FuncId,
     pub dlisp_call_closure: FuncId,
+    pub dlisp_call_user_main: FuncId,
     pub dlisp_make_map: FuncId,
     pub dlisp_map_assoc: FuncId,
     pub dlisp_map_get: FuncId,
@@ -340,6 +341,9 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
     let mut car_sig = module.make_signature();
     car_sig.params.push(AbiParam::new(int));
     car_sig.returns.push(AbiParam::new(int));
+    let call_user_main_id = module
+        .declare_function("dlisp_call_user_main", Linkage::Import, &car_sig)
+        .map_err(|e| e.to_string())?;
     let car_id = module
         .declare_function("dlisp_car", Linkage::Import, &car_sig)
         .map_err(|e| e.to_string())?;
@@ -861,6 +865,7 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_make_closure: make_closure_id,
         dlisp_make_compiled_closure: closure_id,
         dlisp_call_closure: call_closure_id,
+        dlisp_call_user_main: call_user_main_id,
         dlisp_make_map: make_map_id,
         dlisp_map_assoc: map_assoc_id,
         dlisp_map_get: map_get_id,

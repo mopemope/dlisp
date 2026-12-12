@@ -159,6 +159,7 @@ pub struct CodeGen {
     pub builtins_initialized: bool,
     pub global_functions: HashMap<String, FunctionMetadata>,
     pub global_variables: HashMap<String, DataId>,
+    pub conditional_globals: std::collections::HashSet<String>,
 }
 
 impl Default for CodeGen {
@@ -170,6 +171,7 @@ impl Default for CodeGen {
             builtins_initialized: false,
             global_functions: HashMap::new(),
             global_variables: HashMap::new(),
+            conditional_globals: Default::default(),
         }
     }
 }
@@ -338,6 +340,7 @@ impl CodeGen {
                 ptr_type: int,
                 global_functions: &self.global_functions,
                 global_variables: &self.global_variables,
+                conditional_globals: &self.conditional_globals,
             };
 
             trans_ctx.bind_parameters(entry_block, args, rest_param.as_ref(), body);
@@ -430,6 +433,7 @@ impl CodeGen {
             ptr_type: int,
             global_functions: &self.global_functions,
             global_variables: &self.global_variables,
+            conditional_globals: &self.conditional_globals,
         };
 
         trans_ctx.push_scope(HashMap::new());
@@ -568,19 +572,30 @@ impl CodeGen {
                         .into(),
                 );
             }
-            let func_id = module
-                .declare_function(user_main_name, Linkage::Export, &meta.signature)
-                .map_err(|e| e.to_string())?;
-            let local_func = module.declare_func_in_func(func_id, builder.func);
-            let mut args = vec![env_param];
-            if meta.rest_param.is_some() {
-                let nil_id = builtins::declare_builtins(module)?.dlisp_make_nil;
-                let nil_func = module.declare_func_in_func(nil_id, builder.func);
-                let nil = builder.ins().call(nil_func, &[]);
-                args.push(builder.inst_results(nil)[0]);
+            if let Some(data_id) = self.global_variables.get("main") {
+                // The top-level initializer may have replaced the entry point.
+                let global = module.declare_data_in_func(*data_id, builder.func);
+                let addr = builder.ins().symbol_value(int, global);
+                let main = builder.ins().atomic_load(int, MemFlagsData::new(), addr);
+                let invoke = builtins::declare_builtins(module)?.dlisp_call_user_main;
+                let local = module.declare_func_in_func(invoke, builder.func);
+                let call = builder.ins().call(local, &[main]);
+                last_val = builder.inst_results(call)[0];
+            } else {
+                let func_id = module
+                    .declare_function(user_main_name, Linkage::Export, &meta.signature)
+                    .map_err(|e| e.to_string())?;
+                let local_func = module.declare_func_in_func(func_id, builder.func);
+                let mut args = vec![env_param];
+                if meta.rest_param.is_some() {
+                    let nil_id = builtins::declare_builtins(module)?.dlisp_make_nil;
+                    let nil_func = module.declare_func_in_func(nil_id, builder.func);
+                    let nil = builder.ins().call(nil_func, &[]);
+                    args.push(builder.inst_results(nil)[0]);
+                }
+                let call = builder.ins().call(local_func, &args);
+                last_val = builder.inst_results(call)[0];
             }
-            let call = builder.ins().call(local_func, &args);
-            last_val = builder.inst_results(call)[0];
         }
 
         builder.ins().return_(&[last_val]);
