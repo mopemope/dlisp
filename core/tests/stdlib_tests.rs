@@ -347,6 +347,31 @@ stdlib_test!(test_match_guards_fall_through, async {
     );
 });
 
+stdlib_test!(
+    stdlib_match_binds_the_entire_sequence_for_a_leading_rest,
+    async {
+        let (mut i, mut e) = setup();
+        eval_str(
+            "(defun collect-rest (s) (match s ([&rest xs] xs) (_ :miss)))",
+            &mut i,
+            &mut e,
+        )
+        .await;
+        let mut function = e.borrow().get("collect-rest").unwrap();
+        let Value::UserFunc { jit_code, body, .. } = &mut function else {
+            panic!("expected collect-rest function");
+        };
+        assert!(jit_code.is_some());
+        body.clear();
+        e.borrow_mut().set("collect-rest".into(), function);
+        for input in ["[1 2 3]", "'(1 2)", "[]", "'()"] {
+            let expected = eval_str(input, &mut i, &mut e).await;
+            let source = format!("(collect-rest {input})");
+            assert_eq!(eval_str(&source, &mut i, &mut e).await, expected, "{input}");
+        }
+    }
+);
+
 stdlib_test!(test_match_sequence_patterns, async {
     let (mut i, mut e) = setup();
     // Fixed-length sequence over lists and vectors.

@@ -257,11 +257,12 @@
                (list nil (if (= pat '_) nil (list (list pat var)))))
               ((vector? pat)
                (let* ((ri (match-rest-index pat 0))
-                      (fixed-end (if ri ri (count pat)))
-                      (count-test (if ri `(>= (count ,var) ,fixed-end)
-                                       `(= (count ,var) ,fixed-end)))
+                      (has-rest (not (nil? ri)))
+                      (fixed-end (if has-rest ri (count pat)))
+                      (count-test (if has-rest `(>= (count ,var) ,fixed-end)
+                                               `(= (count ,var) ,fixed-end)))
                       (checks nil)
-                      (bs (if ri
+                      (bs (if has-rest
                               (second (build (nth pat (+ ri 1))
                                              `(drop ,fixed-end ,var) false))
                               nil))
