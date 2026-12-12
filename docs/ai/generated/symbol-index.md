@@ -54,85 +54,86 @@ Registered in the evaluator registry.
 
 Registered into the default environment.
 
-- `% [compiled]` — core/src/builtins/mod.rs:45
-- `* [compiled]` — core/src/builtins/mod.rs:43
-- `+ [compiled]` — core/src/builtins/mod.rs:41
-- `- [compiled]` — core/src/builtins/mod.rs:42
-- `/ [compiled]` — core/src/builtins/mod.rs:44
-- `/= [compiled]` — core/src/builtins/mod.rs:54
-- `< [compiled]` — core/src/builtins/mod.rs:50
-- `<= [compiled]` — core/src/builtins/mod.rs:53
-- `= [compiled]` — core/src/builtins/mod.rs:51
-- `> [compiled]` — core/src/builtins/mod.rs:49
-- `>= [compiled]` — core/src/builtins/mod.rs:52
-- `abs` — core/src/builtins/mod.rs:57
-- `append [compiled]` — core/src/builtins/mod.rs:113
-- `args [compiled]` — core/src/builtins/mod.rs:95
-- `assoc [compiled]` — core/src/builtins/mod.rs:132
-- `atom [compiled]` — core/src/builtins/mod.rs:264
-- `atom? [compiled]` — core/src/builtins/mod.rs:267
-- `butlast [compiled]` — core/src/builtins/mod.rs:117
-- `car [compiled]` — core/src/builtins/mod.rs:108
-- `cdr [compiled]` — core/src/builtins/mod.rs:110
-- `chan [compiled]` — core/src/builtins/mod.rs:252
-- `close [compiled]` — core/src/builtins/mod.rs:259
-- `conj [compiled]` — core/src/builtins/mod.rs:127
-- `cons [compiled]` — core/src/builtins/mod.rs:112
-- `contains? [compiled]` — core/src/builtins/mod.rs:136
-- `count [compiled]` — core/src/builtins/mod.rs:126
-- `cwd [compiled]` — core/src/builtins/mod.rs:92
-- `deref [compiled]` — core/src/builtins/mod.rs:265
-- `dissoc [compiled]` — core/src/builtins/mod.rs:133
-- `drop [compiled]` — core/src/builtins/mod.rs:120
-- `empty? [compiled]` — core/src/builtins/mod.rs:220
-- `error? [compiled]` — core/src/builtins/mod.rs:219
-- `exec` — core/src/builtins/mod.rs:103
-- `exit [compiled]` — core/src/builtins/mod.rs:94
-- `first [compiled]` — core/src/builtins/mod.rs:109
-- `flatten [compiled]` — core/src/builtins/mod.rs:118
-- `format` — core/src/builtins/mod.rs:71
-- `gensym` — core/src/builtins/mod.rs:144
-- `get [compiled]` — core/src/builtins/mod.rs:131
-- `getenv [compiled]` — core/src/builtins/mod.rs:90
-- `hash-map [compiled]` — core/src/builtins/mod.rs:130
-- `is-dir? [compiled]` — core/src/builtins/mod.rs:81
-- `is-file? [compiled]` — core/src/builtins/mod.rs:82
-- `keys [compiled]` — core/src/builtins/mod.rs:134
-- `last [compiled]` — core/src/builtins/mod.rs:116
-- `list [compiled]` — core/src/builtins/mod.rs:106
-- `list-dir [compiled]` — core/src/builtins/mod.rs:87
-- `list? [compiled]` — core/src/builtins/mod.rs:221
-- `map? [compiled]` — core/src/builtins/mod.rs:242
-- `max` — core/src/builtins/mod.rs:55
-- `merge [compiled]` — core/src/builtins/mod.rs:137
-- `min` — core/src/builtins/mod.rs:56
-- `mod [compiled]` — core/src/builtins/mod.rs:46
-- `nil? [compiled]` — core/src/builtins/mod.rs:218
-- `not [compiled]` — core/src/builtins/mod.rs:107
-- `nth [compiled]` — core/src/builtins/mod.rs:125
-- `pow` — core/src/builtins/mod.rs:58
-- `print [compiled]` — core/src/builtins/mod.rs:61
-- `println` — core/src/builtins/mod.rs:62
-- `read-file [compiled]` — core/src/builtins/mod.rs:75
-- `read-line [compiled]` — core/src/builtins/mod.rs:73
-- `read-stdin [compiled]` — core/src/builtins/mod.rs:74
-- `recv [compiled]` — core/src/builtins/mod.rs:254
-- `reset! [compiled]` — core/src/builtins/mod.rs:266
-- `rest [compiled]` — core/src/builtins/mod.rs:111
-- `reverse [compiled]` — core/src/builtins/mod.rs:114
-- `send [compiled]` — core/src/builtins/mod.rs:253
-- `set-cwd [compiled]` — core/src/builtins/mod.rs:93
-- `setenv [compiled]` — core/src/builtins/mod.rs:91
-- `sh [compiled]` — core/src/builtins/mod.rs:102
-- `sleep [compiled]` — core/src/builtins/mod.rs:72
-- `sort` — core/src/builtins/mod.rs:115
-- `str [compiled]` — core/src/builtins/mod.rs:147
-- `take [compiled]` — core/src/builtins/mod.rs:119
-- `type-of [compiled]` — core/src/builtins/mod.rs:243
-- `vals [compiled]` — core/src/builtins/mod.rs:135
-- `vector [compiled]` — core/src/builtins/mod.rs:124
-- `write-file [compiled]` — core/src/builtins/mod.rs:76
-- `zip` — core/src/builtins/mod.rs:121
+- `% [compiled]` — core/src/builtins/mod.rs:48
+- `* [compiled]` — core/src/builtins/mod.rs:46
+- `+ [compiled]` — core/src/builtins/mod.rs:44
+- `- [compiled]` — core/src/builtins/mod.rs:45
+- `/ [compiled]` — core/src/builtins/mod.rs:47
+- `/= [compiled]` — core/src/builtins/mod.rs:57
+- `< [compiled]` — core/src/builtins/mod.rs:53
+- `<= [compiled]` — core/src/builtins/mod.rs:56
+- `= [compiled]` — core/src/builtins/mod.rs:54
+- `> [compiled]` — core/src/builtins/mod.rs:52
+- `>= [compiled]` — core/src/builtins/mod.rs:55
+- `abs` — core/src/builtins/mod.rs:60
+- `append [compiled]` — core/src/builtins/mod.rs:123
+- `args [compiled]` — core/src/builtins/mod.rs:105
+- `assoc [compiled]` — core/src/builtins/mod.rs:142
+- `atom [compiled]` — core/src/builtins/mod.rs:274
+- `atom? [compiled]` — core/src/builtins/mod.rs:277
+- `butlast [compiled]` — core/src/builtins/mod.rs:127
+- `car [compiled]` — core/src/builtins/mod.rs:118
+- `cdr [compiled]` — core/src/builtins/mod.rs:120
+- `chan [compiled]` — core/src/builtins/mod.rs:262
+- `close [compiled]` — core/src/builtins/mod.rs:269
+- `conj [compiled]` — core/src/builtins/mod.rs:137
+- `cons [compiled]` — core/src/builtins/mod.rs:122
+- `contains? [compiled]` — core/src/builtins/mod.rs:146
+- `count [compiled]` — core/src/builtins/mod.rs:136
+- `cwd [compiled]` — core/src/builtins/mod.rs:102
+- `deref [compiled]` — core/src/builtins/mod.rs:275
+- `dissoc [compiled]` — core/src/builtins/mod.rs:143
+- `drop [compiled]` — core/src/builtins/mod.rs:130
+- `empty? [compiled]` — core/src/builtins/mod.rs:230
+- `error? [compiled]` — core/src/builtins/mod.rs:229
+- `exec` — core/src/builtins/mod.rs:113
+- `exit [compiled]` — core/src/builtins/mod.rs:104
+- `first [compiled]` — core/src/builtins/mod.rs:119
+- `flatten [compiled]` — core/src/builtins/mod.rs:128
+- `format` — core/src/builtins/mod.rs:74
+- `gensym` — core/src/builtins/mod.rs:154
+- `get [compiled]` — core/src/builtins/mod.rs:141
+- `getenv [compiled]` — core/src/builtins/mod.rs:100
+- `hash-map [compiled]` — core/src/builtins/mod.rs:140
+- `is-dir? [compiled]` — core/src/builtins/mod.rs:84
+- `is-file? [compiled]` — core/src/builtins/mod.rs:85
+- `json-parse [compiled]` — core/src/builtins/mod.rs:93
+- `keys [compiled]` — core/src/builtins/mod.rs:144
+- `last [compiled]` — core/src/builtins/mod.rs:126
+- `list [compiled]` — core/src/builtins/mod.rs:116
+- `list-dir [compiled]` — core/src/builtins/mod.rs:90
+- `list? [compiled]` — core/src/builtins/mod.rs:231
+- `map? [compiled]` — core/src/builtins/mod.rs:252
+- `max` — core/src/builtins/mod.rs:58
+- `merge [compiled]` — core/src/builtins/mod.rs:147
+- `min` — core/src/builtins/mod.rs:59
+- `mod [compiled]` — core/src/builtins/mod.rs:49
+- `nil? [compiled]` — core/src/builtins/mod.rs:228
+- `not [compiled]` — core/src/builtins/mod.rs:117
+- `nth [compiled]` — core/src/builtins/mod.rs:135
+- `pow` — core/src/builtins/mod.rs:61
+- `print [compiled]` — core/src/builtins/mod.rs:64
+- `println` — core/src/builtins/mod.rs:65
+- `read-file [compiled]` — core/src/builtins/mod.rs:78
+- `read-line [compiled]` — core/src/builtins/mod.rs:76
+- `read-stdin [compiled]` — core/src/builtins/mod.rs:77
+- `recv [compiled]` — core/src/builtins/mod.rs:264
+- `reset! [compiled]` — core/src/builtins/mod.rs:276
+- `rest [compiled]` — core/src/builtins/mod.rs:121
+- `reverse [compiled]` — core/src/builtins/mod.rs:124
+- `send [compiled]` — core/src/builtins/mod.rs:263
+- `set-cwd [compiled]` — core/src/builtins/mod.rs:103
+- `setenv [compiled]` — core/src/builtins/mod.rs:101
+- `sh [compiled]` — core/src/builtins/mod.rs:112
+- `sleep [compiled]` — core/src/builtins/mod.rs:75
+- `sort` — core/src/builtins/mod.rs:125
+- `str [compiled]` — core/src/builtins/mod.rs:157
+- `take [compiled]` — core/src/builtins/mod.rs:129
+- `type-of [compiled]` — core/src/builtins/mod.rs:253
+- `vals [compiled]` — core/src/builtins/mod.rs:145
+- `vector [compiled]` — core/src/builtins/mod.rs:134
+- `write-file [compiled]` — core/src/builtins/mod.rs:79
+- `zip` — core/src/builtins/mod.rs:131
 
 ## Runtime FFI exports
 
@@ -185,6 +186,8 @@ Registered into the default environment.
 - `dlisp_is_empty` — runtime/src/predicates.rs:73
 - `dlisp_is_file` — runtime/src/io.rs:61
 - `dlisp_is_truthy` — runtime/src/cmp.rs:259
+- `dlisp_json_parse` — runtime/src/json.rs:125
+- `dlisp_json_stringify` — runtime/src/json.rs:142
 - `dlisp_keys` — runtime/src/maps.rs:239
 - `dlisp_keyword_p` — runtime/src/predicates.rs:52
 - `dlisp_last` — runtime/src/lists.rs:149

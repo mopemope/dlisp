@@ -1,5 +1,5 @@
 use crate::ast::Value;
-use crate::builtins::SCRIPT_IO_BUILTINS;
+use crate::builtins::TRACKED_COMPILED_BUILTINS;
 use crate::codegen::CodeGen;
 use crate::environment::Environment;
 use crate::forms::require;
@@ -210,7 +210,7 @@ impl AOTCompiler {
 
                 // These builtins previously reached forward user definitions
                 // through named calls. Keep that resolution after adding lowering.
-                if SCRIPT_IO_BUILTINS
+                if TRACKED_COMPILED_BUILTINS
                     .iter()
                     .any(|(builtin, _)| *builtin == name)
                 {

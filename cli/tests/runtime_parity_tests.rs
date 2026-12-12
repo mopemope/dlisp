@@ -227,6 +227,86 @@ fn failed_io_is_not_replayed_by_interpreter_fallback() {
 }
 
 #[test]
+fn json_round_trip_and_errors_preserve_output_order() {
+    let body = r#"
+        (let ((data (json-parse (read-stdin))))
+          (print (json-stringify data))
+          (print (= data (json-parse (json-stringify data)))))
+        (try (json-parse (progn (print "once") "[-9223372036854775809]"))
+             (print "never")
+             (catch e (print (error? e))))
+        (try (json-stringify (progn (print "once") {:invalid nil}))
+             (print "never")
+             (catch e (print (error? e))))
+        (print "after")
+    "#;
+    let input = r#" {"$serde_json::private::Number":"1", "duplicate":0, "日本語":[null,true,false,9223372036854775807,-9223372036854775808,1.0,-0.0,5e-324,{"escaped":"\u96ea\ud83e\udd8a\n\""}], "duplicate":1} "#;
+    let expected = r#"{"$serde_json::private::Number":"1","duplicate":1,"日本語":[null,true,false,9223372036854775807,-9223372036854775808,1.0,-0.0,5e-324,{"escaped":"雪🦊\n\""}]}"#;
+    for mode in ["interpreter", "jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        program_command(body, mode, &dir)
+            .write_stdin(input)
+            .timeout(Duration::from_secs(10))
+            .assert()
+            .success()
+            .stdout(format!("{expected}\ntrue\nonce\ntrue\nonce\ntrue\nafter\n"))
+            .stderr("");
+    }
+}
+
+#[test]
+fn json_rejects_nul_invalid_unicode_and_excessive_nesting() {
+    let body = r#"
+        (let ((data (json-parse (read-line))))
+          (print (string-length (json-stringify data)))
+          (try (json-stringify [data]) (catch e (print (error? e)))))
+        (dotimes (i 5)
+          (try (json-parse (read-line)) (catch e (print (error? e)))))
+    "#;
+    let nested = |n: usize| format!("{}null{}\n", "[".repeat(n), "]".repeat(n));
+    let input = format!(
+        "{}{}{}\n{}\n{}\n{}\n",
+        nested(128),
+        nested(129),
+        r#"["a\u0000b"]"#,
+        r#"{"a\u0000b":1}"#,
+        r#"{"duplicate":"\ud800","duplicate":1}"#,
+        r#"{"duplicate":9223372036854775808,"duplicate":1}"#,
+    );
+    for mode in ["interpreter", "jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        program_command(body, mode, &dir)
+            .write_stdin(input.as_bytes())
+            .timeout(Duration::from_secs(10))
+            .assert()
+            .success()
+            .stdout("260\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n")
+            .stderr("");
+    }
+}
+
+#[test]
+fn json_forward_calls_respect_user_definitions() {
+    let body = r#"
+        (defun probe () (json-stringify (json-parse "null")))
+        (defun main () (print (probe)))
+        (defun json-parse (text) :user)
+        (defun json-stringify (value) value)
+    "#;
+    for mode in ["interpreter", "jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("probe.lisp");
+        fs::write(&source, body).unwrap();
+        source_command(&source, mode, &dir)
+            .timeout(Duration::from_secs(10))
+            .assert()
+            .success()
+            .stdout(":user\n")
+            .stderr("");
+    }
+}
+
+#[test]
 fn script_io_shares_stdin_and_preserves_application_arguments() {
     let body = r#"
         (print (= (script-args) (list "" "two words" "--" "--help" "compile")))

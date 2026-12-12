@@ -99,6 +99,54 @@ async fn script_io_builtins_really_jit_and_match_pure_interpreter() {
 }
 
 #[tokio::test]
+async fn json_builtins_really_jit_and_match_pure_interpreter() {
+    let body = r#"[(json-parse "null")
+                    (json-parse "[true,false,-9223372036854775808,9223372036854775807,1.0,-0.0,5e-324]")
+                    (json-parse (json-stringify {"日本語" ["雪" nil {"inner" []}]}))
+                    (try (json-parse 1) (catch e (error? e)))
+                    (try (json-parse) (catch e (error? e)))
+                    (try (json-parse "[1,]") (catch e (error? e)))
+                    (try (json-parse "[-9223372036854775809]") (catch e (error? e)))
+                    (try (json-parse "18446744073709551616") (catch e (error? e)))
+                    (try (json-parse "1e309") (catch e (error? e)))
+                    (try (json-stringify 1 2) (catch e (error? e)))
+                    (try (json-stringify {"nested" {:key 1}}) (catch e (error? e)))
+                    (try (json-stringify (list 1)) (catch e (error? e)))
+                    (try (json-stringify (* (json-parse "1e308") 2)) (catch e (error? e)))]"#;
+    let expected = Value::Vector(
+        [
+            Value::Nil,
+            Value::Vector(vec![
+                Value::Bool(true),
+                Value::Bool(false),
+                Value::Integer(i64::MIN),
+                Value::Integer(i64::MAX),
+                Value::Float(1.0),
+                Value::Float(-0.0),
+                Value::Float(f64::from_bits(1)),
+            ]),
+            Value::Map(
+                [(
+                    Value::String("日本語".into()),
+                    Value::Vector(vec![
+                        Value::String("雪".into()),
+                        Value::Nil,
+                        Value::Map([(Value::String("inner".into()), Value::Vector(vec![]))].into()),
+                    ]),
+                )]
+                .into(),
+            ),
+        ]
+        .into_iter()
+        .chain(std::iter::repeat_n(Value::Bool(true), 10))
+        .collect(),
+    );
+    for compiled in [false, true] {
+        assert_eq!(probe(body, compiled).await, expected, "compiled={compiled}");
+    }
+}
+
+#[tokio::test]
 async fn script_io_jit_remains_available_after_local_tasks_and_unrelated_shadowing() {
     let mut env = default_env();
     let mut interpreter = Interpreter::new();
