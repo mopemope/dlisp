@@ -2,6 +2,7 @@ use crate::ast::Value;
 use crate::environment::Environment;
 use crate::eval_failure::EvalFailure;
 use crate::interpreter::Interpreter;
+use crate::interpreter::explanation::Fallback;
 use crate::jit_runner::{JitCall, invoke_jit_function, runtime_to_value};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -46,34 +47,44 @@ pub async fn apply(
 
             // Use the evaluator for blocking script I/O when local peers need
             // the same thread. Choose before executing any of the body.
-            if let Some(code_ptr) = jit_code
-                && !(interpreter.has_other_local_tasks()
-                    && interpreter.jit.script_io_may_block(code_ptr))
-                && !interpreter.jit.returns_closure(code_ptr)
-                && !interpreter.jit.script_io_bindings_changed(
+            if let Some(code_ptr) = jit_code {
+                let fallback = if interpreter.has_other_local_tasks()
+                    && interpreter.jit.script_io_may_block(code_ptr)
+                {
+                    Some(Fallback::LocalTasks)
+                } else if interpreter.jit.returns_closure(code_ptr) {
+                    Some(Fallback::ClosureReturn)
+                } else if interpreter.jit.script_io_bindings_changed(
                     code_ptr,
                     &captured_env.as_ref().unwrap_or(env).borrow(),
-                )
-            {
-                let call = unsafe {
-                    invoke_jit_function(
-                        code_ptr as *const u8,
-                        param_names.len(),
-                        rest_param.is_some(),
-                        &args,
-                    )
+                ) {
+                    Some(Fallback::ChangedBindings)
+                } else {
+                    let call = unsafe {
+                        invoke_jit_function(
+                            code_ptr as *const u8,
+                            param_names.len(),
+                            rest_param.is_some(),
+                            &args,
+                        )
+                    };
+                    match call {
+                        JitCall::Returned(value) => return Ok(value),
+                        JitCall::Threw => {
+                            let value = dlisp_runtime::errors::dlisp_take_thrown();
+                            interpreter.last_error = unsafe { runtime_to_value(value) };
+                            return Err(EvalFailure::Message("DLISP_THROW".to_string()));
+                        }
+                        JitCall::UnsupportedReturn => {
+                            return Err("JIT returned an unsupported value".to_string().into());
+                        }
+                        JitCall::NotExecuted => Some(Fallback::UnsupportedCall),
+                    }
                 };
-                match call {
-                    JitCall::Returned(value) => return Ok(value),
-                    JitCall::Threw => {
-                        let value = dlisp_runtime::errors::dlisp_take_thrown();
-                        interpreter.last_error = unsafe { runtime_to_value(value) };
-                        return Err(EvalFailure::Message("DLISP_THROW".to_string()));
-                    }
-                    JitCall::UnsupportedReturn => {
-                        return Err("JIT returned an unsupported value".to_string().into());
-                    }
-                    JitCall::NotExecuted => {}
+                if let (Some(explanation), Some(reason)) =
+                    (interpreter.local_session.jit_explanation.get(), fallback)
+                {
+                    explanation.borrow_mut().fallback(code_ptr, reason);
                 }
             }
 

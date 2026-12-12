@@ -1,12 +1,14 @@
 use crate::ast::Value;
 use crate::environment::Environment;
 use async_recursion::async_recursion;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
 use crate::jit::{JIT, ScriptIoRegistry};
 
 pub mod apply;
+pub(crate) mod explanation;
+use explanation::JitExplanation;
 
 use crate::eval_failure::EvalFailure;
 use crate::forms::defun::ClosureReturnRegistry;
@@ -34,6 +36,7 @@ fn effective_max_eval_depth() -> usize {
 pub(crate) struct LocalSession {
     script_io: ScriptIoRegistry,
     closure_returns: ClosureReturnRegistry,
+    pub(crate) jit_explanation: OnceCell<RefCell<JitExplanation>>,
 }
 
 /// Tree-walking evaluator with a special form registry and JIT handle.
@@ -77,6 +80,21 @@ impl Interpreter {
             walk_depth: Cell::new(0),
             local_session,
         }
+    }
+
+    /// Collect compilation outcomes and interpreter boundary fallbacks for this session.
+    pub fn enable_jit_explanation(&mut self) {
+        self.local_session
+            .jit_explanation
+            .get_or_init(Default::default);
+    }
+
+    /// Write the collected outcomes in function-name order.
+    pub fn write_jit_explanation(&self, output: impl std::io::Write) -> std::io::Result<()> {
+        if let Some(explanation) = self.local_session.jit_explanation.get() {
+            explanation.borrow().write(&self.jit, output)?;
+        }
+        Ok(())
     }
 
     fn has_other_local_tasks(&self) -> bool {

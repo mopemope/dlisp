@@ -1,6 +1,7 @@
 use crate::ast::Value;
 use crate::environment::Environment;
 use crate::eval_failure::EvalFailure;
+use crate::interpreter::explanation::{Compilation, JitExplanation};
 use crate::jit::JIT;
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -66,26 +67,23 @@ pub(crate) fn is_interpreter_only_special_form(name: &str) -> bool {
     )
 }
 
-fn can_jit_compile_expr(
-    expr: &Value,
-    current_func: &str,
-    env: &Environment,
-    pending_functions: &HashSet<String>,
-    locals: &[String],
-) -> bool {
-    find_uncompiled_call(expr, current_func, env, pending_functions, locals).is_none()
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum GateFailure<'a> {
+    Unsupported(&'a str),
+    Unresolved(&'a str),
+    UncompiledDependency(&'a str),
+    Malformed(&'a str),
 }
 
-/// Returns the offending call target if `expr` contains a call that codegen
-/// cannot lower (an interpreter-only builtin or an unresolved name).
-pub(crate) fn find_uncompiled_call(
-    expr: &Value,
-    current_func: &str,
-    env: &Environment,
-    pending_functions: &HashSet<String>,
-    locals: &[String],
-) -> Option<String> {
-    find_uncompiled_call_inner(expr, current_func, env, pending_functions, locals)
+impl std::fmt::Display for GateFailure<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported(name) => write!(f, "unsupported call: {name}"),
+            Self::Unresolved(name) => write!(f, "unresolved call: {name}"),
+            Self::UncompiledDependency(name) => write!(f, "uncompiled dependency: {name}"),
+            Self::Malformed(name) => write!(f, "unsupported form: {name}"),
+        }
+    }
 }
 
 /// Collects the variable names bound by a destructuring pattern.
@@ -101,13 +99,18 @@ fn collect_pattern_names(pattern: &Value, out: &mut Vec<String>) {
     }
 }
 
-fn find_uncompiled_call_inner(
-    expr: &Value,
-    current_func: &str,
-    env: &Environment,
-    pending_functions: &HashSet<String>,
+struct JitGate<'a> {
+    current_func: &'a str,
+    env: &'a Environment,
+    pending_functions: &'a HashSet<String>,
+    explain: bool,
+}
+
+fn find_uncompiled_call<'a>(
+    gate: &JitGate<'_>,
+    expr: &'a Value,
     locals: &[String],
-) -> Option<String> {
+) -> Option<GateFailure<'a>> {
     match expr {
         Value::List(items) => {
             if items.is_empty() {
@@ -122,18 +125,10 @@ fn find_uncompiled_call_inner(
                 // Each cond clause is a test followed by expressions, not a call.
                 if op == "cond" {
                     return items.iter().skip(1).find_map(|clause| match clause {
-                        Value::List(expressions) if !expressions.is_empty() => {
-                            expressions.iter().find_map(|expression| {
-                                find_uncompiled_call_inner(
-                                    expression,
-                                    current_func,
-                                    env,
-                                    pending_functions,
-                                    locals,
-                                )
-                            })
-                        }
-                        _ => Some(op.clone()),
+                        Value::List(expressions) if !expressions.is_empty() => expressions
+                            .iter()
+                            .find_map(|expression| find_uncompiled_call(gate, expression, locals)),
+                        _ => Some(GateFailure::Malformed(op)),
                     });
                 }
 
@@ -145,16 +140,14 @@ fn find_uncompiled_call_inner(
                         for binding in bindings {
                             if let Value::List(pair) = binding {
                                 if pair.is_empty() {
-                                    return Some("let".to_string());
+                                    return Some(GateFailure::Malformed(op));
                                 }
                                 if pair.len() != 2 {
-                                    return Some(op.clone());
+                                    return Some(GateFailure::Malformed(op));
                                 }
-                                if let Some(target) = find_uncompiled_call_inner(
+                                if let Some(target) = find_uncompiled_call(
+                                    gate,
                                     &pair[1],
-                                    current_func,
-                                    env,
-                                    pending_functions,
                                     if op == "let*" { &inner_locals } else { locals },
                                 ) {
                                     return Some(target);
@@ -164,13 +157,7 @@ fn find_uncompiled_call_inner(
                         }
                     }
                     for item in items.iter().skip(2) {
-                        if let Some(target) = find_uncompiled_call_inner(
-                            item,
-                            current_func,
-                            env,
-                            pending_functions,
-                            &inner_locals,
-                        ) {
+                        if let Some(target) = find_uncompiled_call(gate, item, &inner_locals) {
                             return Some(target);
                         }
                     }
@@ -183,31 +170,19 @@ fn find_uncompiled_call_inner(
                     match items.get(1) {
                         Some(Value::List(bs)) | Some(Value::Vector(bs)) => {
                             if bs.len() % 2 != 0 {
-                                return Some("loop".to_string());
+                                return Some(GateFailure::Malformed(op));
                             }
                             for pair in bs.as_chunks::<2>().0 {
-                                if let Some(target) = find_uncompiled_call_inner(
-                                    &pair[1],
-                                    current_func,
-                                    env,
-                                    pending_functions,
-                                    locals,
-                                ) {
+                                if let Some(target) = find_uncompiled_call(gate, &pair[1], locals) {
                                     return Some(target);
                                 }
                                 collect_pattern_names(&pair[0], &mut inner_locals);
                             }
                         }
-                        _ => return Some("loop".to_string()),
+                        _ => return Some(GateFailure::Malformed(op)),
                     }
                     for item in items.iter().skip(2) {
-                        if let Some(target) = find_uncompiled_call_inner(
-                            item,
-                            current_func,
-                            env,
-                            pending_functions,
-                            &inner_locals,
-                        ) {
+                        if let Some(target) = find_uncompiled_call(gate, item, &inner_locals) {
                             return Some(target);
                         }
                     }
@@ -218,31 +193,20 @@ fn find_uncompiled_call_inner(
                 // not a function call. The iteration variable is body-local.
                 if op == "dotimes" || op == "dolist" {
                     let Some(Value::List(binding)) = items.get(1) else {
-                        return Some(op.clone());
+                        return Some(GateFailure::Malformed(op));
                     };
                     if binding.len() != 2 {
-                        return Some(op.clone());
+                        return Some(GateFailure::Malformed(op));
                     }
-                    if let Some(target) = find_uncompiled_call_inner(
-                        &binding[1],
-                        current_func,
-                        env,
-                        pending_functions,
-                        locals,
-                    ) {
+                    if let Some(target) = find_uncompiled_call(gate, &binding[1], locals) {
                         return Some(target);
                     }
                     let mut inner_locals = locals.to_vec();
                     collect_pattern_names(&binding[0], &mut inner_locals);
-                    return items.iter().skip(2).find_map(|item| {
-                        find_uncompiled_call_inner(
-                            item,
-                            current_func,
-                            env,
-                            pending_functions,
-                            &inner_locals,
-                        )
-                    });
+                    return items
+                        .iter()
+                        .skip(2)
+                        .find_map(|item| find_uncompiled_call(gate, item, &inner_locals));
                 }
 
                 // `lambda`: parameters are locals of the lambda body.
@@ -254,13 +218,7 @@ fn find_uncompiled_call_inner(
                         }
                     }
                     for item in items.iter().skip(2) {
-                        if let Some(target) = find_uncompiled_call_inner(
-                            item,
-                            current_func,
-                            env,
-                            pending_functions,
-                            &inner_locals,
-                        ) {
+                        if let Some(target) = find_uncompiled_call(gate, item, &inner_locals) {
                             return Some(target);
                         }
                     }
@@ -282,46 +240,34 @@ fn find_uncompiled_call_inner(
                             inner_locals.push(var.clone());
                         }
                         for item in last_list.iter().skip(2) {
-                            if let Some(target) = find_uncompiled_call_inner(
-                                item,
-                                current_func,
-                                env,
-                                pending_functions,
-                                &inner_locals,
-                            ) {
+                            if let Some(target) = find_uncompiled_call(gate, item, &inner_locals) {
                                 return Some(target);
                             }
                         }
                         body_items = &body_items[..body_items.len() - 1];
                     }
                     for item in body_items {
-                        if let Some(target) = find_uncompiled_call_inner(
-                            item,
-                            current_func,
-                            env,
-                            pending_functions,
-                            locals,
-                        ) {
+                        if let Some(target) = find_uncompiled_call(gate, item, locals) {
                             return Some(target);
                         }
                     }
                     return None;
                 }
 
-                if op != current_func && !is_codegen_special_form(op) && !locals.contains(op) {
-                    match env.get(op) {
+                if op != gate.current_func && !is_codegen_special_form(op) && !locals.contains(op) {
+                    match gate.env.get(op) {
                         Some(Value::UserFunc {
                             jit_code: Some(_), ..
                         })
                         | Some(Value::Macro { .. }) => {}
                         Some(Value::NativeFunc(_)) => {
                             if !crate::codegen::COMPILED_BUILTINS.contains(&op.as_str()) {
-                                return Some(op.clone());
+                                return Some(GateFailure::Unsupported(op));
                             }
                         }
                         Some(Value::UserFunc { jit_code: None, .. }) => {
-                            if !pending_functions.contains(op) {
-                                return Some(op.clone());
+                            if !gate.pending_functions.contains(op) {
+                                return Some(GateFailure::UncompiledDependency(op));
                             }
                         }
                         None => {
@@ -329,7 +275,11 @@ fn find_uncompiled_call_inner(
                             // higher-order forms registered only in the
                             // interpreter registry) need no env binding.
                             if !crate::codegen::COMPILED_BUILTINS.contains(&op.as_str()) {
-                                return Some(op.clone());
+                                return Some(if is_interpreter_only_special_form(op) {
+                                    GateFailure::Unsupported(op)
+                                } else {
+                                    GateFailure::Unresolved(op)
+                                });
                             }
                         }
                         Some(_) => {}
@@ -337,23 +287,35 @@ fn find_uncompiled_call_inner(
                 }
             }
 
-            items.iter().find_map(|item| {
-                find_uncompiled_call_inner(item, current_func, env, pending_functions, locals)
-            })
+            items
+                .iter()
+                .find_map(|item| find_uncompiled_call(gate, item, locals))
         }
-        Value::Vector(items) => items.iter().find_map(|item| {
-            find_uncompiled_call_inner(item, current_func, env, pending_functions, locals)
-        }),
-        Value::Map(map) => map.iter().find_map(|(k, v)| {
-            find_uncompiled_call_inner(k, current_func, env, pending_functions, locals).or_else(
-                || find_uncompiled_call_inner(v, current_func, env, pending_functions, locals),
-            )
-        }),
+        Value::Vector(items) => items
+            .iter()
+            .find_map(|item| find_uncompiled_call(gate, item, locals)),
+        Value::Map(map) => {
+            let mut failures = map.iter().filter_map(|(k, v)| {
+                find_uncompiled_call(gate, k, locals)
+                    .or_else(|| find_uncompiled_call(gate, v, locals))
+            });
+            if gate.explain {
+                // Map iteration order does not affect eligibility. Pick a stable
+                // reason for the report even when multiple entries block JIT.
+                failures.min()
+            } else {
+                failures.next()
+            }
+        }
         _ => None,
     }
 }
 
-fn retry_pending_jit_functions(jit: &mut JIT, env: &mut Rc<RefCell<Environment>>) {
+fn retry_pending_jit_functions(
+    jit: &mut JIT,
+    explanation: Option<&RefCell<JitExplanation>>,
+    env: &mut Rc<RefCell<Environment>>,
+) {
     let candidates: Vec<(crate::ast::FuncDef, Option<Rc<RefCell<Environment>>>)> = {
         let borrowed = env.borrow();
         borrowed
@@ -391,12 +353,32 @@ fn retry_pending_jit_functions(jit: &mut JIT, env: &mut Rc<RefCell<Environment>>
         let next: HashSet<String> = candidates
             .iter()
             .filter(|((name, args, rest_param, body), _)| {
+                if !selected.contains(name) {
+                    return false;
+                }
                 let mut locals = args.clone();
                 locals.extend(rest_param.iter().cloned());
-                selected.contains(name)
-                    && body
-                        .iter()
-                        .all(|expr| can_jit_compile_expr(expr, name, &borrowed, &selected, &locals))
+                let gate = JitGate {
+                    current_func: name,
+                    env: &borrowed,
+                    pending_functions: &selected,
+                    explain: explanation.is_some(),
+                };
+                if let Some(failure) = body
+                    .iter()
+                    .find_map(|expr| find_uncompiled_call(&gate, expr, &locals))
+                {
+                    if let Some(explanation) = explanation {
+                        explanation.borrow_mut().record(
+                            env,
+                            name,
+                            Compilation::Blocked(failure.to_string()),
+                        );
+                    }
+                    false
+                } else {
+                    true
+                }
             })
             .map(|((name, _, _, _), _)| name.clone())
             .collect();
@@ -435,6 +417,16 @@ fn retry_pending_jit_functions(jit: &mut JIT, env: &mut Rc<RefCell<Environment>>
                     },
                 );
             }
+            if let Some(explanation) = explanation {
+                explanation.borrow_mut().record(
+                    env,
+                    name,
+                    Compilation::Compiled {
+                        code: *code_ptr as usize,
+                        retried: true,
+                    },
+                );
+            }
         }
         closure_returns::record(
             &jit.closure_returns,
@@ -443,11 +435,26 @@ fn retry_pending_jit_functions(jit: &mut JIT, env: &mut Rc<RefCell<Environment>>
                 .iter()
                 .map(|(name, code)| (name.as_str(), *code as usize)),
         );
+    } else if let Some(explanation) = explanation {
+        for (name, _, _, _) in &defs {
+            explanation
+                .borrow_mut()
+                .record(env, name, Compilation::BatchFailed);
+        }
     }
 }
 
 pub fn defun(
     jit: &mut JIT,
+    args: &[Value],
+    env: &mut Rc<RefCell<Environment>>,
+) -> Result<Option<Value>, EvalFailure> {
+    defun_with_explanation(jit, None, args, env)
+}
+
+pub(crate) fn defun_with_explanation(
+    jit: &mut JIT,
+    explanation: Option<&RefCell<JitExplanation>>,
     args: &[Value],
     env: &mut Rc<RefCell<Environment>>,
 ) -> Result<Option<Value>, EvalFailure> {
@@ -495,26 +502,37 @@ pub fn defun(
 
     let mut locals = arg_names.clone();
     locals.extend(rest_param.iter().cloned());
-    let compilable = {
+    let failure = {
         let borrowed = env.borrow();
-        body.iter().all(|expr| {
-            can_jit_compile_expr(
-                expr,
-                &func_name,
-                &borrowed,
-                &HashSet::from([func_name.clone()]),
-                &locals,
-            )
-        })
+        let gate = JitGate {
+            current_func: &func_name,
+            env: &borrowed,
+            pending_functions: &HashSet::new(),
+            explain: explanation.is_some(),
+        };
+        body.iter()
+            .find_map(|expr| find_uncompiled_call(&gate, expr, &locals))
     };
-    let jit_code = if compilable {
-        match jit.compile_with_rest(&func_name, &arg_names, rest_param.clone(), &body) {
-            Ok(code) => Some(code as usize),
-            Err(_) => None,
-        }
-    } else {
-        None
-    };
+    let compiled = failure
+        .is_none()
+        .then(|| jit.compile_with_rest(&func_name, &arg_names, rest_param.clone(), &body));
+    let jit_code = compiled
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .map(|code| *code as usize);
+    if let Some(explanation) = explanation {
+        let compilation = match compiled {
+            Some(Ok(code)) => Compilation::Compiled {
+                code: code as usize,
+                retried: false,
+            },
+            Some(Err(error)) => Compilation::Failed(error),
+            None => Compilation::Blocked(failure.unwrap().to_string()),
+        };
+        explanation
+            .borrow_mut()
+            .record(env, &func_name, compilation);
+    }
 
     let func = Value::UserFunc {
         args: arg_names,
@@ -531,7 +549,7 @@ pub fn defun(
             [(func_name.as_str(), code)],
         );
     }
-    retry_pending_jit_functions(jit, env);
+    retry_pending_jit_functions(jit, explanation, env);
     Ok(Some(Value::Symbol(func_name)))
 }
 
@@ -565,8 +583,17 @@ mod tests {
         ] {
             let expr = parse(source).unwrap().remove(0);
             assert_eq!(
-                find_uncompiled_call(&expr, "probe", &env.borrow(), &HashSet::new(), &[]),
-                Some("abs".into()),
+                find_uncompiled_call(
+                    &JitGate {
+                        current_func: "probe",
+                        env: &env.borrow(),
+                        pending_functions: &HashSet::new(),
+                        explain: false,
+                    },
+                    &expr,
+                    &[]
+                ),
+                Some(GateFailure::Unsupported("abs")),
                 "{source}"
             );
         }
@@ -581,7 +608,16 @@ mod tests {
         ] {
             let expr = parse(source).unwrap().remove(0);
             assert_eq!(
-                find_uncompiled_call(&expr, "probe", &env.borrow(), &HashSet::new(), &[]),
+                find_uncompiled_call(
+                    &JitGate {
+                        current_func: "probe",
+                        env: &env.borrow(),
+                        pending_functions: &HashSet::new(),
+                        explain: false,
+                    },
+                    &expr,
+                    &[]
+                ),
                 None,
                 "{source}"
             );
@@ -594,8 +630,17 @@ mod tests {
         ] {
             let expr = parse(source).unwrap().remove(0);
             assert_eq!(
-                find_uncompiled_call(&expr, "probe", &env.borrow(), &HashSet::new(), &[]),
-                Some("abs".into()),
+                find_uncompiled_call(
+                    &JitGate {
+                        current_func: "probe",
+                        env: &env.borrow(),
+                        pending_functions: &HashSet::new(),
+                        explain: false,
+                    },
+                    &expr,
+                    &[]
+                ),
+                Some(GateFailure::Unsupported("abs")),
                 "{source}"
             );
         }

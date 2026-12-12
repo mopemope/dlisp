@@ -1,0 +1,159 @@
+use assert_cmd::cargo_bin_cmd;
+use std::fs;
+use std::process::Output;
+use std::time::Duration;
+use tempfile::TempDir;
+
+fn run(dir: &TempDir, source: &str, before: &[&str], after: &[&str]) -> Output {
+    let file = dir.path().join("probe.lisp");
+    fs::write(&file, source).unwrap();
+    cargo_bin_cmd!("dlisp")
+        .current_dir(dir.path())
+        .env("XDG_STATE_HOME", dir.path().join("state"))
+        .args(before)
+        .arg(file)
+        .args(after)
+        .timeout(Duration::from_secs(5))
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn reports_final_compilation_status_in_name_order() {
+    let dir = TempDir::new().unwrap();
+    let source = r#"
+        (defun unresolved () (missing))
+        (defun unsupported () (abs -1))
+        (defun unsupported-form () (eval '(+ 1 2)))
+        (defun dependent () (unsupported))
+        (defun map-blocked () {:a (z-missing) :b (a-missing)})
+        (defun forward (x) (square x))
+        (defun square (x) (* x x))
+        (defun invalid () (recur))
+        (defun returns-function () (list (lambda (x) (+ x 1))))
+        (print (forward 7))
+        (print (unsupported))
+        (let ((f (first (returns-function)))) (print (f 5)))
+    "#;
+    let plain = run(&dir, source, &[], &[]);
+    let explained = run(&dir, source, &["--explain-jit"], &[]);
+    assert!(plain.status.success(), "{plain:?}");
+    assert_eq!(explained.status, plain.status, "{explained:?}");
+    assert_eq!(plain.stdout, b"49\n1\n6\n");
+    assert_eq!(explained.stdout, plain.stdout);
+    assert!(plain.stderr.is_empty(), "{plain:?}");
+    assert_eq!(
+        String::from_utf8(explained.stderr).unwrap(),
+        concat!(
+            "JIT dependent: uncompiled dependency: unsupported\n",
+            "JIT forward: compiled after retry\n",
+            "JIT invalid: compilation failed: recur outside loop\n",
+            "JIT map-blocked: unresolved call: a-missing\n",
+            "JIT returns-function: compiled (interpreter boundary: closure-bearing return)\n",
+            "JIT square: compiled\n",
+            "JIT unresolved: unresolved call: missing\n",
+            "JIT unsupported: unsupported call: abs\n",
+            "JIT unsupported-form: unsupported call: eval\n",
+        )
+    );
+}
+
+#[test]
+fn reports_script_io_boundary_choices_without_repeating_side_effects() {
+    let dir = TempDir::new().unwrap();
+    let source = r#"
+        (defun save ()
+          (write-file "created"
+            (string-append (if (file-exists? "created") (read-file "created") "") "yes")))
+        (defun read-probe () (read-line))
+        (let ((finished (chan)))
+          (spawn (lambda () (send finished 1)))
+          (print (save))
+          (recv finished))
+        (defun read-line () :shadowed)
+        (print (read-probe))
+    "#;
+    let explained = run(&dir, source, &["--explain-jit"], &[]);
+    assert!(explained.status.success(), "{explained:?}");
+    assert_eq!(explained.stdout, b"true\n:shadowed\n");
+    assert_eq!(fs::read(dir.path().join("created")).unwrap(), b"yes");
+    let stderr = String::from_utf8(explained.stderr).unwrap();
+    assert!(
+        stderr.contains(
+            "JIT save: compiled (interpreter boundary: blocking script I/O with local tasks)\n"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "JIT read-probe: compiled (interpreter boundary: changed builtin bindings)\n"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn preserves_script_arguments_and_evaluation_errors() {
+    let dir = TempDir::new().unwrap();
+    let source = r#"(defun main () (print (first (script-args))))"#;
+    for before in [
+        &[][..],
+        &["--explain-jit"][..],
+        &["--explain-jit", "--"][..],
+    ] {
+        let output = run(&dir, source, before, &["--explain-jit"]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"--explain-jit\n");
+        assert_eq!(output.stderr.is_empty(), before.is_empty());
+    }
+
+    for source in [
+        "(defun square (x) (* x x)) (print (square 3)) (/ 1 0) (print :never)",
+        "(defun main () (print 9) (/ 1 0) (print :never))",
+    ] {
+        let plain = run(&dir, source, &[], &[]);
+        let explained = run(&dir, source, &["--explain-jit"], &[]);
+        assert_eq!(plain.status.code(), Some(1));
+        assert_eq!(explained.status, plain.status, "{explained:?}");
+        assert_eq!(plain.stdout, b"9\n");
+        assert_eq!(explained.stdout, plain.stdout);
+        let stderr = String::from_utf8(explained.stderr).unwrap();
+        assert!(
+            stderr.starts_with(std::str::from_utf8(&plain.stderr).unwrap()),
+            "{stderr}"
+        );
+        assert!(
+            stderr.lines().any(|line| line.starts_with("JIT ")),
+            "{stderr}"
+        );
+    }
+
+    let plain = run(&dir, "(unclosed", &[], &[]);
+    let explained = run(&dir, "(unclosed", &["--explain-jit"], &[]);
+    assert_eq!(plain.status.code(), Some(1));
+    assert_eq!(explained.status, plain.status);
+    assert_eq!(explained.stdout, plain.stdout);
+    assert_eq!(explained.stderr, plain.stderr);
+}
+
+#[test]
+fn distinguishes_a_failed_retry_batch_from_an_unresolved_call() {
+    let dir = TempDir::new().unwrap();
+    let source = r#"
+        (defun forward (x) (square x))
+        (defun invalid () (recur))
+        (defun square (x) (* x x))
+        (print (forward 7))
+    "#;
+    let explained = run(&dir, source, &["--explain-jit"], &[]);
+    assert!(explained.status.success(), "{explained:?}");
+    assert_eq!(explained.stdout, b"49\n");
+    assert_eq!(
+        String::from_utf8(explained.stderr).unwrap(),
+        concat!(
+            "JIT forward: batch compilation failed\n",
+            "JIT invalid: compilation failed: recur outside loop\n",
+            "JIT square: compiled\n",
+        )
+    );
+}

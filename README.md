@@ -64,7 +64,7 @@ cargo test --workspace --quiet
 
 ```text
 dlisp
-dlisp FILE [--] [ARG...]
+dlisp [--explain-jit] FILE [--] [ARG...]
 dlisp compile FILE [OPTIONS]
 ```
 
@@ -72,6 +72,12 @@ For example, `dlisp report.lisp input.txt --verbose` passes `input.txt` and
 `--verbose` to `(script-args)`. An optional `--` immediately after `FILE`
 marks the start of the application arguments. A native executable returns
 all arguments following its executable name from `(script-args)`.
+
+`dlisp --explain-jit report.lisp` runs the script and writes a summary of
+JIT compilation results to stderr. The summary includes functions compiled
+after a retry, reasons compilation was skipped or failed, and reasons a
+compiled function can fall back to the interpreter at the call boundary.
+Place `--explain-jit` before the script file to enable the summary.
 
 To read JSON from stdin, put this in `json.lisp` and run
 `printf '%s\n' '{"city":"東京"}' | dlisp json.lisp`. To read a JSON file,
