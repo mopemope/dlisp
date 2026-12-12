@@ -181,6 +181,8 @@ impl AOTCompiler {
                     idx += 1;
                 }
 
+                // Check the source name before mangling the entry point.
+                let needs_binding = self.codegen.global_variables.contains_key(&name);
                 if name == "main" {
                     name = "dlisp_user_main".to_string();
                     has_main = true;
@@ -203,7 +205,6 @@ impl AOTCompiler {
                 }
                 // A later setq reserves a global slot even for calls that
                 // precede the assignment. Populate it at the definition.
-                let needs_binding = self.codegen.global_variables.contains_key(&name);
                 functions.push((name, arg_names, rest_param, body.to_vec()));
                 if needs_binding {
                     init_exprs.push(expr);

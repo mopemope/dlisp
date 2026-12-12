@@ -763,7 +763,12 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         {
             return match op.as_str() {
                 "defun" if let Some(Value::Symbol(name)) = list.get(1) => {
-                    let function = self.resolve_global_function(name)?;
+                    let compiled_name = if name == "main" {
+                        "dlisp_user_main"
+                    } else {
+                        name
+                    };
+                    let function = self.resolve_global_function(compiled_name)?;
                     self.assign_symbol(name, function)?;
                     Ok(function)
                 }

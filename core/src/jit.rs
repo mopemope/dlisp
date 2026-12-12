@@ -66,6 +66,10 @@ impl JIT {
             dlisp_runtime::dlisp_make_compiled_closure as *const u8,
         );
         builder.symbol(
+            "dlisp_call_user_main",
+            dlisp_runtime::dlisp_call_user_main as *const u8,
+        );
+        builder.symbol(
             "dlisp_call_closure",
             dlisp_runtime::dlisp_call_closure as *const u8,
         );

@@ -92,11 +92,12 @@ fn main_receives_an_empty_rest_list_even_with_script_arguments() {
 
 #[test]
 fn aot_rejects_required_main_parameters() {
-    for params in ["x", "x &rest xs"] {
-        let (_dir, script, output) = write_temp_script(
-            "required_main",
-            &format!("(defun main ({params}) (print x))"),
-        );
+    for source in [
+        "(defun main (x) (print x))",
+        "(defun main (x &rest xs) (print x))",
+        "(defun main (x) (print x)) (defvar main 5)",
+    ] {
+        let (_dir, script, output) = write_temp_script("required_main", source);
         dlisp_cmd()
             .arg("compile")
             .arg(&script)
@@ -633,6 +634,48 @@ fn captured_assignments_cannot_initialize_skipped_globals() {
         .assert()
         .success();
     Command::new(&output).assert().success().stdout(expected);
+}
+
+#[test]
+fn reassignable_main_keeps_its_lisp_name() {
+    for (source, expected) in [
+        ("(defun main () (print 1)) (setq main nil)", ""),
+        (
+            r#"(defun type-of (x) "no") (defun main () (print 1))
+             (setq main (lambda () (print 2)))"#,
+            "2\n",
+        ),
+        (
+            "(defun main () (print 42)) (defvar dlisp_user_main 1)",
+            "42\n",
+        ),
+        (
+            "(defun main () (print 1))
+          (defvar saved main)
+          (setq main (lambda () (print 2))) (saved)",
+            "1\n2\n",
+        ),
+    ] {
+        let (_dir, script, output) = write_temp_script("main_binding", source);
+        dlisp_cmd()
+            .arg(&script)
+            .assert()
+            .success()
+            .stdout(expected)
+            .stderr("");
+        dlisp_cmd()
+            .arg("compile")
+            .arg(&script)
+            .arg("-o")
+            .arg(&output)
+            .assert()
+            .success();
+        Command::new(&output)
+            .assert()
+            .success()
+            .stdout(expected)
+            .stderr("");
+    }
 }
 
 #[test]

@@ -180,3 +180,21 @@ pub unsafe extern "C" fn dlisp_sleep(val: *mut DlispValue) -> *mut DlispValue {
         dlisp_make_int(0) // return nil
     }
 }
+
+/// Invoke the current main binding only for user functions, as in the CLI.
+///
+/// # Safety
+/// `value` must be null or point to a valid runtime value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_call_user_main(value: *mut DlispValue) -> *mut DlispValue {
+    unsafe {
+        if let Some(v) = value.as_ref()
+            && v.type_ == ValueType::Closure
+            && let Some(closure) = v.payload.closure_val.as_ref()
+            && crate::json::JsonFunction::from_closure(closure).is_none()
+        {
+            return crate::dlisp_call_closure(value, crate::dlisp_make_nil(), 0);
+        }
+        crate::dlisp_make_nil()
+    }
+}
