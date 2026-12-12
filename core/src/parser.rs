@@ -1,6 +1,8 @@
 use crate::ast::Value;
 use chumsky::prelude::*;
 
+pub mod diagnostics;
+
 /// Maximum allowed expression nesting depth accepted by [`parse`].
 ///
 /// Inputs deeper than this are rejected with a tidy parse error before the
@@ -228,29 +230,22 @@ pub fn parser<'src>() -> impl Parser<'src, &'src str, Vec<Value>, extra::Err<Ric
             .ignore_then(reader_operand.clone())
             .map(|v| Value::List(vec![Value::Symbol("backquote".to_string()), v]));
 
-        let unquote_spliced = just(",@")
-            .ignore_then(reader_operand.clone())
-            .map(|v| Value::List(vec![Value::Symbol("unquote-splicing".to_string()), v]));
-
         let unquoted = just(',')
-            .ignore_then(reader_operand)
-            .map(|v| Value::List(vec![Value::Symbol("unquote".to_string()), v]));
+            .ignore_then(just('@').or_not())
+            .then(reader_operand)
+            .map(|(splice, value)| {
+                let name = if splice.is_some() {
+                    "unquote-splicing"
+                } else {
+                    "unquote"
+                };
+                Value::List(vec![Value::Symbol(name.to_string()), value])
+            });
 
         // Order matters: float before int, boolean/nil before symbol if strictly overlapping,
         // but here true/false/nil are specific keywords.
         choice((
-            float,
-            int,
-            boolean,
-            nil,
-            string,
-            list,
-            vector,
-            map,
-            quoted,
-            backquoted,
-            unquote_spliced,
-            unquoted,
+            float, int, boolean, nil, string, list, vector, map, quoted, backquoted, unquoted,
             keyword, // keyword before symbol since both start with alphanumeric but keyword has :
             symbol,  // symbol is last catch-all for identifiers
         ))

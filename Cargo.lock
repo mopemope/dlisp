@@ -521,7 +521,6 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
- "unicode-width",
 ]
 
 [[package]]
@@ -543,6 +542,7 @@ dependencies = [
  "futures",
  "tokio",
  "tracing",
+ "unicode-width",
 ]
 
 [[package]]

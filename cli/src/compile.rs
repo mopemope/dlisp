@@ -1,6 +1,5 @@
-use crate::diagnostics::report_parse_errors;
 use dlisp_core::compiler::{AOTCompiler, CompilerOptions, OptimizationLevel};
-use dlisp_core::parser::parse;
+use dlisp_core::parser::diagnostics::parse_with_diagnostics;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
@@ -75,7 +74,7 @@ pub async fn compile_file(
     release: bool,
 ) -> anyhow::Result<()> {
     let content = fs::read_to_string(&file)?;
-    match parse(&content) {
+    match parse_with_diagnostics(file.display(), &content) {
         Ok(vals) => {
             let mut options = CompilerOptions::default();
             if release {
@@ -144,8 +143,8 @@ pub async fn compile_file(
                 }
             }
         }
-        Err(errors) => {
-            report_parse_errors(file.display(), &content, &errors);
+        Err(diagnostic) => {
+            eprintln!("{diagnostic}");
             std::process::exit(1);
         }
     }

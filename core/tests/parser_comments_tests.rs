@@ -40,6 +40,16 @@ fn test_reader_prefixes_continue_across_whitespace_and_comments() {
 }
 
 #[test]
+fn test_unquote_splicing_prefix_requires_an_operand() {
+    for source in [",@", ",@\n ; comment with ]", "',@"] {
+        let errors = parse(source).unwrap_err();
+        assert_eq!(errors[0].span().start, source.len(), "{source:?}");
+        assert_eq!(errors[0].found(), None, "{source:?}");
+    }
+    assert_eq!(parse(", @").unwrap(), parse("(unquote @)").unwrap());
+}
+
+#[test]
 fn test_comments_in_empty_collections() {
     for (open, close) in [('(', ')'), ('[', ']'), ('{', '}')] {
         let expected = parse(&format!("{open}{close}")).unwrap();

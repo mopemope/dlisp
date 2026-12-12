@@ -1,7 +1,7 @@
 use crate::config::get_history_path;
-use crate::diagnostics::report_parse_errors;
 use chumsky::error::RichReason;
 use dlisp_core::interpreter::{default_env, Interpreter};
+use dlisp_core::parser::diagnostics::format_parse_errors;
 use dlisp_core::parser::parse;
 use rustyline::error::ReadlineError;
 use rustyline::DefaultEditor;
@@ -57,7 +57,7 @@ pub async fn run_repl() -> anyhow::Result<()> {
                     }
                     Err(errors) => {
                         rl.add_history_entry(pending.as_str())?;
-                        report_parse_errors("<repl>", &pending, &errors);
+                        eprintln!("{}", format_parse_errors("<repl>", &pending, &errors));
                     }
                 }
                 pending.clear();
@@ -72,7 +72,7 @@ pub async fn run_repl() -> anyhow::Result<()> {
             Err(ReadlineError::Eof) => {
                 if !pending.is_empty() {
                     if let Err(errors) = parse(&pending) {
-                        report_parse_errors("<repl>", &pending, &errors);
+                        eprintln!("{}", format_parse_errors("<repl>", &pending, &errors));
                     }
                 }
                 println!("CTRL-D");

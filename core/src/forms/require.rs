@@ -2,7 +2,7 @@ use crate::ast::Value;
 use crate::environment::Environment;
 use crate::eval_failure::EvalFailure;
 use crate::interpreter::Interpreter;
-use crate::parser::parse;
+use crate::parser::diagnostics::parse_with_diagnostics;
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,8 @@ pub fn module_forms(module: &str) -> Result<Vec<Value>, String> {
         )
     })?;
 
-    parse(source).map_err(|e| format!("Parse error in stdlib module '{}': {:?}", module, e))
+    parse_with_diagnostics(format!("<stdlib:{module}>"), source)
+        .map_err(|diagnostic| format!("Parse error in stdlib module\n{diagnostic}"))
 }
 
 pub fn is_file_module_name(module: &str) -> bool {
@@ -72,13 +73,8 @@ pub fn file_module_forms(
             e
         )
     })?;
-    let forms = parse(&content).map_err(|e| {
-        format!(
-            "Parse error in required file '{}': {:?}",
-            canonical.display(),
-            e
-        )
-    })?;
+    let forms = parse_with_diagnostics(canonical.display(), &content)
+        .map_err(|diagnostic| format!("Parse error in required file\n{diagnostic}"))?;
     let key = file_module_key(&canonical);
     Ok((canonical, key, forms))
 }
