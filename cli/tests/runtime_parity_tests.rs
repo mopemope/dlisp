@@ -55,6 +55,9 @@ fn source_command(source: &Path, mode: &str, dir: &TempDir) -> Command {
         Command::new(binary)
     } else {
         let mut cmd = cargo_bin_cmd!("dlisp");
+        if mode == "checked-jit" {
+            cmd.arg("--explain-jit");
+        }
         cmd.arg(source);
         cmd
     }
@@ -85,7 +88,9 @@ fn run_case_in_modes(body: &str, expected: &str, status: i32, modes: &[&str]) {
             "{mode}: {body}"
         );
         let stderr = String::from_utf8_lossy(&output.stderr);
-        if status == 0 {
+        if mode == "checked-jit" {
+            assert_eq!(stderr, "JIT main: compiled\n", "{body}");
+        } else if status == 0 {
             assert_eq!(stderr, "", "{mode}: {body}");
         } else {
             assert!(stderr.contains("Error"), "{mode}: {stderr}");
@@ -204,6 +209,38 @@ fn collection_lookup_list_arguments_evaluate_left_to_right() {
         r#"(try (get (list (throw "list") (print "never")) 0 99)
                 (catch e (print (error-value e))))"#,
         "list\n",
+    );
+}
+
+fn run_string_case(body: &str, expected: &str) {
+    run_case_in_modes(
+        body,
+        expected,
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn substring_rejects_bad_indices_and_types_without_losing_side_effects() {
+    run_string_case(
+        r#"(print (substring "a東京" 1 3))
+           (print (= (substring "abc" 3 3) ""))
+           (print (try (substring "abc" 2 4) (catch e (error-value e))))
+           (print (try (substring "abc" 2 1) (catch e :range)))
+           (print (try (substring "a" -1 0) (catch e (error-value e))))
+           (print (try (substring "a" 0 -1) (catch e (error-value e))))
+           (print (try (substring 7 0 1) (catch e (error-value e))))
+           (print (try (substring "a" nil 1) (catch e (error-value e))))
+           (print (try (substring "a" 0 1.0) (catch e (error-value e))))
+           (print (try (substring "a" (print 0)) (catch e :arity)))
+           (print (try (substring "a" (throw :stop) (print :skipped)) (catch e (error-value e))))"#,
+        concat!(
+            "東京\ntrue\nsubstring index out of bounds: start=2, end=4, length=3\n:range\n",
+            "substring start must be non-negative\nsubstring end must be non-negative\n",
+            "substring first argument must be a string\nsubstring start must be an integer\n",
+            "substring end must be an integer\n0\n:arity\n:stop\n"
+        ),
     );
 }
 
