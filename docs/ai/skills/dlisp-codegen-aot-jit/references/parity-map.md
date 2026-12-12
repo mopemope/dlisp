@@ -38,9 +38,9 @@ Compiled special forms include:
 
 Map lookup and presence share strict key comparison. Map equality uses
 strict key lookup and public `=` for values, including nil. The compiled
-stdlib `merge-with` and `get-in` use `contains?` to distinguish presence
-from the stored value. Lambda keys use their source form and the identity of
-the captured lexical scope. Explicit empty List values retain their type
+stdlib `merge-with`, `get-in`, and the `match` Map pattern use `contains?`
+to distinguish presence from the stored value. Lambda keys use their source
+form and the identity of the captured lexical scope. Explicit empty List values retain their type
 across compiled collection operations.
 
 Compiled function identities remain available as Map keys. At the

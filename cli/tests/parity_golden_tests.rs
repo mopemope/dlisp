@@ -155,6 +155,13 @@ fn examples_match_interpreter_and_aot_output() {
                 .stdout
                 .contains("(:dlisp-missing 1)\n:dlisp-missing\n"));
         }
+        if name == "match.lisp" {
+            assert!(compiled
+                .stdout
+                .lines()
+                .any(|line| line == "[42 1 1 1 :present :present 2 nil 2 nil 1 0]"));
+            assert_eq!(compiled.code, 0);
+        }
         if name == "path_parity.lisp" {
             assert_eq!(interpreted.stdout, "11\n:neg\n");
             assert_eq!(interpreted.code, 0);

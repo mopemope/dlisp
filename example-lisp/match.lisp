@@ -42,6 +42,35 @@
     ((x :when (and (number? x) (> x 5))) :medium)
     (x :small)))
 
+;; Map entries are matched recursively. A failed guard releases its bindings.
+(defun map-pattern-probe ()
+  (let ((x 42) (subjects 0) (guards 0) (bodies 0))
+    (let ((result
+           (match (progn (setq subjects (+ subjects 1)) {:v 1 :extra 2})
+             ({:v 2} :bad-literal)
+             ({:missing nil} :bad-missing)
+             (({:v x} :when (progn (setq guards (+ guards 1)) false))
+              (setq bodies (+ bodies 1))
+              :bad-guard)
+             (_ (setq bodies (+ bodies 1)) x))))
+      [result subjects guards bodies
+       (match {:v nil} ({:v nil} :present))
+       (match {:v :dlisp-match-missing} ({:v :dlisp-match-missing} :present))
+       (match {:v {:items [1 2]}} ({:v {:items [1 3]}} :bad-nested)
+                                 ({:v {:items [1 y]}} y))
+       (match {:v 1} ({:v 2} :bad-literal))
+       (match {:v 1}
+         (({:v x} :when (progn (setq x (+ x 1)) true)) x))
+       (match {:v 1} (({:v x} :when true) nil) (_ :bad-nil))
+       (try (match {:v 1}
+              (({:v x} :when (throw x)) :bad-guard)
+              (_ :bad-catch))
+            (catch e (error-value e)))
+       (loop [n 2]
+         (match {:v n}
+           (({:v x} :when (> x 0)) (recur (- x 1)))
+           (_ n)))])))
+
 (defun main ()
   ;; literals + wildcard
   (print (classify 42))
@@ -65,6 +94,7 @@
   ;; map patterns
   (print (read-point {:name "dlisp"}))
   (print (read-point {:x 2 :y 3}))
+  (print (map-pattern-probe))
   ;; nested patterns
   (print (nested [{:kind :add} 5]))
   ;; no matching clause yields nil

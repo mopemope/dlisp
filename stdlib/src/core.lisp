@@ -228,7 +228,7 @@
 ;;   {:k p}              map pattern; every key must be present
 ;;   (pat :when guard)   matches pat only while guard is truthy
 ;;
-;; Nested patterns compose freely, e.g. [{:name n} (x :when (> x 0))].
+;; Nested patterns compose freely, e.g. [{:name n} x].
 ;; The scrutinee is evaluated exactly once; a failed guard falls through
 ;; to later clauses. When no clause matches, the form yields nil.
 ;; Guards are only recognised at the head of a clause; quoted list
@@ -281,9 +281,7 @@
                              (append (apply append bs)
                                      (build (nth pat (+ ri 1)) `(drop ,fixed-end ,var) nil))
                              (apply append bs)))))))
-              ;; map pattern: keys must be present, subpatterns see
-              ;; (get var key). Presence uses a sentinel default because
-              ;; `contains?` has no lowering.
+              ;; A map entry must exist and its value must match.
               ((map? pat)
                (let ((ks (keys pat)))
                  (let ((n (count ks)))
@@ -292,10 +290,11 @@
                              (i n))
                          (while (> i 0)
                            (setq i (- i 1))
-                           (setq checks (cons `(not (= (get ,var ,(nth ks i)
-                                                       :dlisp-match-missing)
-                                                       :dlisp-match-missing))
-                                              checks)))
+                           (let ((key (nth ks i)))
+                             (setq checks
+                                   (cons `(and (contains? ,var ,key)
+                                               ,(build (get pat key) `(get ,var ,key) true))
+                                         checks))))
                          (cons 'and (cons `(map? ,var) checks)))
                        (let ((bs nil)
                              (i n))
@@ -317,13 +316,29 @@
                   (core (car clause))
                   (body (cdr clause)))
               (let ((inner-core (if split (car split) core))
-                    (guard (if split (second split) true)))
+                    (guard (second split)))
                 (let ((pred (build inner-core g true))
-                      (bs (build inner-core g nil))
-                      (guarded `(if ,guard (progn ,@body) ,next)))
-                  (if (empty-list? bs)
-                      `(if ,pred ,guarded ,next)
-                      `(if ,pred (let ,bs ,guarded) ,next)))))))
+                      (bs (build inner-core g nil)))
+                  (cond
+                    ((empty-list? bs)
+                     `(if ,(if split `(and ,pred ,guard) pred) (progn ,@body) ,next))
+                    ((not split)
+                     `(if ,pred (let ,bs (progn ,@body)) ,next))
+                    (true
+                     ;; Keep the guard and body in the same binding scope.
+                     ;; Run the next clause outside that scope, even when a
+                     ;; successful body returns nil.
+                     (let ((matched (gensym "matched"))
+                           (result (gensym "result")))
+                       `(let ((,matched false))
+                          (let ((,result
+                                 (if ,pred
+                                     (let ,bs
+                                       (when ,guard
+                                         (setq ,matched true)
+                                         (progn ,@body)))
+                                     nil)))
+                            (if ,matched ,result ,next)))))))))))
     ;; Expand all clauses into nested ifs ending in nil when nothing
     ;; matches.
     (setq expand-all

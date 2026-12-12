@@ -206,6 +206,15 @@ async fn test_match_literals_and_bindings() {
 #[tokio::test]
 async fn test_match_guards_fall_through() {
     let (mut i, mut e) = setup();
+    assert_eq!(
+        eval_str(
+            "(let ((x 42)) (match {:v 1} (({:v x} :when false) :a) (_ x)))",
+            &mut i,
+            &mut e
+        )
+        .await,
+        Value::Integer(42)
+    );
     // A failed guard must fall through to later clauses.
     assert_eq!(
         eval_str(
