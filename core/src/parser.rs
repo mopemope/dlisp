@@ -213,9 +213,12 @@ pub fn parser<'src>() -> impl Parser<'src, &'src str, Vec<Value>, extra::Err<Ric
                         "Map literal must have even number of elements",
                     ))
                 } else {
-                    let mut m = std::collections::HashMap::new();
-                    for chunk in vec.chunks(2) {
-                        m.insert(chunk[0].clone(), chunk[1].clone());
+                    // Move parsed subtrees into the map. Cloning here would
+                    // recursively walk a value before the evaluator's depth check.
+                    let mut m = std::collections::HashMap::with_capacity(vec.len() / 2);
+                    let mut items = vec.into_iter();
+                    while let Some(key) = items.next() {
+                        m.insert(key, items.next().expect("even map literal length"));
                     }
                     Ok(Value::Map(m))
                 }

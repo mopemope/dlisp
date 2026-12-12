@@ -29,20 +29,38 @@ fn reader_prefix_depth_is_rejected_without_aborting_cli_or_compiler() {
 fn backquote_within_parser_limit_stops_at_evaluation_depth_limit() {
     let dir = TempDir::new().unwrap();
     let source = dir.path().join("backquote.lisp");
-    fs::write(&source, format!("{}x", "`".repeat(4096))).unwrap();
-    for compile in [false, true] {
-        let mut cmd = cargo_bin_cmd!("dlisp");
-        if compile {
-            cmd.arg("compile");
+    let nested = |open: &str, close: &str| {
+        format!(
+            "{}{}x{}",
+            open.repeat(120),
+            "`".repeat(3976),
+            close.repeat(120)
+        )
+    };
+    for input in [
+        "`".repeat(4096) + "x",
+        nested("(print ", ")"),
+        nested("[", "]"),
+        nested("{:a ", "}"),
+        nested("(let () ", ")"),
+        nested("(lambda () ", ")"),
+        nested("(defun f () ", ")"),
+    ] {
+        fs::write(&source, input).unwrap();
+        for compile in [false, true] {
+            let mut cmd = cargo_bin_cmd!("dlisp");
+            if compile {
+                cmd.arg("compile");
+            }
+            cmd.arg(&source)
+                .env("XDG_STATE_HOME", dir.path().join("state"))
+                .env("DLISP_MAX_EVAL_DEPTH", "256")
+                .timeout(Duration::from_secs(10))
+                .assert()
+                .code(1)
+                .stderr(predicate::str::contains("Maximum evaluation depth"))
+                .stderr(predicate::str::contains("overflowed its stack").not());
         }
-        cmd.arg(&source)
-            .env("XDG_STATE_HOME", dir.path().join("state"))
-            .env("DLISP_MAX_EVAL_DEPTH", "256")
-            .timeout(Duration::from_secs(10))
-            .assert()
-            .code(1)
-            .stderr(predicate::str::contains("Maximum evaluation depth"))
-            .stderr(predicate::str::contains("overflowed its stack").not());
     }
 }
 
