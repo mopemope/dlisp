@@ -10,6 +10,8 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 tokio = { workspace = true }
 libc = { workspace = true }
+serde = "1"
+serde_json = { workspace = true }
 
 [build-dependencies]
 pkg-config = "0.3"

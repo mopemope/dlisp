@@ -114,7 +114,19 @@ pub unsafe extern "C" fn dlisp_type_of(val: *mut DlispValue) -> *mut DlispValue 
                 ValueType::List => "cons",
                 ValueType::Vector => "vector",
                 ValueType::Map => "map",
-                ValueType::Closure => "closure",
+                ValueType::Closure => {
+                    if (*val)
+                        .payload
+                        .closure_val
+                        .as_ref()
+                        .and_then(crate::json::JsonFunction::from_closure)
+                        .is_some()
+                    {
+                        "function"
+                    } else {
+                        "closure"
+                    }
+                }
                 ValueType::Channel => "channel",
                 ValueType::Atom => "atom",
                 ValueType::NativePtr => "native_ptr",

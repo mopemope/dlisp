@@ -227,6 +227,156 @@ fn failed_io_is_not_replayed_by_interpreter_fallback() {
 }
 
 #[test]
+fn json_round_trip_and_errors_preserve_output_order() {
+    let body = r#"
+        (let ((data (json-parse (read-stdin))))
+          (print (json-stringify data))
+          (print (= data (json-parse (json-stringify data)))))
+        (try (json-parse (progn (print "once") "[-9223372036854775809]"))
+             (print "never")
+             (catch e (print (error? e))))
+        (try (json-stringify (progn (print "once") {:invalid nil}))
+             (print "never")
+             (catch e (print (error? e))))
+        (print "after")
+    "#;
+    let input = r#" {"$serde_json::private::Number":"1", "duplicate":0, "日本語":[null,true,false,9223372036854775807,-9223372036854775808,1.0,-0.0,5e-324,{"escaped":"\u96ea\ud83e\udd8a\n\""}], "duplicate":1} "#;
+    let expected = r#"{"$serde_json::private::Number":"1","duplicate":1,"日本語":[null,true,false,9223372036854775807,-9223372036854775808,1.0,-0.0,5e-324,{"escaped":"雪🦊\n\""}]}"#;
+    for mode in ["interpreter", "jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        program_command(body, mode, &dir)
+            .write_stdin(input)
+            .timeout(Duration::from_secs(10))
+            .assert()
+            .success()
+            .stdout(format!("{expected}\ntrue\nonce\ntrue\nonce\ntrue\nafter\n"))
+            .stderr("");
+    }
+}
+
+#[test]
+fn json_rejects_nul_invalid_unicode_and_excessive_nesting() {
+    let body = r#"
+        (let ((data (json-parse (read-line))))
+          (print (string-length (json-stringify data)))
+          (try (json-stringify [data]) (catch e (print (error? e)))))
+        (dotimes (i 5)
+          (try (json-parse (read-line)) (catch e (print (error? e)))))
+    "#;
+    let nested = |n: usize| format!("{}null{}\n", "[".repeat(n), "]".repeat(n));
+    let input = format!(
+        "{}{}{}\n{}\n{}\n{}\n",
+        nested(128),
+        nested(129),
+        r#"["a\u0000b"]"#,
+        r#"{"a\u0000b":1}"#,
+        r#"{"duplicate":"\ud800","duplicate":1}"#,
+        r#"{"duplicate":9223372036854775808,"duplicate":1}"#,
+    );
+    for mode in ["interpreter", "jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        program_command(body, mode, &dir)
+            .write_stdin(input.as_bytes())
+            .timeout(Duration::from_secs(10))
+            .assert()
+            .success()
+            .stdout("260\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n")
+            .stderr("");
+    }
+}
+
+#[test]
+fn json_forward_calls_respect_user_definitions() {
+    let body = r#"
+        (defun probe () (list (json-stringify (json-parse "null"))
+                             (map json-parse ["0"])
+                             (map json-stringify [true])))
+        (defun main () (print (probe)))
+        (defun json-parse (text) :user)
+        (defun json-stringify (value) value)
+    "#;
+    for mode in ["interpreter", "jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("probe.lisp");
+        fs::write(&source, body).unwrap();
+        source_command(&source, mode, &dir)
+            .timeout(Duration::from_secs(10))
+            .assert()
+            .success()
+            .stdout("(:user [:user] [true])\n")
+            .stderr("");
+    }
+}
+
+#[test]
+fn json_function_values_preserve_shadowing_and_throw_propagation() {
+    run_case(
+        r#"(print (map json-parse ["1" "2"]))
+           (print (type-of json-parse))
+           (print json-parse)
+           (print (map (let ((json-stringify (lambda (value) :local))) json-stringify) [1]))
+           (let ((encode json-stringify))
+             (print (encode [nil true]))
+             (try (encode 0 1) (catch e (print (error-value e)))))
+           (try (map json-parse ["bad"])
+                (print "never")
+                (catch e (print (error? e))))
+           (try (reduce json-stringify 0 [1]) (catch e (print (error-value e))))
+           (print "after")"#,
+        "[1 2]\nfunction\n<native-func>\n[:local]\n[null,true]\njson-stringify requires exactly 1 argument\ntrue\njson-stringify requires exactly 1 argument\nafter\n",
+    );
+}
+
+#[test]
+fn json_map_rejects_invalid_collections() {
+    run_case(
+        "(try (print (map json-parse 1)) (catch e (print (error-value e))))",
+        "map expects a list or vector as the second argument, got: 1\n",
+    );
+}
+
+#[test]
+fn json_map_keeps_every_result_during_large_conversions() {
+    let body = "(print (json-stringify (map json-parse (json-parse (read-stdin)))))";
+    let rows: Vec<_> = (0..5_000).map(|i| format!(r#"[{i},"row-{i}"]"#)).collect();
+    let quoted: Vec<_> = rows
+        .iter()
+        .map(|row| format!(r#""{}""#, row.replace('"', "\\\"")))
+        .collect();
+    let input = format!("[{}]", quoted.join(","));
+    let expected = format!("[{}]\n", rows.join(","));
+
+    for mode in ["interpreter", "jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let output = program_command(body, mode, &dir)
+            .write_stdin(input.as_bytes())
+            .timeout(Duration::from_secs(10))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{mode}: {stderr}");
+        assert!(stderr.is_empty(), "{mode}: {stderr}");
+        assert!(
+            output.stdout == expected.as_bytes(),
+            "{mode}: output differs from the expected rows"
+        );
+    }
+}
+
+#[test]
+fn spawning_a_json_function_without_arguments_reports_an_error() {
+    for mode in ["jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        program_command(r#"(spawn json-parse) (print "after")"#, mode, &dir)
+            .timeout(Duration::from_secs(10))
+            .assert()
+            .success()
+            .stdout("after\n")
+            .stderr("Uncaught throw in spawned task\n");
+    }
+}
+
+#[test]
 fn script_io_shares_stdin_and_preserves_application_arguments() {
     let body = r#"
         (print (= (script-args) (list "" "two words" "--" "--help" "compile")))

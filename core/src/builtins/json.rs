@@ -1,0 +1,81 @@
+use crate::ast::Value;
+use dlisp_runtime::json::{self, check_nesting, check_string, float_number};
+use futures::future::LocalBoxFuture;
+use serde_json::Value as JsonValue;
+
+pub(crate) fn parse(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    let result = match args {
+        [Value::String(text)] => json::parse(text)
+            .map(from_json)
+            .map_err(|error| format!("json-parse: {error}")),
+        [_] => Err("json-parse argument must be a string".into()),
+        _ => Err("json-parse requires exactly 1 argument".into()),
+    };
+    Box::pin(async move { result })
+}
+
+pub(crate) fn stringify(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    let result = match args {
+        [value] => to_json(value, 0)
+            .and_then(|value| json::stringify(&value))
+            .map(Value::String)
+            .map_err(|error| format!("json-stringify: {error}")),
+        _ => Err("json-stringify requires exactly 1 argument".into()),
+    };
+    Box::pin(async move { result })
+}
+
+fn from_json(value: JsonValue) -> Value {
+    match value {
+        JsonValue::Null => Value::Nil,
+        JsonValue::Bool(value) => Value::Bool(value),
+        JsonValue::Number(value) => match value.as_i64() {
+            Some(value) => Value::Integer(value),
+            None => Value::Float(value.as_f64().expect("validated JSON float")),
+        },
+        JsonValue::String(value) => Value::String(value),
+        JsonValue::Array(items) => Value::Vector(items.into_iter().map(from_json).collect()),
+        JsonValue::Object(entries) => Value::Map(
+            entries
+                .into_iter()
+                .map(|(key, value)| (Value::String(key), from_json(value)))
+                .collect(),
+        ),
+    }
+}
+
+fn to_json(value: &Value, depth: usize) -> Result<JsonValue, String> {
+    match value {
+        Value::Nil => Ok(JsonValue::Null),
+        Value::Bool(value) => Ok(JsonValue::Bool(*value)),
+        Value::Integer(value) => Ok((*value).into()),
+        Value::Float(value) => float_number(*value).map(JsonValue::Number),
+        Value::String(value) => {
+            check_string(value)?;
+            Ok(JsonValue::String(value.clone()))
+        }
+        Value::Vector(items) => {
+            check_nesting(depth)?;
+            items
+                .iter()
+                .map(|item| to_json(item, depth + 1))
+                .collect::<Result<_, _>>()
+                .map(JsonValue::Array)
+        }
+        Value::Map(entries) => {
+            check_nesting(depth)?;
+            entries
+                .iter()
+                .map(|(key, item)| {
+                    let Value::String(key) = key else {
+                        return Err("map keys must be strings".into());
+                    };
+                    check_string(key)?;
+                    Ok((key.clone(), to_json(item, depth + 1)?))
+                })
+                .collect::<Result<_, _>>()
+                .map(JsonValue::Object)
+        }
+        _ => Err("unsupported value type".into()),
+    }
+}

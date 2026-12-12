@@ -140,7 +140,7 @@ pub(crate) unsafe fn map_lookup(
 }
 
 // Only called on a fresh, unpublished map. Shared maps are never mutated.
-unsafe fn insert(data: *mut MapData, key: *mut DlispValue, value: *mut DlispValue) {
+pub(crate) unsafe fn insert(data: *mut MapData, key: *mut DlispValue, value: *mut DlispValue) {
     unsafe {
         let mut slot = entry_slot(data, key);
         if (*slot).is_none() {

@@ -18,6 +18,10 @@ pub fn compile_builtin<M: Module>(
         "read-line" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_read_line),
         "read-stdin" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_read_stdin),
         "write-file" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_write_file),
+        "json-parse" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_json_parse),
+        "json-stringify" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_json_stringify)
+        }
         "car" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_car, false),
         "first" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_car, false),
         "cdr" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_cdr, false),

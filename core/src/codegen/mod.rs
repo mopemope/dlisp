@@ -107,6 +107,8 @@ pub const COMPILED_BUILTINS: &[&str] = &[
     "read-line",
     "read-stdin",
     "write-file",
+    "json-parse",
+    "json-stringify",
     "file-exists?",
     "is-dir?",
     "is-file?",

@@ -29,6 +29,7 @@ cranelift-object = "0.138.1"
 rustyline = "19.0"
 tracing = "0.1"
 libc = "0.2"
+serde_json = { version = "1", features = ["raw_value"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "macros", "time", "fs", "process"] }
 futures = { version = "0.3" }
