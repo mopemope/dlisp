@@ -1,13 +1,18 @@
 use crate::ast::Value;
 use crate::codegen::CodeGen;
+use crate::environment::Environment;
 use cranelift_jit::{JITBuilder, JITModule};
 use std::collections::HashSet;
+
+mod script_io;
+use script_io::ScriptIoBindings;
 
 #[allow(dead_code)]
 pub struct JIT {
     codegen: CodeGen,
     module: JITModule,
     pub(crate) interpreted_returns: HashSet<usize>,
+    script_io_bindings: ScriptIoBindings,
 }
 
 impl Default for JIT {
@@ -388,6 +393,7 @@ impl Default for JIT {
             codegen: CodeGen::new(),
             module,
             interpreted_returns: HashSet::new(),
+            script_io_bindings: ScriptIoBindings::default(),
         }
     }
 }
@@ -425,10 +431,13 @@ impl JIT {
             Ok::<*const u8, String>(self.module.get_finalized_function(id))
         }));
 
-        match result {
-            Ok(res) => res,
-            Err(_) => Err("JIT compilation failed".to_string()),
-        }
+        let code = result.map_err(|_| "JIT compilation failed".to_string())??;
+        self.script_io_bindings.record([(name, body, code)]);
+        Ok(code)
+    }
+
+    pub(crate) fn script_io_bindings_changed(&self, code: usize, env: &Environment) -> bool {
+        self.script_io_bindings.changed(code, env)
     }
 
     pub fn register_signature(&mut self, name: &str, args: &[String], rest_param: Option<String>) {
@@ -464,10 +473,13 @@ impl JIT {
             )
         }));
 
-        match result {
-            Ok(res) => res,
-            Err(_) => Err("JIT batch compilation failed".to_string()),
-        }
+        let compiled = result.map_err(|_| "JIT batch compilation failed".to_string())??;
+        self.script_io_bindings.record(
+            defs.iter()
+                .zip(&compiled)
+                .map(|((name, _, _, body), (_, code))| (name.as_str(), body.as_slice(), *code)),
+        );
+        Ok(compiled)
     }
 
     pub fn compile_hello(&mut self) -> Result<fn() -> i64, String> {

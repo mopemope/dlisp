@@ -113,9 +113,13 @@ Limitations (compile-time safe, but documented):
   runtime result escapes through `escape_on_thrown` before another fold step.
   `+` folds from integer 0, preserving the interpreter's signed-zero behavior.
   `dlisp_require_number` validates unary `-` / `*`; empty `+` / `*` return 0 / 1.
-- `read-file`, `write-file`, `read-line`, `read-stdin`, file predicates, `list-dir`, `delete-file`, and `sh` use sync
-  std IO on compiled paths, without nested Tokio `block_on`. JIT IO blocks
-  cooperative interpreter tasks until it completes.
+- `read-file`, `write-file`, `read-line`, `read-stdin`, file predicates, `list-dir`, `delete-file`, and `sh` use sync std IO on compiled paths.
+  The interpreter selects cooperative execution for user functions while
+  peers spawned by the evaluator are pending or running in the same session.
+  It selects the path before evaluating the function body.
+- AOT registers user function signatures before lowering calls so forward
+  definitions take precedence over builtin names. When a script I/O builtin
+  binding changes, JIT callers that depend on the prior binding use the evaluator.
 - `sh` returns the same keyword-keyed map on every path. Arguments evaluate
   left to right. Runtime output/error strings use GC-owned storage.
 - IO errors escape through the sentinel, with no interpreter replay. All paths

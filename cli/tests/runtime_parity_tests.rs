@@ -2,6 +2,11 @@
 //! an assertion here rather than aborting the test harness.
 use assert_cmd::{cargo_bin_cmd, Command};
 use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
+use std::process::{Command as ProcessCommand, Stdio};
+use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
 use tempfile::TempDir;
 
@@ -26,13 +31,17 @@ fn program_command(body: &str, mode: &str, dir: &TempDir) -> Command {
         format!("(defun main () {body})")
     };
     fs::write(&source, program).unwrap();
+    source_command(&source, mode, dir)
+}
+
+fn source_command(source: &Path, mode: &str, dir: &TempDir) -> Command {
     if mode.starts_with("aot") {
         let binary = dir.path().join("probe");
         let mut compile = cargo_bin_cmd!("dlisp");
         compile
             .env("XDG_STATE_HOME", dir.path().join("state"))
             .arg("compile")
-            .arg(&source)
+            .arg(source)
             .arg("-o")
             .arg(&binary);
         if mode == "aot-release" {
@@ -46,7 +55,7 @@ fn program_command(body: &str, mode: &str, dir: &TempDir) -> Command {
         Command::new(binary)
     } else {
         let mut cmd = cargo_bin_cmd!("dlisp");
-        cmd.arg(&source);
+        cmd.arg(source);
         cmd
     }
 }
@@ -297,6 +306,121 @@ fn script_io_write_errors_stop_later_side_effects() {
             .stderr("");
         assert_eq!(fs::read(dir.path().join("output")).unwrap(), b"second");
         assert!(!dir.path().join("unexpected").exists());
+    }
+}
+
+#[test]
+fn script_io_waits_for_stdin_without_blocking_local_tasks() {
+    for read in ["read-line", "read-stdin"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("probe.lisp");
+        fs::write(
+            &source,
+            format!(
+                r#"(defun announce () (print "ready"))
+                   (defun receive () ({read}))
+                   (defun input () (print (receive)))
+                   (spawn announce)
+                   (input)"#
+            ),
+        )
+        .unwrap();
+        let mut child = ProcessCommand::new(env!("CARGO_BIN_EXE_dlisp"))
+            .arg(source)
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let (announce, ready) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let mut line = String::new();
+            stdout.read_line(&mut line).unwrap();
+            announce.send(line).unwrap();
+            let mut rest = String::new();
+            stdout.read_to_string(&mut rest).unwrap();
+            rest
+        });
+        let first_line = ready.recv_timeout(Duration::from_secs(5));
+        if first_line.as_deref() != Ok("ready\n") {
+            let _ = child.kill();
+            child.wait().unwrap();
+            let _ = reader.join();
+            panic!("{read} did not let the local task announce readiness: {first_line:?}");
+        }
+        child.stdin.take().unwrap().write_all(b"input\n").unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{read}: {output:?}");
+        assert!(output.stderr.is_empty(), "{read}: {output:?}");
+        assert_eq!(
+            reader.join().unwrap(),
+            if read == "read-line" {
+                "input\n"
+            } else {
+                "input\n\n"
+            },
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn script_io_writes_to_a_pipe_without_blocking_local_tasks() {
+    let dir = TempDir::new().unwrap();
+    assert!(ProcessCommand::new("mkfifo")
+        .arg(dir.path().join("fifo"))
+        .status()
+        .unwrap()
+        .success());
+    let source = dir.path().join("probe.lisp");
+    fs::write(
+        &source,
+        r#"(defun drain (result) (send result (read-file "fifo")))
+           (defun write () (print (write-file "fifo" "data from fifo")))
+           (defvar result (chan))
+           (spawn drain result)
+           (write)
+           (print (recv result))"#,
+    )
+    .unwrap();
+    source_command(&source, "jit", &dir)
+        .current_dir(dir.path())
+        .env("XDG_STATE_HOME", dir.path().join("state"))
+        .timeout(Duration::from_secs(5))
+        .assert()
+        .success()
+        .stdout("true\ndata from fifo\n")
+        .stderr("");
+}
+
+#[test]
+fn script_io_forward_calls_respect_user_definitions() {
+    for mode in ["jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("probe.lisp");
+        fs::write(dir.path().join("output"), "original").unwrap();
+        fs::write(
+            &source,
+            r#"(defun write-probe () (write-file "output" "overwritten"))
+               (defun read-probe () (list (read-line) (read-stdin) (script-args)))
+               (defun main () (print (write-probe)) (print (read-probe)))
+               (defun write-file (path content) false)
+               (defun read-line () :line)
+               (defun read-stdin () :stdin)
+               (defun script-args () :args)"#,
+        )
+        .unwrap();
+        source_command(&source, mode, &dir)
+            .current_dir(dir.path())
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .timeout(Duration::from_secs(5))
+            .assert()
+            .success()
+            .stdout("false\n(:line :stdin :args)\n")
+            .stderr("");
+        assert_eq!(fs::read(dir.path().join("output")).unwrap(), b"original");
     }
 }
 

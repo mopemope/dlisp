@@ -44,8 +44,15 @@ pub async fn apply(
                 }
             }
 
+            // Compiled I/O can block the thread running the LocalSet. While
+            // peers exist, select the evaluator before executing any of the body.
             if let Some(code_ptr) = jit_code
+                && !interpreter.has_other_local_tasks()
                 && !interpreter.jit.interpreted_returns.contains(&code_ptr)
+                && !interpreter.jit.script_io_bindings_changed(
+                    code_ptr,
+                    &captured_env.as_ref().unwrap_or(env).borrow(),
+                )
             {
                 let call = unsafe {
                     invoke_jit_function(

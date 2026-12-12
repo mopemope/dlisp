@@ -99,6 +99,67 @@ async fn script_io_builtins_really_jit_and_match_pure_interpreter() {
 }
 
 #[tokio::test]
+async fn script_io_jit_remains_available_after_local_tasks_and_unrelated_shadowing() {
+    let mut env = default_env();
+    let mut interpreter = Interpreter::new();
+    let forms = parse(
+        "(defun probe () 42)
+         (defun deliver (ch) (send ch 1))
+         (defun write-file (path content) false)",
+    )
+    .unwrap();
+    for form in forms {
+        interpreter.eval(form, &mut env).await.unwrap();
+    }
+    let mut probe = env.borrow().get("probe").unwrap();
+    let Value::UserFunc { jit_code, body, .. } = &mut probe else {
+        panic!("probe must be a user function");
+    };
+    assert!(jit_code.is_some());
+    // Make the selected execution path visible without reusing compiler internals.
+    *body = vec![Value::Integer(7)];
+    env.borrow_mut().set("probe".into(), probe);
+
+    let local = tokio::task::LocalSet::new();
+    let eval = parse(
+        "(let ((ch (chan)))
+           (spawn deliver ch)
+           (list (probe) (recv ch) (probe)))",
+    )
+    .unwrap()
+    .remove(0);
+    assert_eq!(
+        local
+            .run_until(async {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    interpreter.eval(eval, &mut env),
+                )
+                .await
+            })
+            .await
+            .unwrap()
+            .unwrap(),
+        Value::List(vec![
+            Value::Integer(7),
+            Value::Integer(1),
+            Value::Integer(42)
+        ])
+    );
+    let spawn = parse("(spawn deliver (chan))").unwrap().remove(0);
+    local
+        .run_until(interpreter.eval(spawn, &mut env))
+        .await
+        .unwrap();
+    drop(local);
+    let call = parse("(probe)").unwrap().remove(0);
+    assert_eq!(
+        interpreter.eval(call, &mut env).await.unwrap(),
+        Value::Integer(42)
+    );
+}
+
+#[tokio::test]
 async fn arithmetic_errors_really_jit_and_match_pure_interpreter() {
     let cases = [
         ("(+ 1 \"x\")", "Arguments must be numbers"),
