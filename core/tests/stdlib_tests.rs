@@ -193,6 +193,29 @@ stdlib_test!(test_get_in_assoc_in_update_in, async {
     );
 });
 
+stdlib_test!(nested_updates_reject_empty_paths, async {
+    let (mut i, mut e) = setup();
+    eval_str("nil", &mut i, &mut e).await;
+    // Bound recursion even if the guard disappears.
+    i.max_eval_depth = 36;
+    for name in ["assoc-in", "assoc-in-at", "update-in", "update-in-at"] {
+        let mut function = e.borrow().get(name).unwrap();
+        let Value::UserFunc { jit_code, .. } = &mut function else {
+            panic!("expected {name} function");
+        };
+        assert!(jit_code.is_some(), "{name} must compile");
+        *jit_code = None;
+        e.borrow_mut().set(name.into(), function);
+    }
+    for (name, value) in [("assoc-in", "1"), ("update-in", "inc")] {
+        let code = format!("(try ({name} {{}} [] {value}) (catch e (error-value e)))");
+        assert_eq!(
+            eval_str(&code, &mut i, &mut e).await,
+            Value::String(format!("{name} requires a non-empty path"))
+        );
+    }
+});
+
 stdlib_test!(partition_rejects_invalid_sizes_before_iterating, async {
     let (mut i, mut e) = setup();
     eval_str("nil", &mut i, &mut e).await;
