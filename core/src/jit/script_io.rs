@@ -48,6 +48,12 @@ impl ScriptIoBindings {
         }
     }
 
+    pub(super) fn has_code(&self, name: &str, code: usize) -> bool {
+        self.by_name
+            .get(name)
+            .is_some_and(|(registered, _)| *registered == code)
+    }
+
     pub(super) fn record<'a>(
         &mut self,
         functions: impl IntoIterator<Item = (&'a str, Vec<String>, *const u8)>,
