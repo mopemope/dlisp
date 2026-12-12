@@ -117,42 +117,29 @@ fn scan_source(src: &str) -> Result<(), ScanError> {
 }
 
 pub fn parser<'src>() -> impl Parser<'src, &'src str, Vec<Value>, extra::Err<Rich<'src, char>>> {
-    let float = just('-')
-        .or_not()
-        .then(text::int(10))
-        .then(just('.'))
-        .then(text::digits(10).to_slice())
-        .map(|(((sign, int_part), _dot), frac_part)| {
-            let mut s = String::new();
-            if sign.is_some() {
-                s.push('-');
-            }
-            s.push_str(int_part);
-            s.push('.');
-            s.push_str(frac_part);
-            Value::Float(s.parse().unwrap())
-        });
-
-    let int = just('-')
-        .or_not()
-        .then(text::int(10))
-        .try_map(|(sign, s), span| {
-            let mut res = String::new();
-            if sign.is_some() {
-                res.push('-');
-            }
-            res.push_str(s);
-            res.parse::<i64>()
-                .map(Value::Integer)
-                .map_err(|_| Rich::custom(span, "integer literal out of range"))
-        });
-    // Keywords nil/true/false must not be followed by symbol characters,
-    // otherwise "nil?" should parse as a single symbol.
+    // Scan an entire decimal run, including leading zeroes. An integer
+    // prefix followed by more symbol characters belongs to the identifier.
     let not_symbol_next = any()
         .filter(|c: &char| !is_symbol_char(*c))
         .rewind()
         .ignored()
         .or(end().to(()));
+
+    let signed_digits = just('-').or_not().then(text::digits(10));
+    let float = signed_digits
+        .then(just('.'))
+        .then(text::digits(10))
+        .to_slice()
+        .map(|s: &str| Value::Float(s.parse().unwrap()));
+
+    let int = signed_digits
+        .to_slice()
+        .then_ignore(not_symbol_next)
+        .try_map(|s: &str, span| {
+            s.parse::<i64>()
+                .map(Value::Integer)
+                .map_err(|_| Rich::custom(span, "integer literal out of range"))
+        });
 
     let boolean = just("true")
         .then_ignore(not_symbol_next)
@@ -282,6 +269,34 @@ pub fn parse(src: &str) -> Result<Vec<Value>, Vec<Rich<'_, char>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decimal_runs_keep_token_boundaries() {
+        assert_eq!(
+            parse("[012 007 01.2 012猫]").unwrap(),
+            vec![Value::Vector(vec![
+                Value::Integer(12),
+                Value::Integer(7),
+                Value::Float(1.2),
+                Value::Symbol("012猫".into()),
+            ])]
+        );
+        // A dot cannot be part of an identifier. A keyword or signed
+        // number immediately following the fraction starts a new value.
+        assert_eq!(
+            parse("1.2:ok 0.25-3 01.2猫").unwrap(),
+            vec![
+                Value::Float(1.2),
+                Value::Keyword("ok".into()),
+                Value::Float(0.25),
+                Value::Integer(-3),
+                Value::Float(1.2),
+                Value::Symbol("猫".into())
+            ]
+        );
+        assert!(parse("0009223372036854775808").is_err());
+        assert!(parse("-0009223372036854775809").is_err());
+    }
 
     #[test]
     fn test_float_parts_are_not_limited_to_i64() {

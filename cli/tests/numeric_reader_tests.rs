@@ -69,7 +69,8 @@ fn decimal_and_unicode_reader_results_match_interpreter_jit_and_aot() {
     let dir = TempDir::new().unwrap();
     let source = dir.path().join("reader.lisp");
     let binary = dir.path().join("reader");
-    let body = r#"(print 0.001)
+    let body = r#"(print [012 007 01.2 -003 -00.05 000])
+        (print 0.001)
         (print (> 9223372036854775808.5 9000000000000000000.0))
         (print (> 0.12345678901234567890123456789 0.12))
         (let ((nilあ 7) (trueλ 8) (false猫 9)) (print (+ nilあ trueλ false猫)))"#;
@@ -104,7 +105,7 @@ fn decimal_and_unicode_reader_results_match_interpreter_jit_and_aot() {
             .timeout(Duration::from_secs(10))
             .assert()
             .success()
-            .stdout("0.001\ntrue\ntrue\n24\n")
+            .stdout("[12 7 1.2 -3 -0.05 0]\n0.001\ntrue\ntrue\n24\n")
             .stderr("");
     }
 }

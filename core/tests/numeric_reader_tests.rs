@@ -6,6 +6,10 @@ use dlisp_core::parser::parse;
 async fn decimal_and_unicode_reader_fixes_reach_real_jit() {
     for (body, expected) in [
         ("0.001", Value::Float(0.001)),
+        ("00012", Value::Integer(12)),
+        ("-0009223372036854775808", Value::Integer(i64::MIN)),
+        ("-001.25", Value::Float(-1.25)),
+        ("(let ((012猫 7)) 012猫)", Value::Integer(7)),
         (
             "9223372036854775808.5",
             Value::Float(9_223_372_036_854_775_808.0),
