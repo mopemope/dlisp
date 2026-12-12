@@ -16,7 +16,7 @@ Compiled builtin names are listed in `COMPILED_BUILTINS` (`core/src/codegen/mod.
 
 Currently represented compiled builtins include:
 - Arithmetic/comparison: `+`, `-`, `*`, `/`, `%`, `mod`, `>`, `<`, `=`, `>=`, `<=`, `/=`
-- Core values/collections: `print`, `not`, `list`, `cons`, `car`, `first`, `cdr`, `rest`, `vector`, `nth`, `count`, `conj`, `hash-map`, `assoc`, `get`, `keys`
+- Core values/collections: `print`, `not`, `list`, `cons`, `car`, `first`, `cdr`, `rest`, `vector`, `nth`, `count`, `conj`, `hash-map`, `assoc`, `get`, `keys`, `vals`, `contains?`, `dissoc`, `merge`, `select-keys`
 - List helpers: `append`, `reverse`, `last`, `butlast`, `flatten`, `take`, `drop`, `empty?`
 - Strings/types: `str`, `string-length`, `substring`, `string-append`,
   `string-split`, `string-replace`, `string-upper`, `string-lower`,
@@ -36,14 +36,26 @@ Compiled special forms include:
 - Quoting/concurrency: `quote`, `spawn`
 - Errors: `try` / `throw` (sentinel propagation; see below)
 
+Map lookup and presence share strict key comparison. Map equality uses
+strict key lookup and public `=` for values, including nil. The compiled
+stdlib `merge-with` and `get-in` use `contains?` to distinguish presence
+from the stored value. Lambda keys use their source form and the identity of
+the captured lexical scope. Explicit empty List values retain their type
+across compiled collection operations.
+
+Compiled function identities remain available as Map keys. At the
+interpreter boundary, known closure-bearing return expressions run in the
+evaluator. The result bridge reports an unsupported value when conversion
+fails after a compiled function runs. Compiled indirect calls validate Lisp
+arity and pass remaining arguments as the `&rest` list.
+
 ## Interpreter-only by default
 Builtins absent from `COMPILED_BUILTINS` are interpreter-only. The JIT gate
 keeps such functions on the interpreter automatically; AOT compilation fails
 with an explicit error naming the function and builtin.
 
 Still interpreter-only examples include `sort`, `zip`, `format`,
-`gensym`, `write-file`, `exec`, `select-keys`, `dissoc`, `merge`,
-`vals`, and the numeric helpers `abs`, `min`, `max`, `pow`.
+`gensym`, `write-file`, `exec`, and the numeric helpers `abs`, `min`, `max`, `pow`.
 `error?` and `error-value` are compiled builtins.
 `range` used to be an interpreter-only builtin; it now lives in the bundled
 stdlib (`stdlib/src/core.lisp`) as Lisp code and compiles on every path.

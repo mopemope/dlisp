@@ -1,5 +1,5 @@
 use crate::ast::Value;
-use dlisp_runtime::value::{DlispValue, ListData, MapData, ValueType, VectorData};
+use dlisp_runtime::value::{DlispValue, MapData, ValueType, VectorData};
 use std::ffi::{CStr, CString, c_void};
 
 pub(crate) unsafe fn value_to_runtime(value: &Value) -> Option<*mut DlispValue> {
@@ -20,6 +20,7 @@ pub(crate) unsafe fn value_to_runtime(value: &Value) -> Option<*mut DlispValue> 
             let c = CString::new(v.as_str()).ok()?;
             Some(unsafe { dlisp_runtime::dlisp_make_keyword(c.into_raw()) })
         }
+        Value::List(items) if items.is_empty() => Some(dlisp_runtime::dlisp_make_empty_list()),
         Value::List(items) => {
             let mut list = dlisp_runtime::dlisp_make_nil();
             for item in items.iter().rev() {
@@ -114,7 +115,9 @@ unsafe fn list_to_value(mut ptr: *mut DlispValue) -> Option<Value> {
         match value.type_ {
             ValueType::Nil => return Some(Value::List(items)),
             ValueType::List => {
-                let list: &ListData = unsafe { &*value.payload.list_val };
+                let Some(list) = (unsafe { value.payload.list_val.as_ref() }) else {
+                    return Some(Value::List(items));
+                };
                 items.push(unsafe { runtime_to_value(list.car) }?);
                 ptr = list.cdr;
             }
@@ -282,6 +285,13 @@ unsafe fn call_compiled_function(
     })
 }
 
+pub(crate) enum JitCall {
+    NotExecuted,
+    Returned(Value),
+    Threw,
+    UnsupportedReturn,
+}
+
 /// Executes a JIT-compiled function with the given arguments.
 ///
 /// # Safety
@@ -295,24 +305,45 @@ pub unsafe fn run_jit_function(
     has_rest: bool,
     args: &[Value],
 ) -> Option<Value> {
+    match unsafe { invoke_jit_function(code_ptr, fixed_arity, has_rest, args) } {
+        JitCall::Returned(value) => Some(value),
+        _ => None,
+    }
+}
+
+pub(crate) unsafe fn invoke_jit_function(
+    code_ptr: *const u8,
+    fixed_arity: usize,
+    has_rest: bool,
+    args: &[Value],
+) -> JitCall {
     dlisp_runtime::dlisp_gc_init();
 
     let mut runtime_args = Vec::with_capacity(fixed_arity + usize::from(has_rest));
     for arg in &args[..fixed_arity] {
-        runtime_args.push(unsafe { value_to_runtime(arg) }?);
+        let Some(arg) = (unsafe { value_to_runtime(arg) }) else {
+            return JitCall::NotExecuted;
+        };
+        runtime_args.push(arg);
     }
     if has_rest {
-        runtime_args.push(unsafe { value_to_runtime(&Value::List(args[fixed_arity..].to_vec())) }?);
+        let rest = &args[fixed_arity..];
+        let value = if rest.is_empty() {
+            Value::Nil
+        } else {
+            Value::List(rest.to_vec())
+        };
+        let Some(value) = (unsafe { value_to_runtime(&value) }) else {
+            return JitCall::NotExecuted;
+        };
+        runtime_args.push(value);
     }
 
-    let result = unsafe { call_compiled_function(code_ptr, &runtime_args) }?;
-    // A thrown error returns the throw sentinel; surface it as a failure
-    // (None) instead of converting it to a value. Identity comparison on
-    // the raw pointer does not depend on thread-local flag state, so a
-    // stale pending flag cannot turn a real throw into a swallowed
-    // Error(Nil) result.
+    let Some(result) = (unsafe { call_compiled_function(code_ptr, &runtime_args) }) else {
+        return JitCall::NotExecuted;
+    };
     if result == dlisp_runtime::errors::dlisp_throw_sentinel() {
-        return None;
+        return JitCall::Threw;
     }
-    unsafe { runtime_to_value(result) }
+    unsafe { runtime_to_value(result) }.map_or(JitCall::UnsupportedReturn, JitCall::Returned)
 }

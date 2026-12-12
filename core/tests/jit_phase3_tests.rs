@@ -160,6 +160,10 @@ fn create_jit_module() -> JITModule {
         builder.symbol(name, dummy_nullary as *const u8);
     }
 
+    builder.symbol(
+        "dlisp_make_compiled_closure",
+        dlisp_runtime::dlisp_make_compiled_closure as *const u8,
+    );
     JITModule::new(builder)
 }
 
@@ -188,7 +192,9 @@ fn compile_expr_in_function(module: &mut JITModule, ast: &Value, func_name: &str
         builder: &mut builder,
         module,
         builtins: &builtins,
-        scopes: vec![HashMap::new()],
+        scopes: Vec::new(),
+        closure_forms: Vec::new(),
+        closure_scope_ids: Vec::new(),
         loop_frames: Vec::new(),
         try_frames: Vec::new(),
         captured_vars: HashMap::new(),
@@ -197,6 +203,7 @@ fn compile_expr_in_function(module: &mut JITModule, ast: &Value, func_name: &str
         global_functions: &HashMap::new(),
         global_variables: &HashMap::new(),
     };
+    trans_ctx.push_scope(HashMap::new());
 
     let result = trans_ctx.compile_expr(ast).unwrap();
     builder.ins().return_(&[result]);

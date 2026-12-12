@@ -10,7 +10,16 @@ fn run_case(body: &str, expected: &str) {
 }
 
 fn run_case_status(body: &str, expected: &str, status: i32) {
-    for mode in ["interpreter", "jit", "aot", "aot-release"] {
+    run_case_in_modes(
+        body,
+        expected,
+        status,
+        &["interpreter", "jit", "aot", "aot-release"],
+    );
+}
+
+fn run_case_in_modes(body: &str, expected: &str, status: i32, modes: &[&str]) {
+    for &mode in modes {
         let dir = TempDir::new().unwrap();
         fs::write(dir.path().join("data"), "hello").unwrap();
         fs::write(dir.path().join("nul"), b"a\0b").unwrap();
@@ -342,4 +351,120 @@ fn arithmetic_evaluates_arguments_once_before_reporting_errors() {
 #[test]
 fn addition_preserves_interpreter_signed_zero_semantics() {
     run_case("(print (+ -0.0)) (print (+ -0.0 -0.0))", "0\n0\n");
+}
+
+#[test]
+fn compiled_map_operations_preserve_values_and_argument_order() {
+    run_case(
+        r#"(let ((m (hash-map true nil nil :nil [1] :int [1.0] :float)))
+             (print (contains? m true))
+             (print (get m nil :absent))
+             (print (get m [1] :absent))
+             (print (get m [1.0] :absent))
+             (print (= true true))
+             (print (= {:x nil} {:x nil}))
+             (print (contains? (select-keys m [true]) true))
+             (print (contains? (dissoc m true) true))
+             (print (contains? m true))
+             (print (vals nil))
+             (print (vals {:x nil}))
+             (print (merge))
+             (print (get (merge (progn (print "first") m)
+                                (progn (print "second") nil)
+                                (progn (print "third") {true :new})) true))
+             (try (merge 1 (progn (print "last") {}))
+                  (catch e (print (error-value e))))
+             (try (dissoc m (throw "stopped") (print "never"))
+                  (catch e (print (error-value e))))
+             (try (vals nil (print "extra"))
+                  (catch e (print (error-value e))))
+             (try (contains? nil) (catch e (print (error-value e))))
+             (try (select-keys {}) (catch e (print (error-value e))))
+             (try (dissoc) (catch e (print (error-value e)))))"#,
+        concat!(
+            "true\n:nil\n:int\n:float\ntrue\ntrue\ntrue\nfalse\ntrue\n()\n(nil)\n{}\n",
+            "first\nsecond\nthird\n:new\nlast\nmerge arguments must be maps or nil\n",
+            "stopped\nextra\nvals requires 1 argument\ncontains? requires 2 arguments\n",
+            "select-keys requires exactly 2 arguments\ndissoc requires at least 1 argument\n",
+        ),
+    );
+}
+
+#[test]
+fn map_names_can_be_shadowed_by_local_bindings() {
+    run_case(
+        r#"(print (let ((merge (lambda () 42))) (merge)))
+           (print (let ((vals (lambda () 7))) (let ((f (lambda () (vals)))) (f))))
+           (print (let ((map (lambda () 99))) (map (lambda (x) x) '(1))))
+           (try (let ((contains? 3))
+                  (contains? (progn (print "arg") {})))
+                (catch e (print (error-value e))))
+           (print (try (let ((merge (lambda (x) 42))) (merge)) (catch e :arity)))
+           (print (try (let ((merge (lambda () 42)))
+                         (merge (progn (print "extra") 0)))
+                       (catch e (error-value e))))
+           (print (let ((f (lambda (head &rest tail) (list head (count tail) (nil? tail)))))
+                    (list (f 7) (f 7 8 9))))
+           (print (try (let ((f (lambda (head &rest tail) head))) (f))
+                       (catch e (error-value e))))"#,
+        concat!(
+            "42\n7\n(1)\narg\nValue is not a function\n:arity\nextra\n",
+            "Function expects 0 arguments, got 1\n((7 0 true) (7 2 false))\n",
+            "Function expects at least 1 arguments, got 0\n",
+        ),
+    );
+}
+
+#[test]
+fn empty_list_results_remain_distinct_from_nil_map_keys() {
+    run_case(
+        r#"(let ((m (hash-map nil :nil (list) :list)))
+             (print (get m (reverse (list))))
+             (print (get m (take 0 '(1))))
+             (print (get m (drop 1 '(1))))
+             (print (get m (map (lambda (x) x) (list))))
+             (print (get m (filter (lambda (x) false) '(1))))
+             (print (get m (reverse nil)))
+             (print (get m (cdr (list))))
+             (print (get m (map (lambda (x) x) nil)))
+             (print (get m (filter (lambda (x) true) nil)))
+             (print (get m (append nil)))
+             (print (get m (append)))
+             (print (get (hash-map (list 1) :list [1] :vector) (append [1])))
+             (dolist (x (vals {})) (print "never")))"#,
+        ":list\n:list\n:list\n:list\n:list\n:nil\n:nil\n:nil\n:nil\n:list\n:list\n:list\n",
+    );
+}
+
+#[test]
+fn map_closure_keys_follow_body_and_environment_identity() {
+    run_case(
+        r#"(let ((f (lambda () 1)) (g (lambda () 1)) (h (lambda () 2)))
+             (print (contains? (hash-map f 7) g))
+             (print (contains? (hash-map f 7) h))
+             (print (= f g)))
+           (let ((make (lambda () (lambda () 1))))
+             (let ((f (make)) (g (make)))
+               (print (contains? (hash-map f 7) g))))
+           (let ((n 1))
+             (let ((f (lambda () n)) (g (lambda () n)))
+               (print (contains? (hash-map f 7) g))))"#,
+        "true\nfalse\nfalse\nfalse\ntrue\n",
+    );
+}
+
+#[test]
+fn map_lookup_compares_shared_key_subtrees_once() {
+    // Compiled vectors can share children. The interpreter clones them.
+    run_case_in_modes(
+        r#"(let ((a 1) (b 1) (c 2))
+             (dotimes (i 30)
+               (setq a (vector a a) b (vector b b) c (vector c c)))
+             (let ((m (hash-map a 7)))
+               (print (get m b :absent))
+               (print (get m c :absent))))"#,
+        "7\n:absent\n",
+        0,
+        &["jit", "aot", "aot-release"],
+    );
 }

@@ -95,7 +95,14 @@ pub unsafe extern "C" fn dlisp_vector_get(
 ) -> *mut DlispValue {
     unsafe {
         if index_value.is_null() || (*index_value).type_ != ValueType::Int {
-            let value = format_error_argument(index_value);
+            let value = if !index_value.is_null()
+                && (*index_value).type_ == ValueType::List
+                && (*index_value).payload.list_val.is_null()
+            {
+                "nil".to_string()
+            } else {
+                format_error_argument(index_value)
+            };
             return raise_message(&format!("nth: index must be integer, got {value}"));
         }
         let index = (*index_value).payload.int_val;

@@ -36,6 +36,12 @@ fn test_add_lambda_jit() {
     builder.symbol("dlisp_make_nil", dummy_make_nil as *const u8);
     builder.symbol("dlisp_make_closure", dummy_make_closure as *const u8);
 
+    builder.symbol(
+        "dlisp_make_compiled_closure",
+        dlisp_runtime::dlisp_make_compiled_closure as *const u8,
+    );
+    builder.symbol("dlisp_car", dlisp_runtime::dlisp_car as *const u8);
+    builder.symbol("dlisp_cdr", dlisp_runtime::dlisp_cdr as *const u8);
     let mut module = JITModule::new(builder);
     let builtins_defs = declare_builtins(&mut module).unwrap();
 
@@ -100,7 +106,9 @@ fn test_add_lambda_jit() {
         builder: &mut builder,
         module: &mut module,
         builtins: &builtins,
-        scopes: vec![HashMap::new()],
+        scopes: Vec::new(),
+        closure_forms: Vec::new(),
+        closure_scope_ids: Vec::new(),
         loop_frames: Vec::new(),
         try_frames: Vec::new(),
         captured_vars: HashMap::new(),
@@ -109,6 +117,7 @@ fn test_add_lambda_jit() {
         global_functions: &HashMap::new(),
         global_variables: &HashMap::new(),
     };
+    trans_ctx.push_scope(HashMap::new());
 
     // Compile lambda returns a Closure Pointer (simulated)
     let closure_ptr = compile_lambda(

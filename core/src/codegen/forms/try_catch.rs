@@ -70,7 +70,7 @@ pub fn compile_try<M: Module>(
     if let Some(var) = catch_var {
         let thrown = call_take_thrown(ctx)?;
         let err_val = call_make_error(ctx, thrown)?;
-        ctx.scopes.push(HashMap::new());
+        ctx.push_scope(HashMap::new());
         let var_reg = ctx.builder.declare_var(ctx.ptr_type);
         ctx.builder.def_var(var_reg, err_val);
         ctx.scopes
@@ -84,7 +84,7 @@ pub fn compile_try<M: Module>(
             ensure_open_block(ctx);
         }
 
-        ctx.scopes.pop();
+        ctx.pop_scope();
 
         ctx.store_stack_ptr(slot, handler_result);
         ctx.builder.ins().jump(merge_block, &[]);

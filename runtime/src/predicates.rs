@@ -76,9 +76,7 @@ pub unsafe extern "C" fn dlisp_is_empty(val: *mut DlispValue) -> *mut DlispValue
             return dlisp_make_bool(true);
         }
         let is_empty = match (*val).type_ {
-            // A cons cell always holds at least one element; the empty list
-            // is represented as Nil (handled above).
-            ValueType::List => false,
+            ValueType::List => (*val).payload.list_val.is_null(),
             ValueType::Vector => {
                 let vec_data = (*val).payload.vector_val;
                 vec_data.is_null() || (*vec_data).len == 0
