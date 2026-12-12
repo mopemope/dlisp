@@ -296,3 +296,43 @@ async fn test_match_map_and_nested_patterns() {
         Value::Integer(1)
     );
 }
+
+#[tokio::test]
+async fn map_helpers_preserve_the_former_sentinel() {
+    let source = r#"(defun stdlib-map-probe ()
+      (vector
+        (merge-with (lambda (x y) (list x y)) {:k :dlisp-missing} {:k 1})
+        (merge-with (lambda (x y) (list x y)) {:k nil} {:k 1})
+        (merge-with (lambda (x y) (+ x y)) nil {:k 1})
+        (merge-with (lambda (x y) (+ x y)) {:k 2} nil)
+        (get-in {:k :dlisp-missing} [:k])
+        (get-in {:k [nil :dlisp-missing]} [:k 1])
+        (get-in {:k [nil :dlisp-missing]} [:k 2])))"#;
+    let expected = r#"[(hash-map :k (list :dlisp-missing 1)) (hash-map :k (list nil 1))
+                        {:k 1} {:k 2} :dlisp-missing :dlisp-missing nil]"#;
+
+    for compiled in [false, true] {
+        let (mut i, mut e) = setup();
+        eval_str(source, &mut i, &mut e).await;
+        for name in ["stdlib-map-probe", "merge-with", "get-in", "get-in-at"] {
+            let mut function = e.borrow().get(name).unwrap();
+            let Value::UserFunc { jit_code, .. } = &mut function else {
+                panic!("{name} must be a user function");
+            };
+            assert!(jit_code.is_some(), "{name} must compile");
+            if !compiled {
+                *jit_code = None;
+                e.borrow_mut().set(name.into(), function);
+            }
+        }
+        let result = i
+            .eval(parse("(stdlib-map-probe)").unwrap().remove(0), &mut e)
+            .await
+            .unwrap();
+        let expected = i
+            .eval(parse(expected).unwrap().remove(0), &mut e)
+            .await
+            .unwrap();
+        assert_eq!(result, expected, "compiled={compiled}");
+    }
+}

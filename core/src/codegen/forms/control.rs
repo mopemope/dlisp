@@ -350,7 +350,7 @@ pub fn compile_dotimes<M: Module>(
     let counter = ctx.builder.declare_var(ctx.ptr_type);
     ctx.builder.def_var(counter, zero_val);
 
-    ctx.scopes.push(HashMap::new());
+    ctx.push_scope(HashMap::new());
     ctx.scopes
         .last_mut()
         .expect("dotimes scope exists")
@@ -384,7 +384,7 @@ pub fn compile_dotimes<M: Module>(
     ctx.builder.seal_block(end_block);
     ctx.builder.seal_block(header_block);
 
-    ctx.scopes.pop();
+    ctx.pop_scope();
     ctx.make_nil()
 }
 
@@ -440,7 +440,7 @@ pub fn compile_dolist<M: Module>(
 
     let elem = ctx.builder.declare_var(ctx.ptr_type);
 
-    ctx.scopes.push(HashMap::new());
+    ctx.push_scope(HashMap::new());
     ctx.scopes
         .last_mut()
         .expect("dolist scope exists")
@@ -453,10 +453,11 @@ pub fn compile_dolist<M: Module>(
 
     ctx.builder.switch_to_block(header_block);
     let cur_val = ctx.builder.use_var(current);
-    let truthy = compile_truthy(ctx, cur_val)?;
+    let empty = call_unary(ctx, ctx.builtins.funcs.dlisp_is_empty, cur_val)?;
+    let done = compile_truthy(ctx, empty)?;
     ctx.builder
         .ins()
-        .brif(truthy, body_block, &[], end_block, &[]);
+        .brif(done, end_block, &[], body_block, &[]);
 
     ctx.builder.switch_to_block(body_block);
     ctx.builder.seal_block(body_block);
@@ -474,7 +475,7 @@ pub fn compile_dolist<M: Module>(
     ctx.builder.seal_block(end_block);
     ctx.builder.seal_block(header_block);
 
-    ctx.scopes.pop();
+    ctx.pop_scope();
     ctx.make_nil()
 }
 
@@ -507,10 +508,14 @@ pub fn compile_loop<M: Module>(
         inits.push(&pair[1]);
     }
 
-    ctx.scopes.push(HashMap::new());
+    let mut evaluated = Vec::with_capacity(inits.len());
+    for init in inits {
+        evaluated.push(ctx.compile_expr(init)?);
+        ensure_open_block(ctx);
+    }
+    ctx.push_scope(HashMap::new());
     let mut vars = Vec::with_capacity(names.len());
-    for (name, init) in names.iter().zip(inits.iter()) {
-        let val = ctx.compile_expr(init)?;
+    for (name, val) in names.iter().zip(evaluated) {
         let var = ctx.builder.declare_var(ctx.ptr_type);
         ctx.builder.def_var(var, val);
         ctx.scopes
@@ -547,7 +552,7 @@ pub fn compile_loop<M: Module>(
         }
     }
     ctx.loop_frames.pop();
-    ctx.scopes.pop();
+    ctx.pop_scope();
 
     if !block_terminated(ctx) {
         ctx.builder.ins().jump(end_block, &[]);

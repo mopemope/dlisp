@@ -2,6 +2,7 @@ use crate::ast::Value;
 use crate::environment::Environment;
 use crate::eval_failure::EvalFailure;
 use crate::interpreter::Interpreter;
+use crate::jit_runner::{JitCall, invoke_jit_function, runtime_to_value};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -43,47 +44,28 @@ pub async fn apply(
                 }
             }
 
-            #[allow(clippy::collapsible_if)]
-            if let Some(code_ptr) = jit_code {
-                // Detect a throw raised *during this call* by keying off a
-                // false→true transition of `dlisp_thrown_pending` rather
-                // than the absolute flag. The transition rule also covers a
-                // stale pending flag left behind by older code that
-                // swallowed higher-order-callback throws; higher-order
-                // helpers now propagate the sentinel (verified parity), and
-                // run_jit_function returns None for the throw sentinel, so
-                // a genuine throw here always sets the flag.
-                let pending_before = dlisp_runtime::errors::dlisp_thrown_pending() != 0;
-
-                let jit_result = unsafe {
-                    crate::jit_runner::run_jit_function(
+            if let Some(code_ptr) = jit_code
+                && !interpreter.jit.interpreted_returns.contains(&code_ptr)
+            {
+                let call = unsafe {
+                    invoke_jit_function(
                         code_ptr as *const u8,
                         param_names.len(),
                         rest_param.is_some(),
                         &args,
                     )
                 };
-
-                // A compiled function that threw returns the sentinel
-                // (surfaced as None by run_jit_function) while leaving the
-                // flag set. Only that combination is a throw escaping this
-                // call.
-                if jit_result.is_none()
-                    && !pending_before
-                    && dlisp_runtime::errors::dlisp_thrown_pending() != 0
-                {
-                    let thrown_ptr = dlisp_runtime::errors::dlisp_take_thrown();
-                    let thrown_val = thrown_ptr
-                        .is_null()
-                        .then_some(Value::Nil)
-                        .or_else(|| unsafe { crate::jit_runner::runtime_to_value(thrown_ptr) })
-                        .unwrap_or(Value::Nil);
-                    interpreter.last_error = Some(thrown_val);
-                    return Err(EvalFailure::Message("DLISP_THROW".to_string()));
-                }
-
-                if let Some(result) = jit_result {
-                    return Ok(result);
+                match call {
+                    JitCall::Returned(value) => return Ok(value),
+                    JitCall::Threw => {
+                        let value = dlisp_runtime::errors::dlisp_take_thrown();
+                        interpreter.last_error = unsafe { runtime_to_value(value) };
+                        return Err(EvalFailure::Message("DLISP_THROW".to_string()));
+                    }
+                    JitCall::UnsupportedReturn => {
+                        return Err("JIT returned an unsupported value".to_string().into());
+                    }
+                    JitCall::NotExecuted => {}
                 }
             }
 

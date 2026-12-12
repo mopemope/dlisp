@@ -150,6 +150,11 @@ fn examples_match_interpreter_and_aot_output() {
         let tempdir = tempfile::tempdir().expect("failed to create tempdir");
         let compiled = run_compiled(&source, &tempdir, name);
         assert_parity(name, &interpreted, &compiled);
+        if name == "stdlib_collections.lisp" {
+            assert!(compiled
+                .stdout
+                .contains("(:dlisp-missing 1)\n:dlisp-missing\n"));
+        }
         if name == "path_parity.lisp" {
             assert_eq!(interpreted.stdout, "11\n:neg\n");
             assert_eq!(interpreted.code, 0);

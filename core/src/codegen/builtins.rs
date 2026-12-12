@@ -12,16 +12,24 @@ pub struct BuiltinDefinitions {
     pub dlisp_make_symbol: FuncId,
     pub dlisp_make_keyword: FuncId,
     pub dlisp_make_closure: FuncId,
+    pub dlisp_make_compiled_closure: FuncId,
+    pub dlisp_call_closure: FuncId,
     pub dlisp_make_map: FuncId,
     pub dlisp_map_assoc: FuncId,
     pub dlisp_map_get: FuncId,
     pub dlisp_keys: FuncId,
+    pub dlisp_vals: FuncId,
+    pub dlisp_contains: FuncId,
+    pub dlisp_dissoc: FuncId,
+    pub dlisp_merge: FuncId,
+    pub dlisp_select_keys: FuncId,
     pub dlisp_get: FuncId,
     pub dlisp_make_cons: FuncId,
     pub dlisp_cons: FuncId,
     pub dlisp_make_float: FuncId,
     pub dlisp_make_bool: FuncId,
     pub dlisp_make_nil: FuncId,
+    pub dlisp_make_empty_list: FuncId,
     pub dlisp_car: FuncId,
     pub dlisp_cdr: FuncId,
     pub dlisp_vector_to_list: FuncId,
@@ -196,6 +204,28 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         .declare_function("dlisp_make_closure", Linkage::Import, &make_closure_sig)
         .map_err(|e| e.to_string())?;
 
+    let mut closig = module.make_signature();
+    closig.params.push(AbiParam::new(int));
+    closig.params.push(AbiParam::new(int));
+    closig.params.push(AbiParam::new(types::I64));
+    closig.params.push(AbiParam::new(int));
+    closig.params.push(AbiParam::new(int));
+    closig.params.push(AbiParam::new(types::I64));
+    closig.params.push(AbiParam::new(types::I8));
+    closig.returns.push(AbiParam::new(int));
+    let closure_id = module
+        .declare_function("dlisp_make_compiled_closure", Linkage::Import, &closig)
+        .map_err(|e| e.to_string())?;
+
+    let mut call_sig = module.make_signature();
+    call_sig.params.push(AbiParam::new(int));
+    call_sig.params.push(AbiParam::new(int));
+    call_sig.params.push(AbiParam::new(types::I64));
+    call_sig.returns.push(AbiParam::new(int));
+    let call_closure_id = module
+        .declare_function("dlisp_call_closure", Linkage::Import, &call_sig)
+        .map_err(|e| e.to_string())?;
+
     // dlisp_make_cons(DlispValue*, DlispValue*) -> DlispValue*
     let mut make_cons_sig = module.make_signature();
     make_cons_sig.params.push(AbiParam::new(int));
@@ -229,6 +259,10 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
     make_nil_sig.returns.push(AbiParam::new(int));
     let make_nil_id = module
         .declare_function("dlisp_make_nil", Linkage::Import, &make_nil_sig)
+        .map_err(|e| e.to_string())?;
+
+    let empty_list_id = module
+        .declare_function("dlisp_make_empty_list", Linkage::Import, &make_nil_sig)
         .map_err(|e| e.to_string())?;
 
     // dlisp_make_vector(capacity: usize) -> DlispValue*
@@ -367,6 +401,22 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
     keys_sig.returns.push(AbiParam::new(int));
     let keys_id = module
         .declare_function("dlisp_keys", Linkage::Import, &keys_sig)
+        .map_err(|e| e.to_string())?;
+
+    let vals_id = module
+        .declare_function("dlisp_vals", Linkage::Import, &keys_sig)
+        .map_err(|e| e.to_string())?;
+    let contains_id = module
+        .declare_function("dlisp_contains", Linkage::Import, &keys_sig)
+        .map_err(|e| e.to_string())?;
+    let dissoc_id = module
+        .declare_function("dlisp_dissoc", Linkage::Import, &keys_sig)
+        .map_err(|e| e.to_string())?;
+    let merge_id = module
+        .declare_function("dlisp_merge", Linkage::Import, &keys_sig)
+        .map_err(|e| e.to_string())?;
+    let select_keys_id = module
+        .declare_function("dlisp_select_keys", Linkage::Import, &keys_sig)
         .map_err(|e| e.to_string())?;
 
     let mut get_sig = module.make_signature();
@@ -777,16 +827,24 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_make_symbol: make_symbol_id,
         dlisp_make_keyword: make_keyword_id,
         dlisp_make_closure: make_closure_id,
+        dlisp_make_compiled_closure: closure_id,
+        dlisp_call_closure: call_closure_id,
         dlisp_make_map: make_map_id,
         dlisp_map_assoc: map_assoc_id,
         dlisp_map_get: map_get_id,
         dlisp_keys: keys_id,
+        dlisp_vals: vals_id,
+        dlisp_contains: contains_id,
+        dlisp_dissoc: dissoc_id,
+        dlisp_merge: merge_id,
+        dlisp_select_keys: select_keys_id,
         dlisp_get: get_id,
         dlisp_make_cons: make_cons_id,
         dlisp_cons: cons_id,
         dlisp_make_float: make_float_id,
         dlisp_make_bool: make_bool_id,
         dlisp_make_nil: make_nil_id,
+        dlisp_make_empty_list: empty_list_id,
         dlisp_car: car_id,
         dlisp_cdr: cdr_id,
         dlisp_vector_to_list: vector_to_list_id,

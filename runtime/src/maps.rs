@@ -1,34 +1,30 @@
 use std::ffi::CStr;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use crate::cmp::dlisp_eq;
-use crate::constructors::{dlisp_make_cons, dlisp_make_nil};
+use crate::cmp::values_eq;
+use crate::constructors::{
+    dlisp_make_bool, dlisp_make_cons, dlisp_make_empty_list, dlisp_make_nil,
+};
+use crate::errors::raise_message;
 use crate::gc::dlisp_gc_malloc;
+use crate::lists::{list_cell, list_to_vec, vector_to_vec};
 use crate::value::{DlispValue, MapData, ValuePayload, ValueType};
+use crate::vectors::vector_element;
 
-/// # Map Operations
+type Entry = (*mut DlispValue, *mut DlispValue);
+
 /// # Safety
-/// This function is unsafe because it uses raw pointers directly.
+/// The runtime allocator must be initialized on a registered thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_make_map() -> *mut DlispValue {
     unsafe {
-        let cap = 8;
         let map_val = dlisp_gc_malloc(std::mem::size_of::<DlispValue>()) as *mut DlispValue;
         let map_data = dlisp_gc_malloc(std::mem::size_of::<MapData>()) as *mut MapData;
-
-        let elements_size = cap * std::mem::size_of::<Option<(*mut DlispValue, *mut DlispValue)>>();
-        let elements =
-            dlisp_gc_malloc(elements_size) as *mut Option<(*mut DlispValue, *mut DlispValue)>;
-
-        // Initialize to None
-        for i in 0..cap {
-            std::ptr::write(elements.add(i), None);
-        }
-
-        (*map_data).len = 0;
-        (*map_data).cap = cap;
-        (*map_data).elements = elements;
-
+        *map_data = MapData {
+            len: 0,
+            cap: 8,
+            elements: allocate_entries(8),
+        };
         *map_val = DlispValue {
             type_: ValueType::Map,
             payload: ValuePayload { map_val: map_data },
@@ -37,63 +33,135 @@ pub unsafe extern "C" fn dlisp_make_map() -> *mut DlispValue {
     }
 }
 
-pub(crate) unsafe fn dlisp_hash_value(val: *mut DlispValue) -> u64 {
-    let mut hasher = DefaultHasher::new();
+unsafe fn allocate_entries(cap: usize) -> *mut Option<Entry> {
+    unsafe {
+        let entries =
+            dlisp_gc_malloc(cap * std::mem::size_of::<Option<Entry>>()).cast::<Option<Entry>>();
+        for i in 0..cap {
+            std::ptr::write(entries.add(i), None);
+        }
+        entries
+    }
+}
+
+// A bounded structural prefix keeps hashing cheap for deeply shared keys.
+const KEY_HASH_DEPTH: usize = 12;
+
+unsafe fn key_hash(val: *mut DlispValue, depth: usize) -> u64 {
     if val.is_null() {
         return 0;
     }
     unsafe {
-        match (*val).type_ {
-            ValueType::Int => {
-                (*val).payload.int_val.hash(&mut hasher);
-            }
-            ValueType::Bool => {
-                (*val).payload.bool_val.hash(&mut hasher);
-            }
+        let mut hasher = DefaultHasher::new();
+        let ty = (*val).type_;
+        (ty as u32).hash(&mut hasher);
+        if depth == 0 {
+            return hasher.finish();
+        }
+        let next = depth - 1;
+        match ty {
+            ValueType::Int => (*val).payload.int_val.hash(&mut hasher),
+            ValueType::Float => (*val).payload.float_val.to_bits().hash(&mut hasher),
+            ValueType::Bool => (*val).payload.bool_val.hash(&mut hasher),
             ValueType::String | ValueType::Symbol | ValueType::Keyword => {
-                let c_str = CStr::from_ptr((*val).payload.str_val);
-                c_str.to_bytes().hash(&mut hasher);
+                CStr::from_ptr((*val).payload.str_val).hash(&mut hasher);
             }
-            _ => {
-                // For now, simpler hash based on pointer address for other types
-                (val as usize).hash(&mut hasher);
+            ValueType::List => {
+                let mut tail = val;
+                while let Some((item, rest)) = list_cell(tail) {
+                    key_hash(item, next).hash(&mut hasher);
+                    tail = rest;
+                }
+            }
+            ValueType::Vector => {
+                let data = (*val).payload.vector_val;
+                if !data.is_null() {
+                    for i in 0..(*data).len {
+                        key_hash(*(*data).data.add(i), next).hash(&mut hasher);
+                    }
+                }
+            }
+            ValueType::Map => {
+                let data = (*val).payload.map_val;
+                // Sum entry hashes so equal maps hash alike regardless of insertion order.
+                let mut hash = 0u64;
+                for (key, value) in map_entries(data) {
+                    let mut entry = DefaultHasher::new();
+                    key_hash(key, next).hash(&mut entry);
+                    key_hash(value, next).hash(&mut entry);
+                    hash = hash.wrapping_add(entry.finish());
+                }
+                hash.hash(&mut hasher);
+            }
+            ValueType::Error => key_hash((*val).opaque_ptr().cast(), next).hash(&mut hasher),
+            ValueType::Atom | ValueType::Channel => (*val).opaque_ptr().hash(&mut hasher),
+            ValueType::Closure => (*(*val).payload.closure_val).key().hash(&mut hasher),
+            ValueType::NativePtr => val.hash(&mut hasher),
+            ValueType::Nil => {}
+        }
+        hasher.finish()
+    }
+}
+
+pub(crate) unsafe fn map_entries(data: *const MapData) -> impl Iterator<Item = Entry> {
+    let cap = if data.is_null() {
+        0
+    } else {
+        unsafe { (*data).cap }
+    };
+    (0..cap).filter_map(move |index| unsafe { *(*data).elements.add(index) })
+}
+
+// Maps keep at least half their slots empty, so a probe always finds a slot.
+unsafe fn entry_slot(data: *const MapData, key: *mut DlispValue) -> *mut Option<Entry> {
+    unsafe {
+        let cap = (*data).cap;
+        let mut index = key_hash(key, KEY_HASH_DEPTH) as usize % cap;
+        loop {
+            let slot = (*data).elements.add(index);
+            match *slot {
+                Some((existing, _)) if !values_eq(existing, key, true) => {
+                    index = (index + 1) % cap;
+                }
+                _ => return slot,
             }
         }
     }
-    hasher.finish()
 }
 
-unsafe fn dlisp_map_insert(map_data: *mut MapData, key: *mut DlispValue, val: *mut DlispValue) {
-    unsafe {
-        let cap = (*map_data).cap;
-        let hash = dlisp_hash_value(key) as usize;
-        let mut idx = hash % cap;
+pub(crate) unsafe fn map_lookup(
+    data: *const MapData,
+    key: *mut DlispValue,
+) -> Option<*mut DlispValue> {
+    if data.is_null() || unsafe { (*data).len == 0 } {
+        return None;
+    }
+    unsafe { (*entry_slot(data, key)).map(|(_, value)| value) }
+}
 
-        // Linear probing
-        loop {
-            let opt_ptr = (*map_data).elements.add(idx);
-            if (*opt_ptr).is_none() {
-                std::ptr::write(opt_ptr, Some((key, val)));
-                (*map_data).len += 1;
-                return;
-            } else if let Some((existing_key, _)) = *opt_ptr {
-                let eq_val = dlisp_eq(existing_key, key);
-                if !eq_val.is_null()
-                    && (*eq_val).type_ == ValueType::Bool
-                    && (*eq_val).payload.bool_val
-                {
-                    // Update existing
-                    std::ptr::write(opt_ptr, Some((key, val)));
-                    return;
+// Only called on a fresh, unpublished map. Shared maps are never mutated.
+unsafe fn insert(data: *mut MapData, key: *mut DlispValue, value: *mut DlispValue) {
+    unsafe {
+        let mut slot = entry_slot(data, key);
+        if (*slot).is_none() {
+            if (*data).len == (*data).cap / 2 {
+                let old = std::ptr::read(data);
+                let cap = old.cap * 2;
+                (*data).elements = allocate_entries(cap);
+                (*data).cap = cap;
+                for (old_key, old_value) in map_entries(&old) {
+                    *entry_slot(data, old_key) = Some((old_key, old_value));
                 }
+                slot = entry_slot(data, key);
             }
-            idx = (idx + 1) % cap;
+            (*data).len += 1;
         }
+        *slot = Some((key, value));
     }
 }
 
 /// # Safety
-/// This function is unsafe because it uses raw pointers directly.
+/// Each argument must be null or point to a valid runtime value.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_map_assoc(
     map_val: *mut DlispValue,
@@ -101,64 +169,30 @@ pub unsafe extern "C" fn dlisp_map_assoc(
     val: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
-        if map_val.is_null() || (*map_val).type_ != ValueType::Map {
-            eprintln!("Type Error: assoc requires a map as first argument");
-            std::process::abort();
-        }
-
-        let old_map_data = (*map_val).payload.map_val;
-        let old_cap = (*old_map_data).cap;
-        let old_len = (*old_map_data).len;
-
-        // Check if this key already exists to avoid over-counting
-        let existing = dlisp_map_get(map_val, key);
-        let is_update = !existing.is_null() && (*existing).type_ != ValueType::Nil;
-        let new_len = if is_update { old_len } else { old_len + 1 };
-
-        let new_cap = if new_len * 2 > old_cap {
-            old_cap * 2
-        } else {
-            old_cap
+        let old = match map_val.as_ref().map(|value| value.type_) {
+            Some(ValueType::Map) => (*map_val).payload.map_val,
+            None | Some(ValueType::Nil) => std::ptr::null_mut(),
+            _ => return raise_message("assoc first arg must be a map or nil"),
         };
 
-        let result_map_val = dlisp_gc_malloc(std::mem::size_of::<DlispValue>()) as *mut DlispValue;
-        let result_map_data = dlisp_gc_malloc(std::mem::size_of::<MapData>()) as *mut MapData;
-        let elements_size =
-            new_cap * std::mem::size_of::<Option<(*mut DlispValue, *mut DlispValue)>>();
-        let elements =
-            dlisp_gc_malloc(elements_size) as *mut Option<(*mut DlispValue, *mut DlispValue)>;
-
-        for i in 0..new_cap {
-            std::ptr::write(elements.add(i), None);
-        }
-
-        (*result_map_data).len = 0;
-        (*result_map_data).cap = new_cap;
-        (*result_map_data).elements = elements;
-
-        // Copy existing elements
-        for i in 0..old_cap {
-            let opt_ptr = (*old_map_data).elements.add(i);
-            if let Some((k, v)) = *opt_ptr {
-                dlisp_map_insert(result_map_data, k, v);
+        let result = dlisp_make_map();
+        let data = (*result).payload.map_val;
+        if !old.is_null() {
+            let cap = (*old).cap;
+            if cap != (*data).cap {
+                (*data).elements = allocate_entries(cap);
+                (*data).cap = cap;
             }
+            std::ptr::copy_nonoverlapping((*old).elements, (*data).elements, cap);
+            (*data).len = (*old).len;
         }
-
-        // Insert new element
-        dlisp_map_insert(result_map_data, key, val);
-
-        *result_map_val = DlispValue {
-            type_: ValueType::Map,
-            payload: ValuePayload {
-                map_val: result_map_data,
-            },
-        };
-        result_map_val
+        insert(data, key, val);
+        result
     }
 }
 
 /// # Safety
-/// This function is unsafe because it uses raw pointers directly.
+/// Each argument must be null or point to a valid runtime value.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_map_get(
     map_val: *mut DlispValue,
@@ -166,59 +200,163 @@ pub unsafe extern "C" fn dlisp_map_get(
 ) -> *mut DlispValue {
     unsafe {
         if map_val.is_null() || (*map_val).type_ != ValueType::Map {
-            // Like core/src/builtins/map.rs `get`, return nil if not map
             return dlisp_make_nil();
         }
-        let map_data = (*map_val).payload.map_val;
-        if map_data.is_null() || (*map_data).len == 0 {
-            return dlisp_make_nil();
+        map_lookup((*map_val).payload.map_val, key).unwrap_or_else(|| dlisp_make_nil())
+    }
+}
+
+unsafe fn map_items(map: *mut DlispValue, keys: bool) -> *mut DlispValue {
+    unsafe {
+        let data = match map.as_ref().map(|value| value.type_) {
+            Some(ValueType::Map) => (*map).payload.map_val,
+            None | Some(ValueType::Nil) => return dlisp_make_empty_list(),
+            _ => {
+                return raise_message(if keys {
+                    "keys requires a map argument"
+                } else {
+                    "vals requires a map argument"
+                });
+            }
+        };
+        let mut result = dlisp_make_nil();
+        for (key, value) in map_entries(data) {
+            result = dlisp_make_cons(if keys { key } else { value }, result);
         }
-
-        let cap = (*map_data).cap;
-        let hash = dlisp_hash_value(key) as usize;
-        let mut idx = hash % cap;
-        let start_idx = idx;
-
-        loop {
-            let opt_ptr = (*map_data).elements.add(idx);
-            if (*opt_ptr).is_none() {
-                return dlisp_make_nil();
-            } else if let Some((existing_key, existing_val)) = *opt_ptr {
-                let eq_val = dlisp_eq(existing_key, key);
-                if !eq_val.is_null()
-                    && (*eq_val).type_ == ValueType::Bool
-                    && (*eq_val).payload.bool_val
-                {
-                    return existing_val;
-                }
-            }
-            idx = (idx + 1) % cap;
-            if idx == start_idx {
-                return dlisp_make_nil();
-            }
+        if (*result).type_ == ValueType::Nil {
+            dlisp_make_empty_list()
+        } else {
+            result
         }
     }
 }
 
-/// Returns a fresh list of the map's keys (iteration order).
+/// Returns the map keys in iteration order.
 ///
 /// # Safety
-/// This function is unsafe because it uses raw pointers directly.
+/// `map` must be null or point to a valid runtime value.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dlisp_keys(map_val: *mut DlispValue) -> *mut DlispValue {
+pub unsafe extern "C" fn dlisp_keys(map: *mut DlispValue) -> *mut DlispValue {
+    unsafe { map_items(map, true) }
+}
+
+/// # Safety
+/// `args` must be null or a valid list of runtime values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_vals(args: *mut DlispValue) -> *mut DlispValue {
     unsafe {
-        if map_val.is_null() || (*map_val).type_ != ValueType::Map {
-            eprintln!("Type Error: keys requires a map");
-            std::process::abort();
+        let values = list_to_vec(args).unwrap_or_default();
+        let [map] = values[..] else {
+            return raise_message("vals requires 1 argument");
+        };
+        map_items(map, false)
+    }
+}
+
+/// # Safety
+/// `args` must be null or a valid list of runtime values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_contains(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe {
+        let values = list_to_vec(args).unwrap_or_default();
+        let [collection, key] = values[..] else {
+            return raise_message("contains? requires 2 arguments");
+        };
+        let present = match collection.as_ref().map(|value| value.type_) {
+            Some(ValueType::Map) => map_lookup((*collection).payload.map_val, key).is_some(),
+            Some(ValueType::Vector) if !key.is_null() && (*key).type_ == ValueType::Int => {
+                vector_element(collection, (*key).payload.int_val).is_some()
+            }
+            _ => false,
+        };
+        dlisp_make_bool(present)
+    }
+}
+
+/// # Safety
+/// `args` must be null or a valid list of runtime values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_dissoc(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe {
+        let Some((map, keys)) = list_cell(args) else {
+            return raise_message("dissoc requires at least 1 argument");
+        };
+        if map.is_null() || (*map).type_ != ValueType::Map {
+            return map;
         }
-        let data = (*map_val).payload.map_val;
-        let mut acc = dlisp_make_nil();
-        for i in 0..(*data).cap {
-            let slot = (*data).elements.add(i);
-            if let Some((k, _)) = *slot {
-                acc = dlisp_make_cons(k, acc);
+
+        let result = dlisp_make_map();
+        let data = (*result).payload.map_val;
+        for (key, value) in map_entries((*map).payload.map_val) {
+            let mut remaining = keys;
+            let mut remove = false;
+            while let Some((requested, rest)) = list_cell(remaining) {
+                if values_eq(key, requested, true) {
+                    remove = true;
+                    break;
+                }
+                remaining = rest;
+            }
+            if !remove {
+                insert(data, key, value);
             }
         }
-        acc
+        result
+    }
+}
+
+/// # Safety
+/// `args` must be null or a valid list of runtime values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_merge(mut args: *mut DlispValue) -> *mut DlispValue {
+    unsafe {
+        let result = dlisp_make_map();
+        let data = (*result).payload.map_val;
+        while let Some((arg, rest)) = list_cell(args) {
+            match arg.as_ref().map(|value| value.type_) {
+                Some(ValueType::Map) => {
+                    for (key, value) in map_entries((*arg).payload.map_val) {
+                        insert(data, key, value);
+                    }
+                }
+                None | Some(ValueType::Nil) => {}
+                _ => return raise_message("merge arguments must be maps or nil"),
+            }
+            args = rest;
+        }
+        result
+    }
+}
+
+/// # Safety
+/// `args` must be null or a valid list of runtime values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_select_keys(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe {
+        let values = list_to_vec(args).unwrap_or_default();
+        let [map, keys] = values[..] else {
+            return raise_message("select-keys requires exactly 2 arguments");
+        };
+        let source = match map.as_ref().map(|value| value.type_) {
+            Some(ValueType::Map) => (*map).payload.map_val,
+            None | Some(ValueType::Nil) => return dlisp_make_nil(),
+            _ => return raise_message("select-keys first argument must be a map or nil"),
+        };
+        let selected = match keys.as_ref().map(|value| value.type_) {
+            Some(ValueType::Vector) => vector_to_vec(keys),
+            Some(ValueType::List) => list_to_vec(keys).unwrap_or_default(),
+            None | Some(ValueType::Nil) => Vec::new(),
+            _ => return raise_message("select-keys second argument must be a list, vector or nil"),
+        };
+        let result = dlisp_make_map();
+        let data = (*result).payload.map_val;
+        for key in selected {
+            if let Some(value) = map_lookup(source, key) {
+                insert(data, key, value);
+            }
+        }
+        // Keep the collection rooting the selected keys live across insert allocations.
+        std::hint::black_box(keys);
+        result
     }
 }

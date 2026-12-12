@@ -46,7 +46,7 @@ unsafe fn collection_to_elems(val: *mut DlispValue) -> Option<Vec<*mut DlispValu
 }
 
 /// Builds the result container matching the input shape:
-/// vectors stay vectors, everything else becomes a list (empty list is nil).
+/// vectors stay vectors and lists stay lists.
 ///
 /// # Safety
 /// Dereferences raw pointers returned by GC allocation helpers.
@@ -76,6 +76,10 @@ pub unsafe extern "C" fn dlisp_map(
     unsafe {
         if func.is_null() || (*func).type_ != ValueType::Closure {
             return dlisp_make_nil(); // Error: func is not a closure
+        }
+
+        if coll.is_null() || (*coll).type_ == ValueType::Nil {
+            return dlisp_make_nil();
         }
 
         let closure = (*func).payload.closure_val;
@@ -114,6 +118,10 @@ pub unsafe extern "C" fn dlisp_filter(
 ) -> *mut DlispValue {
     unsafe {
         if func.is_null() || (*func).type_ != ValueType::Closure {
+            return dlisp_make_nil();
+        }
+
+        if coll.is_null() || (*coll).type_ == ValueType::Nil {
             return dlisp_make_nil();
         }
 

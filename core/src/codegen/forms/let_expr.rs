@@ -30,8 +30,6 @@ pub fn compile_let<M: Module>(
         }
     };
 
-    ctx.scopes.push(HashMap::new());
-
     if sequential {
         for binding in bindings {
             if let Value::List(pair) = binding {
@@ -39,6 +37,8 @@ pub fn compile_let<M: Module>(
                     return Err("let* binding invalid".to_string());
                 }
                 let val = ctx.compile_expr(&pair[1])?;
+                crate::codegen::forms::control::ensure_open_block(ctx);
+                ctx.push_scope(HashMap::new());
                 bind_pattern(ctx, &pair[0], val)?;
             } else {
                 return Err("let* binding must be a list".to_string());
@@ -52,12 +52,14 @@ pub fn compile_let<M: Module>(
                     return Err("let binding invalid".to_string());
                 }
                 let val = ctx.compile_expr(&pair[1])?;
+                crate::codegen::forms::control::ensure_open_block(ctx);
                 evaluated_bindings.push((&pair[0], val));
             } else {
                 return Err("let binding must be a list".to_string());
             }
         }
 
+        ctx.push_scope(HashMap::new());
         for (pattern, val) in evaluated_bindings {
             bind_pattern(ctx, pattern, val)?;
         }
@@ -68,7 +70,10 @@ pub fn compile_let<M: Module>(
         res = ctx.compile_expr(expr)?;
     }
 
-    ctx.scopes.pop();
+    let scopes = if sequential { bindings.len() } else { 1 };
+    for _ in 0..scopes {
+        ctx.pop_scope();
+    }
 
     Ok(res)
 }

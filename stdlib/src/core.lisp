@@ -133,25 +133,22 @@
           xs))
 
 ;; Merge two maps; conflicting keys are combined with (f a-val b-val).
-;; `contains?` has no codegen lowering, so presence is probed with a
-;; sentinel default instead.
 (defun merge-with (f a b)
   (reduce (lambda (acc k)
-            (let ((cur (get acc k :dlisp-missing)))
-              (if (= cur :dlisp-missing)
-                  (assoc acc k (get b k))
-                  (assoc acc k (f cur (get b k))))))
+            (if (contains? acc k)
+                (assoc acc k (f (get acc k) (get b k)))
+                (assoc acc k (get b k))))
           a
           (keys b)))
 
-;; Internal: walk the path vector positionally instead of slicing it.
+;; Internal: walk the path positionally instead of slicing it.
 (defun get-in-at (m ks i)
   (if (= i (count ks))
       m
-      (let ((v (get m (nth ks i) :dlisp-missing)))
-        (if (= v :dlisp-missing)
-            nil
-            (get-in-at v ks (+ i 1))))))
+      (let ((k (nth ks i)))
+        (if (contains? m k)
+            (get-in-at (get m k) ks (+ i 1))
+            nil))))
 
 ;; Nested lookup: (get-in user [:address :city]); a missing key yields nil.
 (defun get-in (m ks)
