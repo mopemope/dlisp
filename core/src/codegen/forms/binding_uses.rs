@@ -18,6 +18,15 @@ pub(super) fn free_variables(body: &[Value], args: &[String]) -> Vec<String> {
     names
 }
 
+/// Names from an enclosing scope whose value is both captured and assigned.
+pub(in crate::codegen) fn shared_names(body: &[Value]) -> HashSet<String> {
+    let mut uses = HashMap::new();
+    visit_body(body, &HashSet::new(), false, &mut uses);
+    uses.into_iter()
+        .filter_map(|(name, usage)| (usage.written && usage.captured).then_some(name))
+        .collect()
+}
+
 /// Finds the bindings that need shared storage in each binding pattern.
 pub(super) fn mutable_captures(
     bindings: &[Value],

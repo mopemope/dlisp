@@ -116,7 +116,23 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         self.builder.inst_results(call)[0]
     }
 
-    pub(super) fn bind_let_variable(&mut self, name: &str, value: IrValue, shared: bool) {
+    pub(super) fn bind_parameters(
+        &mut self,
+        entry: Block,
+        args: &[String],
+        rest: Option<&String>,
+        body: &[Value],
+    ) {
+        self.push_scope(HashMap::new());
+        let shared = crate::codegen::forms::shared_names(body);
+        for (i, name) in args.iter().chain(rest).enumerate() {
+            // The first block parameter carries the closure environment.
+            let value = self.builder.block_params(entry)[i + 1];
+            self.bind_local(name, value, shared.contains(name));
+        }
+    }
+
+    pub(super) fn bind_local(&mut self, name: &str, value: IrValue, shared: bool) {
         let var = self.builder.declare_var(self.ptr_type);
         let storage = if shared {
             let slot = self.gc_alloc(i64::from(self.ptr_type.bytes()));
@@ -128,7 +144,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         self.builder.def_var(var, storage);
         self.scopes
             .last_mut()
-            .expect("let scope exists")
+            .expect("local scope exists")
             .insert(name.to_owned(), LocalVariable { var, shared });
     }
 
