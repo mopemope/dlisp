@@ -173,6 +173,29 @@ async fn json_functions_are_callable_values_in_real_jit() {
 }
 
 #[tokio::test]
+async fn json_map_validates_inputs_and_preserves_shapes_in_real_jit() {
+    let body = r#"[(try (map json-parse 1) (catch e (error-value e)))
+                   (try (map 1 ["1"]) (catch e (error-value e)))
+                   (map json-parse (list "2" "1"))
+                   (map json-parse ["2" "1"])
+                   (map json-parse nil)
+                   (map nil (list))
+                   (map nil [])]"#;
+    let expected = Value::Vector(vec![
+        Value::String("map expects a list or vector as the second argument, got: 1".into()),
+        Value::String("Value is not a function".into()),
+        Value::List(vec![Value::Integer(2), Value::Integer(1)]),
+        Value::Vector(vec![Value::Integer(2), Value::Integer(1)]),
+        Value::Nil,
+        Value::List(vec![]),
+        Value::Vector(vec![]),
+    ]);
+    for compiled in [false, true] {
+        assert_eq!(probe(body, compiled).await, expected, "compiled={compiled}");
+    }
+}
+
+#[tokio::test]
 async fn json_function_values_cross_the_jit_boundary() {
     let mut env = default_env();
     let mut interpreter = Interpreter::new();

@@ -169,13 +169,13 @@ Registered into the default environment.
 - `dlisp_eq` — runtime/src/cmp.rs:177
 - `dlisp_error_p` — runtime/src/errors.rs:92
 - `dlisp_error_value` — runtime/src/errors.rs:104
-- `dlisp_every` — runtime/src/higher_order.rs:242
+- `dlisp_every` — runtime/src/higher_order.rs:265
 - `dlisp_exit` — runtime/src/sys.rs:155
 - `dlisp_file_exists` — runtime/src/io.rs:23
-- `dlisp_filter` — runtime/src/higher_order.rs:115
-- `dlisp_find` — runtime/src/higher_order.rs:282
+- `dlisp_filter` — runtime/src/higher_order.rs:138
+- `dlisp_find` — runtime/src/higher_order.rs:305
 - `dlisp_flatten` — runtime/src/lists.rs:257
-- `dlisp_for_each` — runtime/src/higher_order.rs:320
+- `dlisp_for_each` — runtime/src/higher_order.rs:343
 - `dlisp_gc_init` — runtime/src/gc.rs:30
 - `dlisp_gc_malloc` — runtime/src/gc.rs:40
 - `dlisp_get` — runtime/src/collections.rs:10
@@ -212,7 +212,7 @@ Registered into the default environment.
 - `dlisp_make_string` — runtime/src/constructors.rs:19
 - `dlisp_make_symbol` — runtime/src/constructors.rs:43
 - `dlisp_make_vector` — runtime/src/vectors.rs:7
-- `dlisp_map` — runtime/src/higher_order.rs:72
+- `dlisp_map` — runtime/src/higher_order.rs:74
 - `dlisp_map_assoc` — runtime/src/maps.rs:166
 - `dlisp_map_get` — runtime/src/maps.rs:197
 - `dlisp_map_p` — runtime/src/predicates.rs:66
@@ -227,7 +227,7 @@ Registered into the default environment.
 - `dlisp_read_file` — runtime/src/io.rs:122
 - `dlisp_read_line` — runtime/src/io.rs:165
 - `dlisp_read_stdin` — runtime/src/io.rs:179
-- `dlisp_reduce` — runtime/src/higher_order.rs:159
+- `dlisp_reduce` — runtime/src/higher_order.rs:182
 - `dlisp_require_number` — runtime/src/arith.rs:60
 - `dlisp_reverse` — runtime/src/lists.rs:118
 - `dlisp_script_args` — runtime/src/sys.rs:134
@@ -236,7 +236,7 @@ Registered into the default environment.
 - `dlisp_setenv` — runtime/src/sys.rs:55
 - `dlisp_sh` — runtime/src/os.rs:24
 - `dlisp_sleep` — runtime/src/task.rs:172
-- `dlisp_some` — runtime/src/higher_order.rs:204
+- `dlisp_some` — runtime/src/higher_order.rs:227
 - `dlisp_spawn` — runtime/src/task.rs:107
 - `dlisp_str` — runtime/src/strings.rs:9
 - `dlisp_string_append` — runtime/src/strings.rs:98

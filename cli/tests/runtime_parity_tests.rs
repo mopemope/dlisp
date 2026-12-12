@@ -328,6 +328,42 @@ fn json_function_values_preserve_shadowing_and_throw_propagation() {
 }
 
 #[test]
+fn json_map_rejects_invalid_collections() {
+    run_case(
+        "(try (print (map json-parse 1)) (catch e (print (error-value e))))",
+        "map expects a list or vector as the second argument, got: 1\n",
+    );
+}
+
+#[test]
+fn json_map_keeps_every_result_during_large_conversions() {
+    let body = "(print (json-stringify (map json-parse (json-parse (read-stdin)))))";
+    let rows: Vec<_> = (0..5_000).map(|i| format!(r#"[{i},"row-{i}"]"#)).collect();
+    let quoted: Vec<_> = rows
+        .iter()
+        .map(|row| format!(r#""{}""#, row.replace('"', "\\\"")))
+        .collect();
+    let input = format!("[{}]", quoted.join(","));
+    let expected = format!("[{}]\n", rows.join(","));
+
+    for mode in ["interpreter", "jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let output = program_command(body, mode, &dir)
+            .write_stdin(input.as_bytes())
+            .timeout(Duration::from_secs(10))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{mode}: {stderr}");
+        assert!(stderr.is_empty(), "{mode}: {stderr}");
+        assert!(
+            output.stdout == expected.as_bytes(),
+            "{mode}: output differs from the expected rows"
+        );
+    }
+}
+
+#[test]
 fn spawning_a_json_function_without_arguments_reports_an_error() {
     for mode in ["jit", "aot", "aot-release"] {
         let dir = TempDir::new().unwrap();

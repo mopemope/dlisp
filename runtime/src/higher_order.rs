@@ -1,8 +1,10 @@
 use crate::cmp::dlisp_is_truthy;
-use crate::dlisp_make_nil;
+use crate::errors::raise_message;
 use crate::lists::{build_list, list_to_vec, vector_to_vec};
+use crate::print::format_error_argument;
 use crate::value::{DlispValue, ValueType};
 use crate::vectors::{dlisp_make_vector, dlisp_vector_push};
+use crate::{dlisp_make_empty_list, dlisp_make_nil, dlisp_vector_to_list};
 
 /// Returns true when `ptr` is the thread's throw sentinel: a callback
 /// raised a catchable throw, so the helper must return that pointer
@@ -66,44 +68,65 @@ unsafe fn build_collection(is_vector: bool, elems: &[*mut DlispValue]) -> *mut D
 
 /// # Safety
 /// This function is unsafe because it dereferences raw pointers.
-/// The caller must ensure that `func` is a valid `DlispValue` pointing to a closure,
-/// and `coll` is a valid `DlispValue` pointing to a list, vector, or nil.
+/// Each argument must be null or point to a valid runtime value. A closure
+/// used as `func` must use the unary callback ABI.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_map(
     func: *mut DlispValue,
     coll: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
-        if func.is_null() || (*func).type_ != ValueType::Closure {
-            return dlisp_make_nil(); // Error: func is not a closure
-        }
-
         if coll.is_null() || (*coll).type_ == ValueType::Nil {
             return dlisp_make_nil();
         }
 
-        let closure = (*func).payload.closure_val;
-        let func_ptr: ClosureFunc1 = std::mem::transmute((*closure).func_ptr);
-        let env_ptr = (*closure).env;
-
-        // Vectors map back to vectors, lists to lists (matching interpreter semantics).
-        let is_vector = !coll.is_null() && (*coll).type_ == ValueType::Vector;
-
-        let elems = match collection_to_elems(coll) {
-            Some(elems) => elems,
-            None => return dlisp_make_nil(),
+        let Some(elems) = collection_to_elems(coll) else {
+            return raise_message(&format!(
+                "map expects a list or vector as the second argument, got: {}",
+                format_error_argument(coll)
+            ));
         };
 
-        let mut mapped: Vec<*mut DlispValue> = Vec::with_capacity(elems.len());
-        for &item in &elems {
+        let is_vector = (*coll).type_ == ValueType::Vector;
+        if elems.is_empty() {
+            return if is_vector {
+                dlisp_make_vector(0)
+            } else {
+                dlisp_make_empty_list()
+            };
+        }
+
+        let Some(function) = func
+            .as_ref()
+            .filter(|func| func.type_ == ValueType::Closure)
+        else {
+            return raise_message("Value is not a function");
+        };
+        let closure = &*function.payload.closure_val;
+        let func_ptr: ClosureFunc1 = std::mem::transmute(closure.func_ptr);
+        let env_ptr = closure.env;
+
+        // A callback can trigger collection, so store each result in a GC-owned vector.
+        let mapped = dlisp_make_vector(elems.len());
+        for item in elems {
             let out = func_ptr(env_ptr, item);
             if is_throw_sentinel(out) {
                 return out; // propagate the callback's throw
             }
-            mapped.push(out);
+            dlisp_vector_push(mapped, out);
         }
+        // The input collection owns the values copied into the temporary Rust Vec.
+        std::hint::black_box(coll);
+        std::hint::black_box(func);
 
-        build_collection(is_vector, &mapped)
+        if is_vector {
+            mapped
+        } else {
+            let list = dlisp_vector_to_list(mapped);
+            // The vector must remain a root while constructing the list.
+            std::hint::black_box(mapped);
+            list
+        }
     }
 }
 

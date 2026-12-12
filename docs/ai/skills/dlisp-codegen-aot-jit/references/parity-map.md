@@ -157,6 +157,9 @@ it into later callback calls). They now match the interpreter:
   alike.
 - A caught HOF throw leaves no stale pending flag, so an unrelated later
   throw still surfaces (`test_jit_hof_catch_does_not_poison_later_throws`).
+- `map` reports invalid collections and non-callable callbacks for nonempty
+  inputs as catchable errors. It roots its input and retains callback results
+  in a GC-managed vector while preserving the returned collection type.
 - Regression tests: `runtime/src/verify_tests.rs`
   (`test_higher_order_helpers_propagate_throws`, all seven helpers) and
   `core/tests/jit_parity_tests.rs`
