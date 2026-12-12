@@ -65,6 +65,42 @@ async fn test_explicit_interpreter_and_jit_paths_match_expected_values() {
 }
 
 #[tokio::test]
+async fn inequality_negates_numeric_equality_in_nested_collections() {
+    for compiled in [false, true] {
+        let mut interpreter = Interpreter::new();
+        let mut env = default_env();
+        let source = "(defun compare ()
+            [(= 1 1.0) (/= 1 1.0) (/= [1] [1.0])
+             (/= (list 1) (list 1.0)) (/= {:v [1]} {:v [1.0]}) (/= 2 3)])";
+        interpreter
+            .eval(parse(source).unwrap().remove(0), &mut env)
+            .await
+            .unwrap();
+        let mut function = env.borrow().get("compare").unwrap();
+        let Value::UserFunc { jit_code, body, .. } = &mut function else {
+            unreachable!()
+        };
+        assert!(jit_code.is_some());
+        if compiled {
+            body.clear();
+        } else {
+            *jit_code = None;
+        }
+        env.borrow_mut().set("compare".into(), function);
+        let result = interpreter
+            .eval(parse("(compare)").unwrap().remove(0), &mut env)
+            .await
+            .unwrap();
+        assert_eq!(
+            result,
+            parse("[true false false false false true]")
+                .unwrap()
+                .remove(0)
+        );
+    }
+}
+
+#[tokio::test]
 async fn test_jit_eq_deep_collection_equality() {
     // Deep equality on lists and vectors inside a JIT-compiled function
     assert_eq!(

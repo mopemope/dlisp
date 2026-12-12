@@ -211,32 +211,30 @@ pub unsafe extern "C" fn dlisp_chan_try_recv(chan: *mut DlispValue) -> *mut Dlis
         value
     }
 }
-/// Blocking receive. Returns nil only when the channel is closed and drained.
+/// Blocking receive. A closed and drained channel also returns nil.
 ///
 /// # Safety
 /// `chan` must be a channel `DlispValue` (or null).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_chan_recv(chan: *mut DlispValue) -> *mut DlispValue {
-    let mut closed: i64 = 0;
-    unsafe { chan_poll(chan, -1, &mut closed) }
+    unsafe { dlisp_chan_poll(chan, -1, std::ptr::null_mut()) }
 }
 
-/// Shared receive core. Negative `timeout_ms` waits indefinitely, zero never
-/// blocks, positive values bound each wait. The value and the closed flag
-/// are observed under a single lock acquisition so no sent value can be
-/// dropped in favour of a later `closed` observation.
-unsafe fn chan_poll(
+/// Returns the message and closed flag from a single lock acquisition.
+/// Only a timeout on an open, empty channel returns `None`. A delivered nil
+/// and a closed, drained channel both return `Some` with a nil value.
+/// Negative timeouts wait indefinitely, zero polls without waiting.
+///
+/// # Safety
+/// `chan` must point to a channel value or be null.
+pub unsafe fn poll_channel(
     chan: *mut DlispValue,
     timeout_ms: i64,
-    out_closed: *mut i64,
-) -> *mut DlispValue {
+) -> Option<(*mut DlispValue, bool)> {
     let Some(data) = chan_data(chan) else {
-        if !out_closed.is_null() {
-            unsafe { *out_closed = 0 };
-        }
-        return dlisp_make_nil();
+        return Some((dlisp_make_nil(), false));
     };
-    let deadline = (timeout_ms > 0)
+    let deadline = (timeout_ms >= 0)
         .then(|| std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64));
     let mut state = match data.state.lock() {
         Ok(guard) => guard,
@@ -245,18 +243,16 @@ unsafe fn chan_poll(
     loop {
         // Value presence and closed flag are read under one lock hold: no
         // concurrent send can be dropped in favour of a later close.
-        let value = pop_locked(&mut state);
-        let closed = state.closed;
-        if !value.is_null() || closed {
+        if !state.head.is_null() || state.closed {
+            let closed = state.closed;
+            let value = pop_locked(&mut state);
             drop(state);
-            if !out_closed.is_null() {
-                unsafe { *out_closed = closed as i64 };
-            }
-            return if value.is_null() {
+            let value = if value.is_null() {
                 dlisp_make_nil()
             } else {
                 value
             };
+            return Some((value, closed));
         }
         // Open and empty: wait for progress or deadline expiry.
         state = match deadline {
@@ -267,11 +263,7 @@ unsafe fn chan_poll(
             Some(deadline) => {
                 let now = std::time::Instant::now();
                 if now >= deadline {
-                    drop(state);
-                    if !out_closed.is_null() {
-                        unsafe { *out_closed = 0 };
-                    }
-                    return dlisp_make_nil();
+                    return None;
                 }
                 let remaining = deadline.saturating_duration_since(now);
                 let (guard, _) = match data.not_empty.wait_timeout(state, remaining) {
@@ -297,7 +289,12 @@ pub unsafe extern "C" fn dlisp_chan_poll(
     timeout_ms: i64,
     out_closed: *mut i64,
 ) -> *mut DlispValue {
-    unsafe { chan_poll(chan, timeout_ms, out_closed) }
+    let (value, closed) =
+        unsafe { poll_channel(chan, timeout_ms) }.unwrap_or_else(|| (dlisp_make_nil(), false));
+    if !out_closed.is_null() {
+        unsafe { *out_closed = closed as i64 };
+    }
+    value
 }
 
 fn pop_locked(state: &mut ChanState) -> *mut DlispValue {
@@ -415,6 +412,26 @@ mod tests {
             assert_eq!((*got).payload.int_val, 42);
             let empty = dlisp_chan_try_recv(ch);
             assert_eq!((*empty).type_, ValueType::Nil);
+        }
+    }
+
+    #[test]
+    fn poll_distinguishes_timeout_from_nil_and_preserves_the_ffi_closed_flag() {
+        unsafe {
+            crate::gc::dlisp_gc_init();
+            let ch = dlisp_chan_new();
+            let mut closed = -1;
+            assert!(poll_channel(ch, 0).is_none());
+            assert_eq!((*dlisp_chan_poll(ch, 0, &mut closed)).type_, ValueType::Nil);
+            assert_eq!(closed, 0);
+            let nil = dlisp_make_nil();
+            dlisp_chan_send(ch, nil);
+            assert_eq!(poll_channel(ch, 0), Some((nil, false)));
+            dlisp_chan_send(ch, nil);
+            dlisp_chan_close(ch);
+            assert_eq!(dlisp_chan_poll(ch, 0, &mut closed), nil);
+            assert_eq!(closed, 1);
+            assert_eq!((*dlisp_chan_recv(ch)).type_, ValueType::Nil);
         }
     }
 

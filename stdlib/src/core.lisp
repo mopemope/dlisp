@@ -178,10 +178,12 @@
 
 ;; Consecutive n-element chunks of coll (last chunk may be shorter).
 (defun partition (n coll)
-  (loop [rest coll acc nil]
-    (if (empty? rest)
-        (reverse acc)
-        (recur (drop n rest) (cons (take n rest) acc)))))
+  (if (and (= (type-of n) "integer") (> n 0))
+      (loop [rest coll acc nil]
+        (if (empty? rest)
+            (reverse acc)
+            (recur (drop n rest) (cons (take n rest) acc))))
+      (throw "partition requires a positive integer size")))
 
 ;; Alternating elements of two collections until either runs out.
 (defun interleave (a b)

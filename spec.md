@@ -27,7 +27,7 @@
 
 条件式では `nil` と整数 `0` を偽として扱い、それ以外は真として扱う。
 
-比較 builtins(`>`, `<`, `=`, `>=`, `<=`, `/=`)はすべて `Bool` を返す。interpreter / JIT / AOT の全経路で同一である。
+比較 builtins(`>`, `<`, `=`, `>=`, `<=`, `/=`)はすべて `Bool` を返す。interpreter / JIT / AOT の全経路で同一である。 `/=` は同じ引数に対する `=` の結果を反転する。
 
 ## 算術エラー
 - `+`, `-`, `*`, `/`, `%`, `mod` は数値を受け取り、型エラーは `Arguments must be numbers` として `try` で捕捉できる
@@ -63,7 +63,7 @@
 
 ### `setq`
 - 既存の束縛を更新する。
-- `lambda` が捕捉した `let` と `let*` の束縛を更新すると、その束縛を共有するスコープから更新後の値を参照できる。
+- `lambda` が捕捉した `let`・`let*` の束縛、関数の固定引数・`&rest` 引数、catch 節の変数を更新すると、その束縛を共有するスコープから更新後の値を参照できる。
 
 ### `let` / `let*`
 - `let` は並列バインディング。各初期化式は `let` の外側のスコープで評価する。
@@ -107,10 +107,11 @@
 - `(nth collection index)` は List または Vector を 0 始まりの整数インデックスで参照し、範囲外や `nil` のコレクションには `nil` を返す。負数や整数以外のインデックス、対応外のコレクション型は `try` で捕捉できる。空リストをインデックスに渡した場合はエラーメッセージに `nil` と表示する。これらの規則は interpreter / JIT / AOT で共通
 - `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`, `map-indexed`, `update`, `map-keys`, `map-vals` は current evaluator の評価規則に乗る special form として登録されている
 - `(require "core")` の stdlib は Clojure 風のヘルパーを提供する: `member?`, `distinct`, `frequencies`, `group-by`, `merge-with`(2 map), `get-in`, `assoc-in`, `update-in`(unary f、パスは vector), `partition`, `interleave`。これらは Lisp 実装で、interpreter / JIT / AOT 全経路で compile される。`merge-with` は値が `nil` のキーも衝突として扱い、`get-in` はパスが存在すれば格納値をそのまま返す
+- `partition` の幅は正の整数に限る。0、負数、整数以外を渡すと、空のコレクションでも `try` で捕捉できるエラーになる
 
 ## 並行実行
 - `spawn` は別タスクで関数適用を走らせる。`(spawn f arg...)` は zero-arg thunk に lower される
-- channel: `(chan)` で作る unbounded FIFO。`(send ch v)` は配送できれば `true`、closed なら `false` を返す(例外は投げない)。`(recv ch)` は値が来るまで待ち、closed + drained なら `nil`。`(try-recv ch)` は非ブロック。`(close ch)` は冪等
+- channel: `(chan)` で作る unbounded FIFO。`(send ch v)` は`nil` を含む値を配送できれば `true`、closed なら `false` を返す(例外は投げない)。`(recv ch)` は値が来るまで待ち、closed + drained なら `nil`。`(try-recv ch)` は非ブロック。`(close ch)` は冪等
 - atom: `(atom v)` で作る可変参照セル。`(deref a)` で読み、`(reset! a v)` で書き換える(新しい値を返す)。同一ハンドルの `=` 比較は identity
 - channel / atom は interpreter、JIT、AOT の全経路で同一の意味論を持つ。`send` が `true` を返した値は必ずいずれかの `recv` で受け取れる。待機方法のみ経路差があり、interpreted コードは最大 1ms の timeout poll + yield、compiled コードは OS thread 上で block する。spawn と対応する recv は同じ compilation unit(function)に置くこと
 - channel / atom オブジェクトは GC に対して process lifetime で pin される(大量生成は避けること)
@@ -119,6 +120,7 @@
 - REPL と evaluator は async ベースで動作する
 
 ## スクリプト引数と入出力
+- 起動時に main 関数は引数なしで呼び出される。`(defun main (&rest xs) ...)` の残余引数は `nil` になる。AOT は必須引数のある main 関数をコンパイル時に拒否する
 - `(args)` は実行ファイル名を含む全プロセス引数を返す。`(script-args)` は `dlisp FILE` のファイル以降の引数を文字列のリストで返す。`FILE` 直後の区切り `--` は一つだけ消費し、以降の引数は空文字列や空白も含めて保持する。ファイル名を `dlisp -- FILE` と指定した場合、`FILE` 以降の全引数を保持する
 - AOT の `(script-args)` は実行ファイル名に続く全引数を返す。REPL では空リストを返す。アプリケーション引数の不正な UTF-8 は `try` で捕捉できる
 - `(read-line)` は標準入力から 1 行読み、末尾の LF または CRLF を除いた文字列を返す。空行は空文字列、読み取る行が残っていなければ `nil` を返す

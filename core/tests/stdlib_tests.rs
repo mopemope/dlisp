@@ -193,6 +193,41 @@ stdlib_test!(test_get_in_assoc_in_update_in, async {
     );
 });
 
+stdlib_test!(partition_rejects_invalid_sizes_before_iterating, async {
+    let (mut i, mut e) = setup();
+    eval_str("nil", &mut i, &mut e).await;
+    let mut partition = e.borrow().get("partition").unwrap();
+    let Value::UserFunc { jit_code, .. } = &mut partition else {
+        panic!("expected partition function");
+    };
+    assert!(jit_code.is_some());
+    let expected = Value::String("partition requires a positive integer size".into());
+    // Empty input also exercises the compiled check without risking a loop.
+    assert_eq!(
+        eval_str(
+            "(try (partition 0 []) (catch e (error-value e)))",
+            &mut i,
+            &mut e
+        )
+        .await,
+        expected
+    );
+
+    // Guard the interpreter case against an infinite loop if the check regresses.
+    *jit_code = None;
+    e.borrow_mut().set("partition".into(), partition);
+    eval_str(
+        "(setq drop (lambda (n xs) (throw :unexpected-drop)))",
+        &mut i,
+        &mut e,
+    )
+    .await;
+    for width in ["0", "-1", "1.5", "nil"] {
+        let code = format!("(try (partition {width} [1]) (catch e (error-value e)))");
+        assert_eq!(eval_str(&code, &mut i, &mut e).await, expected, "{width}");
+    }
+});
+
 stdlib_test!(test_partition, async {
     let (mut i, mut e) = setup();
     assert_eq!(

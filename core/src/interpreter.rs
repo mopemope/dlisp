@@ -204,11 +204,11 @@ impl Interpreter {
     #[async_recursion(?Send)]
     async fn expand_inner(
         &mut self,
-        val: Value,
+        mut val: Value,
         env: &mut Rc<RefCell<Environment>>,
     ) -> Result<Value, EvalFailure> {
         match val {
-            Value::List(ref list) => {
+            Value::List(ref mut list) => {
                 if list.is_empty() {
                     return Ok(val);
                 }
@@ -218,88 +218,38 @@ impl Interpreter {
                     match s.as_str() {
                         "quote" => return Ok(val),
                         "let" | "let*" => {
-                            // (let bindings body...)
-                            // bindings: ((var val) ...)
-                            // We must NOT expand the bindings list itself as a macro call, but we MUST expand the 'val's inside it.
-                            if list.len() < 2 {
-                                return Ok(val); // Malformed, just return
-                            }
-
-                            let mut new_list = Vec::new();
-                            new_list.push(list[0].clone()); // 'let'
-
-                            // Handle bindings
-                            match &list[1] {
-                                Value::List(bindings) => {
-                                    let mut new_bindings = Vec::new();
-                                    for b in bindings {
-                                        if let Value::List(pair) = b {
-                                            if pair.len() == 2 {
-                                                // (var val) -> expand val only
-                                                let val_expanded =
-                                                    self.expand(pair[1].clone(), env).await?;
-                                                new_bindings.push(Value::List(vec![
-                                                    pair[0].clone(),
-                                                    val_expanded,
-                                                ]));
-                                            } else {
-                                                // Malformed binding, just push as is (or expand recursively if it's weird)
-                                                new_bindings
-                                                    .push(self.expand(b.clone(), env).await?);
-                                            }
-                                        } else {
-                                            new_bindings.push(b.clone());
-                                        }
-                                    }
-                                    new_list.push(Value::List(new_bindings));
+                            // Only expand initializers and the body, never binding names.
+                            if let Some(Value::List(bindings)) = list.get_mut(1) {
+                                for binding in bindings {
+                                    let expr = match binding {
+                                        Value::List(pair) if pair.len() == 2 => &mut pair[1],
+                                        Value::List(_) => binding,
+                                        _ => continue,
+                                    };
+                                    let value = std::mem::replace(expr, Value::Nil);
+                                    *expr = self.expand(value, env).await?;
                                 }
-                                _ => new_list.push(list[1].clone()), // Malformed bindings, keep as is
                             }
-
-                            // Expand body
-                            for item in list.iter().skip(2) {
-                                new_list.push(self.expand(item.clone(), env).await?);
+                            for expr in list.iter_mut().skip(2) {
+                                let value = std::mem::replace(expr, Value::Nil);
+                                *expr = self.expand(value, env).await?;
                             }
-
-                            return Ok(Value::List(new_list));
+                            return Ok(val);
                         }
-                        "defun" | "defmacro" => {
-                            // (defun name args body...)
-                            // Args list should NOT be expanded
-                            if list.len() < 3 {
-                                return Ok(val);
+                        "defun" | "defmacro" | "lambda" => {
+                            let header = if s == "lambda" { 2 } else { 3 };
+                            for expr in list.iter_mut().skip(header) {
+                                let value = std::mem::replace(expr, Value::Nil);
+                                *expr = self.expand(value, env).await?;
                             }
-                            let mut new_list = Vec::new();
-                            new_list.push(list[0].clone()); // defun
-                            new_list.push(list[1].clone()); // name
-                            new_list.push(list[2].clone()); // args (unexpanded)
-
-                            // Expand body
-                            for item in list.iter().skip(3) {
-                                new_list.push(self.expand(item.clone(), env).await?);
-                            }
-                            return Ok(Value::List(new_list));
-                        }
-                        "lambda" => {
-                            // (lambda args body...)
-                            if list.len() < 2 {
-                                return Ok(val);
-                            }
-                            let mut new_list = Vec::new();
-                            new_list.push(list[0].clone()); // lambda
-                            new_list.push(list[1].clone()); // args (unexpanded)
-
-                            // Expand body
-                            for item in list.iter().skip(2) {
-                                new_list.push(self.expand(item.clone(), env).await?);
-                            }
-                            return Ok(Value::List(new_list));
+                            return Ok(val);
                         }
                         "backquote" => {
                             if list.len() < 2 {
                                 return Ok(val);
                             }
-                            let expanded = self.expand_backquote(list[1].clone(), env, 1).await?;
+                            let expanded =
+                                self.expand_backquote(list.swap_remove(1), env, 1).await?;
                             return self.expand(expanded, env).await;
                         }
                         _ => {} // Fall through to macro check or default expansion
@@ -368,23 +318,23 @@ impl Interpreter {
 
                 // Recursively expand list elements (default case)
                 let mut new_list = Vec::with_capacity(list.len());
-                for item in list {
-                    new_list.push(self.expand(item.clone(), env).await?);
+                for item in list.drain(..) {
+                    new_list.push(self.expand(item, env).await?);
                 }
                 Ok(Value::List(new_list))
             }
             Value::Vector(vec) => {
                 let mut new_vec = Vec::with_capacity(vec.len());
                 for item in vec {
-                    new_vec.push(self.expand(item.clone(), env).await?);
+                    new_vec.push(self.expand(item, env).await?);
                 }
                 Ok(Value::Vector(new_vec))
             }
             Value::Map(map) => {
                 let mut new_map = std::collections::HashMap::with_capacity(map.len());
                 for (k, v) in map {
-                    let k_expanded = self.expand(k.clone(), env).await?;
-                    let v_expanded = self.expand(v.clone(), env).await?;
+                    let k_expanded = self.expand(k, env).await?;
+                    let v_expanded = self.expand(v, env).await?;
                     new_map.insert(k_expanded, v_expanded);
                 }
                 Ok(Value::Map(new_map))
@@ -426,7 +376,7 @@ impl Interpreter {
         depth: usize,
     ) -> Result<Value, EvalFailure> {
         match val {
-            Value::List(list) => {
+            Value::List(mut list) => {
                 if list.is_empty() {
                     return Ok(Value::List(vec![
                         Value::Symbol("quote".to_string()),
@@ -443,7 +393,7 @@ impl Interpreter {
                             if list.len() < 2 {
                                 return Err("unquote expects 1 argument".to_string().into());
                             }
-                            return self.expand(list[1].clone(), env).await;
+                            return self.expand(list.swap_remove(1), env).await;
                         }
                         is_uq = true;
                     } else if s == "unquote-splicing" {
@@ -461,7 +411,9 @@ impl Interpreter {
                 let mut append_args = Vec::new();
                 let mut current_list = Vec::new();
 
-                for (i, item) in list.iter().enumerate() {
+                // Cloning a subtree would recursively visit the entire remaining
+                // input before the next walk-depth check can run.
+                for (i, mut item) in list.into_iter().enumerate() {
                     let mut child_depth = depth;
                     if i > 0 {
                         if is_bq {
@@ -472,7 +424,7 @@ impl Interpreter {
                     }
 
                     if depth == 1
-                        && let Value::List(inner) = item
+                        && let Value::List(ref mut inner) = item
                         && !inner.is_empty()
                         && matches!(&inner[0], Value::Symbol(s) if s == "unquote-splicing")
                     {
@@ -484,13 +436,11 @@ impl Interpreter {
                         if inner.len() < 2 {
                             return Err("unquote-splicing expects 1 argument".to_string().into());
                         }
-                        append_args.push(self.expand(inner[1].clone(), env).await?);
+                        append_args.push(self.expand(inner.swap_remove(1), env).await?);
                         continue;
                     }
 
-                    let expanded_item = self
-                        .expand_backquote(item.clone(), env, child_depth)
-                        .await?;
+                    let expanded_item = self.expand_backquote(item, env, child_depth).await?;
                     current_list.push(expanded_item);
                 }
 
@@ -506,7 +456,7 @@ impl Interpreter {
                         Value::Nil,
                     ]))
                 } else if append_args.len() == 1 {
-                    Ok(append_args[0].clone())
+                    Ok(append_args.remove(0))
                 } else {
                     let mut res = vec![Value::Symbol("append".to_string())];
                     res.extend(append_args);

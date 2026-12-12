@@ -142,21 +142,21 @@ Registered into the default environment.
 - `dlisp_add` — runtime/src/arith.rs:71
 - `dlisp_append` — runtime/src/lists.rs:91
 - `dlisp_args` — runtime/src/sys.rs:164
-- `dlisp_atom_deref` — runtime/src/concurrency.rs:355
-- `dlisp_atom_new` — runtime/src/concurrency.rs:340
-- `dlisp_atom_p` — runtime/src/concurrency.rs:395
-- `dlisp_atom_reset` — runtime/src/concurrency.rs:370
+- `dlisp_atom_deref` — runtime/src/concurrency.rs:352
+- `dlisp_atom_new` — runtime/src/concurrency.rs:337
+- `dlisp_atom_p` — runtime/src/concurrency.rs:392
+- `dlisp_atom_reset` — runtime/src/concurrency.rs:367
 - `dlisp_butlast` — runtime/src/lists.rs:174
 - `dlisp_call_closure` — runtime/src/constructors.rs:119
 - `dlisp_car` — runtime/src/lists.rs:8
 - `dlisp_cdr` — runtime/src/lists.rs:16
-- `dlisp_chan_close` — runtime/src/concurrency.rs:323
+- `dlisp_chan_close` — runtime/src/concurrency.rs:320
 - `dlisp_chan_new` — runtime/src/concurrency.rs:141
-- `dlisp_chan_poll` — runtime/src/concurrency.rs:295
+- `dlisp_chan_poll` — runtime/src/concurrency.rs:287
 - `dlisp_chan_recv` — runtime/src/concurrency.rs:219
 - `dlisp_chan_send` — runtime/src/concurrency.rs:161
 - `dlisp_chan_try_recv` — runtime/src/concurrency.rs:199
-- `dlisp_channel_p` — runtime/src/concurrency.rs:388
+- `dlisp_channel_p` — runtime/src/concurrency.rs:385
 - `dlisp_char_at` — runtime/src/strings.rs:341
 - `dlisp_conj` — runtime/src/collections.rs:35
 - `dlisp_cons` — runtime/src/constructors.rs:186
@@ -291,11 +291,11 @@ Lisp-level definitions loaded by `(require "core")`.
 - `group-by` — stdlib/src/core.lisp:128 (defun)
 - `identity` — stdlib/src/core.lisp:7 (defun)
 - `inc` — stdlib/src/core.lisp:1 (defun)
-- `interleave` — stdlib/src/core.lisp:187 (defun)
-- `match` — stdlib/src/core.lisp:238 (defmacro)
-- `match-guard-split` — stdlib/src/core.lisp:210 (defun)
-- `match-literal-pattern?` — stdlib/src/core.lisp:196 (defun)
-- `match-rest-index` — stdlib/src/core.lisp:204 (defun)
+- `interleave` — stdlib/src/core.lisp:189 (defun)
+- `match` — stdlib/src/core.lisp:240 (defmacro)
+- `match-guard-split` — stdlib/src/core.lisp:212 (defun)
+- `match-literal-pattern?` — stdlib/src/core.lisp:198 (defun)
+- `match-rest-index` — stdlib/src/core.lisp:206 (defun)
 - `member?` — stdlib/src/core.lisp:109 (defun)
 - `merge-with` — stdlib/src/core.lisp:136 (defun)
 - `negative?` — stdlib/src/core.lisp:25 (defun)

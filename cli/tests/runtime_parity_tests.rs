@@ -98,6 +98,20 @@ fn run_case_in_modes(body: &str, expected: &str, status: i32, modes: &[&str]) {
 }
 
 #[test]
+fn recv_delivers_nil_on_an_open_channel() {
+    run_case(
+        "(let ((ch (chan)))
+           (print (send ch nil))
+           (print (recv ch))
+           (send ch nil)
+           (send ch 42)
+           (close ch)
+           (print [(recv ch) (recv ch) (recv ch)]))",
+        "true\nnil\n[nil 42 nil]\n",
+    );
+}
+
+#[test]
 fn argument_throws_stop_arithmetic_and_sh_without_running_later_arguments() {
     run_case(
         r#"(try (% (throw "first") (progn (print "never") 1))
@@ -114,6 +128,30 @@ fn argument_throws_stop_arithmetic_and_sh_without_running_later_arguments() {
 fn uncaught_runtime_errors_exit_one_without_panicking() {
     run_case_status("(print (/ 1 0))", "", 1);
     run_case_status("(print (read-file 1))", "", 1);
+}
+
+fn run_stdlib_case(body: &str, expected: &str) {
+    for mode in ["jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("collections.lisp");
+        fs::write(&source, format!("(require \"core\")\n{body}")).unwrap();
+        source_command(&source, mode, &dir)
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .timeout(Duration::from_secs(5))
+            .assert()
+            .success()
+            .stdout(expected.to_owned())
+            .stderr("");
+    }
+}
+
+#[test]
+fn stdlib_partition_errors_are_catchable() {
+    run_stdlib_case(
+        "(print (try (partition 0 []) (catch e (error-value e))))
+         (print (partition 2 [1 2 3]))",
+        "partition requires a positive integer size\n([1 2] [3])\n",
+    );
 }
 
 #[test]
@@ -909,6 +947,36 @@ fn compiled_map_operations_preserve_values_and_argument_order() {
 }
 
 #[test]
+fn closures_see_global_updates_without_losing_shadowed_locals() {
+    for mode in ["interpreter", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("globals.lisp");
+        fs::write(
+            &source,
+            r#"(defvar v 3)
+               (let ((readv (lambda () v)) (writev (lambda (x) (setq v x))))
+                 (setq v 9)
+                 (print (readv))
+                 (writev 11)
+                 (print v)
+                 (let* ((v 42)
+                        (make (lambda () (lambda () v)))
+                        (reader (make)))
+                   (print (reader)))
+                 (print (readv)))"#,
+        )
+        .unwrap();
+        source_command(&source, mode, &dir)
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .timeout(Duration::from_secs(5))
+            .assert()
+            .success()
+            .stdout("9\n11\n42\n11\n")
+            .stderr("");
+    }
+}
+
+#[test]
 fn map_names_can_be_shadowed_by_local_bindings() {
     run_case(
         r#"(print (let ((merge (lambda () 42))) (merge)))
@@ -985,4 +1053,58 @@ fn map_lookup_compares_shared_key_subtrees_once() {
         0,
         &["jit", "aot", "aot-release"],
     );
+}
+
+#[test]
+fn forward_calls_use_the_declared_rest_signature() {
+    for mode in ["jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("probe.lisp");
+        fs::write(
+            &source,
+            r#"(defun caller () (list (pack 1) (pack 1 2) (pack 1 2 3)))
+               (defun pack (h &rest xs) xs)
+               (print (caller))"#,
+        )
+        .unwrap();
+        let (mut command, diagnostics) = if mode == "jit" {
+            let mut cmd = cargo_bin_cmd!("dlisp");
+            cmd.arg("--explain-jit").arg(&source);
+            (
+                cmd,
+                "JIT caller: compiled after retry\nJIT pack: compiled\n",
+            )
+        } else {
+            (source_command(&source, mode, &dir), "")
+        };
+        command
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .timeout(Duration::from_secs(5))
+            .assert()
+            .success()
+            .stdout("(nil (2) (2 3))\n")
+            .stderr(diagnostics);
+    }
+}
+
+#[test]
+fn aot_forward_function_values_use_the_declared_signature() {
+    for mode in ["aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("probe.lisp");
+        fs::write(
+            &source,
+            r#"(defun caller () (map inc [1 2]))
+               (defun inc (x) (+ x 1))
+               (print (caller))"#,
+        )
+        .unwrap();
+        source_command(&source, mode, &dir)
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .timeout(Duration::from_secs(5))
+            .assert()
+            .success()
+            .stdout("[2 3]\n")
+            .stderr("");
+    }
 }

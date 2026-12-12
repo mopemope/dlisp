@@ -208,11 +208,13 @@ impl AOTCompiler {
                     has_main = true;
                 }
 
-                // These builtins previously reached forward user definitions
-                // through named calls. Keep that resolution after adding lowering.
-                if TRACKED_COMPILED_BUILTINS
-                    .iter()
-                    .any(|(builtin, _)| *builtin == name)
+                // Forward calls and function values need the callee's exact
+                // signature before any body is lowered. Preserve the existing
+                // resolution order for builtins with dedicated lowering.
+                if !crate::codegen::COMPILED_BUILTINS.contains(&name.as_str())
+                    || TRACKED_COMPILED_BUILTINS
+                        .iter()
+                        .any(|(builtin, _)| *builtin == name)
                 {
                     self.codegen.register_function_metadata(
                         &mut self.module,
