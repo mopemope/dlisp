@@ -641,11 +641,12 @@ mod tests {
             assert_eq!(unbox_int(dlisp_vector_get(l1, dlisp_make_int(0))), 10);
             assert_eq!(unbox_int(dlisp_vector_get(l1, dlisp_make_int(2))), 30);
 
-            // Out of range and negative indices yield nil
+            // Out of range yields nil; a negative index sets a pending error.
             let oob = *dlisp_vector_get(l1, dlisp_make_int(5));
             assert_eq!(oob.type_, ValueType::Nil);
-            let neg = *dlisp_vector_get(l1, dlisp_make_int(-1));
-            assert_eq!(neg.type_, ValueType::Nil);
+            let neg = dlisp_vector_get(l1, dlisp_make_int(-1));
+            assert_eq!(neg, crate::dlisp_throw_sentinel());
+            assert_eq!((*crate::dlisp_take_thrown()).type_, ValueType::String);
         }
     }
 }

@@ -1,4 +1,5 @@
 use crate::ast::Value;
+use crate::codegen::forms::control::ensure_open_block;
 use cranelift::codegen::ir::StackSlot;
 use cranelift::prelude::{Value as IrValue, *};
 use cranelift_module::{DataId, Linkage, Module};
@@ -184,6 +185,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
 
                 for arg in vec {
                     let arg_val = self.compile_expr(arg)?;
+                    ensure_open_block(self);
                     let push_func = self.module.declare_func_in_func(
                         self.builtins.funcs.dlisp_vector_push,
                         self.builder.func,
@@ -202,7 +204,9 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
 
                 for (k, v) in map.iter() {
                     let k_val = self.compile_expr(k)?;
+                    ensure_open_block(self);
                     let v_val = self.compile_expr(v)?;
+                    ensure_open_block(self);
                     let assoc_func = self.module.declare_func_in_func(
                         self.builtins.funcs.dlisp_map_assoc,
                         self.builder.func,

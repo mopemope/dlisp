@@ -254,7 +254,7 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         .declare_function("dlisp_vector_push", Linkage::Import, &vector_push_sig)
         .map_err(|e| e.to_string())?;
 
-    // dlisp_vector_get(vec: DlispValue*, index: usize) -> DlispValue*
+    // dlisp_vector_get(collection: DlispValue*, index: DlispValue*) -> DlispValue*
     let mut vector_get_sig = module.make_signature();
     vector_get_sig.params.push(AbiParam::new(int));
     vector_get_sig.params.push(AbiParam::new(int));

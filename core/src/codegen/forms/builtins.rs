@@ -60,7 +60,12 @@ pub fn compile_builtin<M: Module>(
         // Vector operations
         "vector" => compile_vector_literal(ctx, list),
         "count" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_vector_count, false),
-        "nth" => compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_vector_get),
+        "nth" => compile_binary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_vector_get,
+        ),
         "conj" => compile_conj_builtin(ctx, list),
         "hash-map" => compile_hash_map(ctx, list),
         "assoc" => compile_assoc(ctx, list),
@@ -201,8 +206,12 @@ fn compile_list_builtin<M: Module>(
         .module
         .declare_func_in_func(ctx.builtins.funcs.dlisp_make_cons, ctx.builder.func);
 
-    for arg in list[1..].iter().rev() {
-        let arg_val = ctx.compile_expr(arg)?;
+    let mut items = Vec::with_capacity(list.len() - 1);
+    for arg in &list[1..] {
+        items.push(ctx.compile_expr(arg)?);
+        ensure_open_block(ctx);
+    }
+    for arg_val in items.into_iter().rev() {
         let call = ctx.builder.ins().call(cons_func, &[arg_val, current]);
         current = ctx.builder.inst_results(call)[0];
     }
@@ -472,9 +481,8 @@ fn compile_binary_builtin<M: Module>(
     Ok(ctx.builder.inst_results(call)[0])
 }
 
-/// Higher-order builtins invoke user callbacks that may throw, so a
-/// sentinel result must escape to the enclosing `try` like a user-call
-/// result (see `escape_on_thrown`).
+/// Propagate errors raised by a builtin or its callbacks to the enclosing
+/// `try` or function.
 fn compile_binary_builtin_with_throw_escape<M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
     op: &str,
@@ -624,15 +632,18 @@ fn compile_get<M: Module>(
     list: &[Value],
 ) -> Result<IrValue, String> {
     if list.len() < 3 || list.len() > 4 {
-        return Err("get requires 2 or 3 arguments (map key [default])".to_string());
+        return Err("get requires 2 or 3 arguments".to_string());
     }
     let col_val = ctx.compile_expr(&list[1])?;
+    ensure_open_block(ctx);
     let key_val = ctx.compile_expr(&list[2])?;
+    ensure_open_block(ctx);
     let default_val = if list.len() == 4 {
         ctx.compile_expr(&list[3])?
     } else {
         ctx.make_nil()?
     };
+    ensure_open_block(ctx);
 
     let func = ctx
         .module

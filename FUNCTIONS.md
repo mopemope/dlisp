@@ -55,10 +55,12 @@ List:
 - `list`, `not`, `car`, `first`, `cdr`, `rest`, `cons`, `append`, `reverse`, `sort`, `last`, `butlast`, `flatten`, `take`, `drop`, `zip`
 
 Vector:
-- `vector`, `nth`, `count`, `conj`
+- `vector`, `count`, `conj`
+- `nth` — List / Vector / nil の位置参照。無効な引数は全経路で捕捉可能なエラー。空リストをインデックスに渡した場合はエラー中に nil と表示
 
 Map:
-- `hash-map`, `get`, `assoc`, `keys` — compiled(JIT/AOT)対応
+- `hash-map`, `assoc`, `keys` — compiled(JIT/AOT)対応
+- `get` — Map / Vector の参照。キーが存在しない場合や、コレクションが nil または空リストの場合は省略可能な既定値を返す。全経路で利用可能
 - `dissoc`, `vals`, `contains?`, `merge`, `select-keys` — interpreter のみ
 
 String:

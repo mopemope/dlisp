@@ -26,7 +26,10 @@ pub fn nth(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
         return Box::pin(async move { Err("nth requires exactly 2 arguments".to_string()) });
     }
     let col = args[0].clone();
-    let idx_val = args[1].clone();
+    let idx_val = match &args[1] {
+        Value::List(items) if items.is_empty() => Value::Nil,
+        value => value.clone(),
+    };
     Box::pin(async move {
         let index = match idx_val {
             Value::Integer(i) => {

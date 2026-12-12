@@ -87,7 +87,7 @@ Limitations (compile-time safe, but documented):
 - An uncaught `throw` in a spawned task (OS thread) is reported as
   "Uncaught throw in spawned task" and cleared; it cannot be caught by a
   `try` in another task.
-- Arithmetic (`+`, `-`, `*`, `/`, `%`, `mod`) and compiled IO/`sh` errors
+- Arithmetic (`+`, `-`, `*`, `/`, `%`, `mod`), `nth`, and compiled IO/`sh` errors
   use the same sentinel propagation. Other runtime FFI type errors may still
   abort; their migration remains future work.
 
@@ -139,10 +139,8 @@ it into later callback calls). They now match the interpreter:
 
 ## Known minor divergences: error reporting
 
-Arithmetic and IO errors are catchable on all paths. Some other builtins
+Arithmetic, IO, and `nth` errors are catchable on all paths. Some other builtins
 still differ from the interpreter in their failure mode:
-- `(nth coll -1)` / out-of-range: interpreter errors on negative index;
-  compiled code returns nil.
 - `(car x)` / `(cdr x)` on non-lists: interpreter errors; compiled code
   returns nil.
 - `(dotimes (k n))` with a negative `n`: interpreter errors; compiled code
@@ -179,7 +177,13 @@ live in `core/tests/jit_parity_tests.rs`,
 - `dlisp_some` / `dlisp_every` / `dlisp_find` / `dlisp_for_each`: compiled
   lowerings matching the interpreter special forms
 - `dlisp_eq`: deep equality on lists and vectors
-- `dlisp_vector_get`: supports list indices
+- `nth`: supports lists, vectors, and nil, and raises catchable errors for
+  negative or non-integer indices and unsupported collection types. An empty
+  list used as an index is rendered as nil in the error
+- `get`: returns the default for missing vector indices and preserves stored
+  nil values. A nil or empty list collection returns the default
+- Vector and map literals propagate exceptions from their elements or entries.
+  `list` evaluates arguments left to right and stops at the first exception
 - `dlisp_vector_to_list`: vector→list normalization used by `dolist`
 - Vector literal lowering no longer reads a result from the void-returning
   `dlisp_vector_push`
@@ -251,9 +255,9 @@ the `range` migration:
   attempts JIT and `retry_pending_jit_functions` retries unresolved definitions
   as a batch; forward references alone do not prove a function is unsupported.
   Verify the final `jit_code` rather than relying on definition order.
-- `nth` supports vectors and lists on interpreter and compiled paths; see
-  `core/src/builtins/vector.rs` and `runtime/src/vectors.rs`. Preserve their
-  existing index/error contract (negative-index differences are listed above).
+- `nth` supports vectors and lists with the same index and error behavior on
+  interpreter and compiled paths. See `core/src/builtins/vector.rs` and
+  `runtime/src/vectors.rs`.
 - Check current lowering and the JIT gate for each form used by stdlib
   defuns. `try` and `throw` support compiled paths (see Error handling above);
   do not classify them as interpreter-only. Unsupported forms still require

@@ -2,7 +2,7 @@ use crate::cmp::dlisp_eq;
 use crate::constructors::{dlisp_make_cons, dlisp_make_nil};
 use crate::maps::dlisp_hash_value;
 use crate::value::{DlispValue, ValueType};
-use crate::vectors::{dlisp_vector_copy, dlisp_vector_get, dlisp_vector_push};
+use crate::vectors::{dlisp_vector_copy, dlisp_vector_push, vector_element};
 
 /// # Safety
 /// This function is unsafe because it dereferences raw pointers.
@@ -48,8 +48,10 @@ pub unsafe extern "C" fn dlisp_get(
                     }
                 }
             }
-            ValueType::Vector => dlisp_vector_get(collection, key),
-            ValueType::Nil => default,
+            ValueType::Vector if !key.is_null() && (*key).type_ == ValueType::Int => {
+                vector_element(collection, (*key).payload.int_val).unwrap_or(default)
+            }
+            ValueType::Vector | ValueType::Nil => default,
             _ => dlisp_make_nil(),
         }
     }
