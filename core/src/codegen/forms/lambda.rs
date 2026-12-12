@@ -74,7 +74,7 @@ pub fn compile_lambda<M: Module>(
         let offset = (i * ptr_size) as i32;
         ctx.builder
             .ins()
-            .store(MemFlags::new(), val, env_ptr_val, offset);
+            .store(MemFlagsData::new(), val, env_ptr_val, offset);
         captured_offsets.insert(var_name.clone(), offset as u32);
     }
 
@@ -108,7 +108,7 @@ pub fn compile_lambda<M: Module>(
         let printf_fmt_val = ctx.module.declare_data_in_func(fmt_id, builder.func);
         let inner_builtins = Builtins {
             funcs: ctx.builtins.funcs,
-            printf_fmt: builder.ins().global_value(int, printf_fmt_val),
+            printf_fmt: builder.ins().symbol_value(int, printf_fmt_val),
         };
 
         let env_param = builder.block_params(entry_block)[0];
@@ -150,7 +150,7 @@ pub fn compile_lambda<M: Module>(
 
         builder.ins().return_(&[result_val]);
         builder.seal_all_blocks();
-        builder.finalize();
+        builder.finalize(ctx.module.target_config());
     }
 
     let id = ctx

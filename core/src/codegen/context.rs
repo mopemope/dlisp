@@ -1,4 +1,5 @@
 use crate::ast::Value;
+use cranelift::codegen::ir::StackSlot;
 use cranelift::prelude::{Value as IrValue, *};
 use cranelift_module::{DataId, Linkage, Module};
 use std::collections::HashMap;
@@ -37,6 +38,19 @@ pub struct LoopFrame {
 }
 
 impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
+    pub(super) fn store_stack_ptr(&mut self, slot: StackSlot, value: IrValue) {
+        self.builder
+            .ins()
+            .stack_store(self.ptr_type, value, slot, 0);
+    }
+
+    pub(super) fn load_stack_ptr(&mut self, slot: StackSlot) -> IrValue {
+        // Both the slot address and the boxed Lisp value are pointers.
+        self.builder
+            .ins()
+            .stack_load(self.ptr_type, self.ptr_type, slot, 0)
+    }
+
     pub fn make_nil(&mut self) -> Result<IrValue, String> {
         let func = self
             .module
@@ -101,7 +115,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                     .map_err(|e| e.to_string())?;
 
                 let global_val = self.module.declare_data_in_func(data_id, self.builder.func);
-                let ptr = self.builder.ins().global_value(self.ptr_type, global_val);
+                let ptr = self.builder.ins().symbol_value(self.ptr_type, global_val);
 
                 let func = self
                     .module
@@ -149,7 +163,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                     .map_err(|e| e.to_string())?;
 
                 let global_val = self.module.declare_data_in_func(data_id, self.builder.func);
-                let ptr = self.builder.ins().global_value(self.ptr_type, global_val);
+                let ptr = self.builder.ins().symbol_value(self.ptr_type, global_val);
 
                 let func = self.module.declare_func_in_func(
                     self.builtins.funcs.dlisp_make_keyword,
@@ -219,7 +233,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             if let Some(env) = self.env_param {
                 return Ok(self.builder.ins().load(
                     self.ptr_type,
-                    MemFlags::new(),
+                    MemFlagsData::new(),
                     env,
                     offset as i32,
                 ));
@@ -231,11 +245,11 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             let global_val = self
                 .module
                 .declare_data_in_func(*data_id, self.builder.func);
-            let addr = self.builder.ins().global_value(self.ptr_type, global_val);
+            let addr = self.builder.ins().symbol_value(self.ptr_type, global_val);
             return Ok(self
                 .builder
                 .ins()
-                .load(self.ptr_type, MemFlags::new(), addr, 0));
+                .load(self.ptr_type, MemFlagsData::new(), addr, 0));
         }
 
         // 4. Global Function (Allocation of Closure)
@@ -347,17 +361,17 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         let closure_data_ptr =
             self.builder
                 .ins()
-                .load(self.ptr_type, MemFlags::new(), closure_dlisp_val, 8);
+                .load(self.ptr_type, MemFlagsData::new(), closure_dlisp_val, 8);
 
         // ClosureData layout: { env: *mut DlispValue (offset 0), func_ptr: *const c_void (offset 8) }
-        let env_ptr = self
-            .builder
-            .ins()
-            .load(self.ptr_type, MemFlags::new(), closure_data_ptr, 0);
-        let func_ptr = self
-            .builder
-            .ins()
-            .load(self.ptr_type, MemFlags::new(), closure_data_ptr, 8);
+        let env_ptr =
+            self.builder
+                .ins()
+                .load(self.ptr_type, MemFlagsData::new(), closure_data_ptr, 0);
+        let func_ptr =
+            self.builder
+                .ins()
+                .load(self.ptr_type, MemFlagsData::new(), closure_data_ptr, 8);
 
         let mut args = vec![env_ptr];
         if let Some(meta) = self.global_functions.get(func_var_name) {
@@ -472,7 +486,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                     .map_err(|e| e.to_string())?;
 
                 let global_val = self.module.declare_data_in_func(data_id, self.builder.func);
-                let ptr = self.builder.ins().global_value(self.ptr_type, global_val);
+                let ptr = self.builder.ins().symbol_value(self.ptr_type, global_val);
 
                 let func = self
                     .module
@@ -502,7 +516,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                     .map_err(|e| e.to_string())?;
 
                 let global_val = self.module.declare_data_in_func(data_id, self.builder.func);
-                let ptr = self.builder.ins().global_value(self.ptr_type, global_val);
+                let ptr = self.builder.ins().symbol_value(self.ptr_type, global_val);
 
                 let func = self.module.declare_func_in_func(
                     self.builtins.funcs.dlisp_make_keyword,
@@ -618,7 +632,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         {
             self.builder
                 .ins()
-                .store(MemFlags::new(), val, env, offset as i32);
+                .store(MemFlagsData::new(), val, env, offset as i32);
             return Ok(());
         }
 
@@ -626,8 +640,8 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             let global_val = self
                 .module
                 .declare_data_in_func(*data_id, self.builder.func);
-            let addr = self.builder.ins().global_value(self.ptr_type, global_val);
-            self.builder.ins().store(MemFlags::new(), val, addr, 0);
+            let addr = self.builder.ins().symbol_value(self.ptr_type, global_val);
+            self.builder.ins().store(MemFlagsData::new(), val, addr, 0);
             return Ok(());
         }
 
@@ -673,11 +687,11 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 .ok_or_else(|| format!("Undefined symbol: {}", symbol_name))?;
 
             let global_val = self.module.declare_data_in_func(data_id, self.builder.func);
-            let addr = self.builder.ins().global_value(self.ptr_type, global_val);
+            let addr = self.builder.ins().symbol_value(self.ptr_type, global_val);
             let current = self
                 .builder
                 .ins()
-                .load(self.ptr_type, MemFlags::new(), addr, 0);
+                .load(self.ptr_type, MemFlagsData::new(), addr, 0);
             let zero = self.builder.ins().iconst(self.ptr_type, 0);
             let is_unbound = self.builder.ins().icmp(IntCC::Equal, current, zero);
 
@@ -689,7 +703,9 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
 
             self.builder.switch_to_block(store_block);
             let init_val = self.compile_expr(&args[1])?;
-            self.builder.ins().store(MemFlags::new(), init_val, addr, 0);
+            self.builder
+                .ins()
+                .store(MemFlagsData::new(), init_val, addr, 0);
             self.builder.ins().jump(cont_block, &[]);
             self.builder.seal_block(store_block);
 

@@ -200,7 +200,7 @@ fn compile_expr_in_function(module: &mut JITModule, ast: &Value, func_name: &str
 
     let result = trans_ctx.compile_expr(ast).unwrap();
     builder.ins().return_(&[result]);
-    builder.finalize();
+    builder.finalize(module.target_config());
 
     let id = module
         .declare_function(func_name, Linkage::Export, &ctx.func.signature)

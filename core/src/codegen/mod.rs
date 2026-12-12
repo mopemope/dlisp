@@ -303,7 +303,7 @@ impl CodeGen {
         let printf_fmt_val = module.declare_data_in_func(fmt_id, builder.func);
         let builtins = Builtins {
             funcs: builtin_defs,
-            printf_fmt: builder.ins().global_value(int, printf_fmt_val),
+            printf_fmt: builder.ins().symbol_value(int, printf_fmt_val),
         };
 
         // Param 0 is env, Param 1..N are args
@@ -347,13 +347,13 @@ impl CodeGen {
         };
 
         if let Err(err) = compile_result {
-            builder.finalize();
+            builder.finalize(module.target_config());
             return Err(err);
         }
 
         builder.ins().return_(&[result_val]);
         builder.seal_all_blocks();
-        builder.finalize();
+        builder.finalize(module.target_config());
 
         tracing::debug!(
             "Declaring function: {} with {} params",
@@ -411,7 +411,7 @@ impl CodeGen {
         let printf_fmt_val = module.declare_data_in_func(fmt_id, builder.func);
         let builtins = Builtins {
             funcs: builtin_defs,
-            printf_fmt: builder.ins().global_value(int, printf_fmt_val),
+            printf_fmt: builder.ins().symbol_value(int, printf_fmt_val),
         };
 
         let env_param = builder.block_params(entry_block)[0];
@@ -436,7 +436,7 @@ impl CodeGen {
 
         builder.ins().return_(&[result_val]);
         builder.seal_all_blocks();
-        builder.finalize();
+        builder.finalize(module.target_config());
 
         let id = module
             .declare_function(name, Linkage::Local, &self.ctx.func.signature)
@@ -491,7 +491,7 @@ impl CodeGen {
         builder.ins().return_(&[ret_val]);
 
         builder.seal_all_blocks();
-        builder.finalize();
+        builder.finalize(module.target_config());
 
         let main_id = module
             .declare_function("main", Linkage::Export, &self.ctx.func.signature)
@@ -551,7 +551,7 @@ impl CodeGen {
 
         builder.ins().return_(&[last_val]);
         builder.seal_all_blocks();
-        builder.finalize();
+        builder.finalize(module.target_config());
 
         let id = module
             .declare_function(name, Linkage::Local, &self.ctx.func.signature)

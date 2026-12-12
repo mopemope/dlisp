@@ -224,7 +224,7 @@ fn compile_not<M: Module>(
         .declare_func_in_func(ctx.builtins.funcs.dlisp_is_truthy, ctx.builder.func);
     let truthy_call = ctx.builder.ins().call(truthy_func, &[arg_val]);
     let truthy = ctx.builder.inst_results(truthy_call)[0];
-    let is_falsy = ctx.builder.ins().icmp_imm(IntCC::Equal, truthy, 0);
+    let is_falsy = ctx.builder.ins().icmp_imm_u(IntCC::Equal, truthy, 0);
     let one = ctx.builder.ins().iconst(types::I8, 1);
     let zero = ctx.builder.ins().iconst(types::I8, 0);
     let bool_int = ctx.builder.ins().select(is_falsy, one, zero);

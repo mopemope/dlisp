@@ -121,7 +121,7 @@ fn test_add_lambda_jit() {
     .unwrap();
 
     builder.ins().return_(&[closure_ptr]);
-    builder.finalize();
+    builder.finalize(module.target_config());
 
     let id = module
         .declare_function("test_add_lambda", Linkage::Export, &ctx.func.signature)

@@ -145,18 +145,18 @@ pub fn compile_when<M: Module>(
     ctx.builder.switch_to_block(body_block);
     ctx.builder.seal_block(body_block);
     let body_val = compile_body(ctx, &list[2..])?;
-    ctx.builder.ins().stack_store(body_val, slot, 0);
+    ctx.store_stack_ptr(slot, body_val);
     ctx.builder.ins().jump(merge_block, &[]);
 
     ctx.builder.switch_to_block(nil_block);
     ctx.builder.seal_block(nil_block);
     let nil_val = ctx.make_nil()?;
-    ctx.builder.ins().stack_store(nil_val, slot, 0);
+    ctx.store_stack_ptr(slot, nil_val);
     ctx.builder.ins().jump(merge_block, &[]);
 
     ctx.builder.switch_to_block(merge_block);
     ctx.builder.seal_block(merge_block);
-    Ok(ctx.builder.ins().stack_load(ctx.ptr_type, slot, 0))
+    Ok(ctx.load_stack_ptr(slot))
 }
 
 pub fn compile_and<M: Module>(
@@ -174,7 +174,7 @@ pub fn compile_and<M: Module>(
     for (idx, expr) in args.iter().enumerate() {
         let val = ctx.compile_expr(expr)?;
         ensure_open_block(ctx);
-        ctx.builder.ins().stack_store(val, slot, 0);
+        ctx.store_stack_ptr(slot, val);
 
         if idx + 1 == args.len() {
             ctx.builder.ins().jump(end_block, &[]);
@@ -192,7 +192,7 @@ pub fn compile_and<M: Module>(
 
     ctx.builder.switch_to_block(end_block);
     ctx.builder.seal_block(end_block);
-    Ok(ctx.builder.ins().stack_load(ctx.ptr_type, slot, 0))
+    Ok(ctx.load_stack_ptr(slot))
 }
 
 pub fn compile_or<M: Module>(
@@ -210,7 +210,7 @@ pub fn compile_or<M: Module>(
     for (idx, expr) in args.iter().enumerate() {
         let val = ctx.compile_expr(expr)?;
         ensure_open_block(ctx);
-        ctx.builder.ins().stack_store(val, slot, 0);
+        ctx.store_stack_ptr(slot, val);
 
         if idx + 1 == args.len() {
             ctx.builder.ins().jump(end_block, &[]);
@@ -228,7 +228,7 @@ pub fn compile_or<M: Module>(
 
     ctx.builder.switch_to_block(end_block);
     ctx.builder.seal_block(end_block);
-    Ok(ctx.builder.ins().stack_load(ctx.ptr_type, slot, 0))
+    Ok(ctx.load_stack_ptr(slot))
 }
 
 pub fn compile_cond<M: Module>(
@@ -267,7 +267,7 @@ pub fn compile_cond<M: Module>(
         } else {
             compile_body(ctx, &items[1..])?
         };
-        ctx.builder.ins().stack_store(result, slot, 0);
+        ctx.store_stack_ptr(slot, result);
         ctx.builder.ins().jump(end_block, &[]);
 
         ctx.builder.switch_to_block(next_block);
@@ -275,12 +275,12 @@ pub fn compile_cond<M: Module>(
     }
 
     let nil_val = ctx.make_nil()?;
-    ctx.builder.ins().stack_store(nil_val, slot, 0);
+    ctx.store_stack_ptr(slot, nil_val);
     ctx.builder.ins().jump(end_block, &[]);
 
     ctx.builder.switch_to_block(end_block);
     ctx.builder.seal_block(end_block);
-    Ok(ctx.builder.ins().stack_load(ctx.ptr_type, slot, 0))
+    Ok(ctx.load_stack_ptr(slot))
 }
 
 pub fn compile_while<M: Module>(
@@ -299,7 +299,7 @@ pub fn compile_while<M: Module>(
     // or nil when the condition is false immediately.
     let slot = result_slot(ctx);
     let nil_val = ctx.make_nil()?;
-    ctx.builder.ins().stack_store(nil_val, slot, 0);
+    ctx.store_stack_ptr(slot, nil_val);
     ctx.builder.ins().jump(header_block, &[]);
 
     ctx.builder.switch_to_block(header_block);
@@ -315,14 +315,14 @@ pub fn compile_while<M: Module>(
     for expr in &list[2..] {
         let val = ctx.compile_expr(expr)?;
         ensure_open_block(ctx);
-        ctx.builder.ins().stack_store(val, slot, 0);
+        ctx.store_stack_ptr(slot, val);
     }
     ctx.builder.ins().jump(header_block, &[]);
 
     ctx.builder.switch_to_block(end_block);
     ctx.builder.seal_block(end_block);
     ctx.builder.seal_block(header_block);
-    Ok(ctx.builder.ins().stack_load(ctx.ptr_type, slot, 0))
+    Ok(ctx.load_stack_ptr(slot))
 }
 
 pub fn compile_dotimes<M: Module>(
@@ -423,17 +423,17 @@ pub fn compile_dolist<M: Module>(
     ctx.builder.switch_to_block(conv_block);
     ctx.builder.seal_block(conv_block);
     let as_list = call_unary(ctx, ctx.builtins.funcs.dlisp_vector_to_list, coll_val)?;
-    ctx.builder.ins().stack_store(as_list, norm_slot, 0);
+    ctx.store_stack_ptr(norm_slot, as_list);
     ctx.builder.ins().jump(merge_block, &[]);
 
     ctx.builder.switch_to_block(keep_block);
     ctx.builder.seal_block(keep_block);
-    ctx.builder.ins().stack_store(coll_val, norm_slot, 0);
+    ctx.store_stack_ptr(norm_slot, coll_val);
     ctx.builder.ins().jump(merge_block, &[]);
 
     ctx.builder.switch_to_block(merge_block);
     ctx.builder.seal_block(merge_block);
-    let iter_val = ctx.builder.ins().stack_load(ctx.ptr_type, norm_slot, 0);
+    let iter_val = ctx.load_stack_ptr(norm_slot);
 
     let current = ctx.builder.declare_var(ctx.ptr_type);
     ctx.builder.def_var(current, iter_val);
@@ -528,7 +528,7 @@ pub fn compile_loop<M: Module>(
 
     let slot = result_slot(ctx);
     let nil_val = ctx.make_nil()?;
-    ctx.builder.ins().stack_store(nil_val, slot, 0);
+    ctx.store_stack_ptr(slot, nil_val);
 
     ctx.loop_frames.push(LoopFrame {
         vars,
@@ -543,7 +543,7 @@ pub fn compile_loop<M: Module>(
         }
         let val = ctx.compile_expr(expr)?;
         if !block_terminated(ctx) {
-            ctx.builder.ins().stack_store(val, slot, 0);
+            ctx.store_stack_ptr(slot, val);
         }
     }
     ctx.loop_frames.pop();
@@ -556,7 +556,7 @@ pub fn compile_loop<M: Module>(
     ctx.builder.switch_to_block(end_block);
     ctx.builder.seal_block(body_block);
     ctx.builder.seal_block(end_block);
-    Ok(ctx.builder.ins().stack_load(ctx.ptr_type, slot, 0))
+    Ok(ctx.load_stack_ptr(slot))
 }
 
 /// `(recur expr ...)`: rebind the innermost loop's variables and iterate.

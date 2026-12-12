@@ -6,7 +6,6 @@ edition = "2024"
 [dependencies]
 # Error handling
 anyhow = { workspace = true }
-thiserror = { workspace = true }
 
 # Parsing
 chumsky = { workspace = true }
@@ -20,12 +19,8 @@ cranelift-frontend = { workspace = true }
 cranelift-codegen = { workspace = true }
 cranelift-object = { workspace = true }
 
-# REPL
-
-
 # Logging/Tracing
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }
 async-recursion = { workspace = true }

@@ -41,7 +41,7 @@ pub fn compile_if<M: Module>(
     ctx.builder.seal_block(then_block);
     let then_val = ctx.compile_expr(&list[2])?;
     if !block_terminated(ctx) {
-        ctx.builder.ins().stack_store(then_val, slot, 0);
+        ctx.store_stack_ptr(slot, then_val);
         ctx.builder.ins().jump(merge_block, &[]);
     }
 
@@ -54,7 +54,7 @@ pub fn compile_if<M: Module>(
         ctx.builder.ins().iconst(ctx.ptr_type, 0)
     };
     if !block_terminated(ctx) {
-        ctx.builder.ins().stack_store(else_val, slot, 0);
+        ctx.store_stack_ptr(slot, else_val);
         ctx.builder.ins().jump(merge_block, &[]);
     }
 
@@ -62,5 +62,5 @@ pub fn compile_if<M: Module>(
     ctx.builder.switch_to_block(merge_block);
     ctx.builder.seal_block(merge_block);
 
-    Ok(ctx.builder.ins().stack_load(ctx.ptr_type, slot, 0))
+    Ok(ctx.load_stack_ptr(slot))
 }

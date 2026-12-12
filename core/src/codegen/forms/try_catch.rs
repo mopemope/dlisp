@@ -59,7 +59,7 @@ pub fn compile_try<M: Module>(
     ctx.try_frames.pop();
 
     // Normal path: body completed without throwing.
-    ctx.builder.ins().stack_store(body_result, slot, 0);
+    ctx.store_stack_ptr(slot, body_result);
     ctx.builder.ins().jump(merge_block, &[]);
 
     // Catch path: seal now that all predecessors (throw sites / call-site
@@ -86,7 +86,7 @@ pub fn compile_try<M: Module>(
 
         ctx.scopes.pop();
 
-        ctx.builder.ins().stack_store(handler_result, slot, 0);
+        ctx.store_stack_ptr(slot, handler_result);
         ctx.builder.ins().jump(merge_block, &[]);
     } else {
         // No catch clause: the throw escapes this try. Escape to the
@@ -108,7 +108,7 @@ pub fn compile_try<M: Module>(
 
     ctx.builder.switch_to_block(merge_block);
     ctx.builder.seal_block(merge_block);
-    Ok(ctx.builder.ins().stack_load(ctx.ptr_type, slot, 0))
+    Ok(ctx.load_stack_ptr(slot))
 }
 
 /// Lowers `(throw expr)`: evaluates the argument, stores it in thread-local

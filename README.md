@@ -9,7 +9,7 @@ Cranelift を使った JIT/AOT 対応の Lisp interpreter です。REPL 実行�
 - `stdlib`: 最小の補助 crate
 
 ## Requirements
-- Rust stable
+- Rust stable（Cranelift 0.138.1 は Rust 1.97.0 以上が必要）
 - `cc`
 - Boehm GC 開発パッケージ
 - `pkg-config`
