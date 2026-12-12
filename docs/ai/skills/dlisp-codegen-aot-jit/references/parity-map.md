@@ -269,15 +269,16 @@ therefore pinned for process lifetime in a registry allocated from GC
 memory (`pin_handle` in `concurrency.rs`). Creating sync primitives in
 unbounded loops would grow that registry accordingly.
 
-The one intentional difference is *waiting*: interpreted `recv` calls
-`dlisp_chan_poll` with a 1ms timeout plus `yield_now`, because blocking the
-single-threaded executor indefinitely would stall cooperative tasks.
-Compiled `recv` uses the blocking `dlisp_chan_recv`. Both observe value and
-closed state under a single lock acquisition (`dlisp_chan_poll`), so no
-sent value can be lost to a later close observation. Keep spawn/recv pairs
+Interpreted `recv` calls `poll_channel` with a 1 ms timeout and yields only
+when it returns `None`. A queued Lisp nil is a delivered message. Compiled
+`recv` uses the blocking `dlisp_chan_recv`. Both paths observe the message
+and closed state under a single lock. The C entry point `dlisp_chan_poll`
+retains its nil-on-timeout behavior.
+
+Keep spawn/recv pairs
 in the same function anyway: an interpreted `(spawn ...)` (LocalSet task)
-combined with a `recv` inside a separately compiled function adds up to 1ms
-scheduling latency per step and is best avoided (see
+combined with a blocking `recv` inside a separately compiled function can stall
+the local executor (see
 `example-lisp/concurrency.lisp`, byte-exact golden).
 
 ## Adding a compiled builtin (checklist)
