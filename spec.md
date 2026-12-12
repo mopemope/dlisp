@@ -118,9 +118,9 @@
 
 ## 並行実行
 - `spawn` は別タスクで関数適用を走らせる。`(spawn f arg...)` は zero-arg thunk に lower される
-- channel: `(chan)` で作る unbounded FIFO。`(send ch v)` は`nil` を含む値を配送できれば `true`、closed なら `false` を返す(例外は投げない)。`(recv ch)` は値が来るまで待ち、closed + drained なら `nil`。`(try-recv ch)` は非ブロック。`(close ch)` は冪等
+- channel: `(chan)` で作る unbounded FIFO。`(send ch v)` は `nil` を含む値を配送できれば `true`、closed なら `false` を返す(例外は投げない)。`(recv ch)` は値が来るまで待ち、closed + drained なら `nil`。`(try-recv ch)` は非ブロック。`(close ch)` は冪等
 - atom: `(atom v)` で作る可変参照セル。`(deref a)` で読み、`(reset! a v)` で書き換える(新しい値を返す)。同一ハンドルの `=` 比較は identity
-- channel / atom は interpreter、JIT、AOT の全経路で同一の意味論を持つ。`send` が `true` を返した値は必ずいずれかの `recv` で受け取れる。待機方法のみ経路差があり、interpreted コードは最大 1ms の timeout poll + yield、compiled コードは OS thread 上で block する。spawn と対応する recv は同じ compilation unit(function)に置くこと
+- channel / atom は interpreter、JIT、AOT の全経路で同一の意味論を持つ。`send` が `true` を返した値は必ずいずれかの `recv` で受け取れる。待機方法のみ経路差があり、interpreted コードは最大 1ms の timeout poll + yield、compiled コードは OS thread 上で block する。評価器のローカルタスクが並行しているとき、`recv` に到達し得る JIT 関数は本体の実行前に協調実行へ切り替える。別の関数にある送信側のタスクも実行できる
 - channel / atom オブジェクトは GC に対して process lifetime で pin される(大量生成は避けること)
 - compiled (AOT) `spawn` は、closure wrapper とその record も同様に process lifetime で pin する。
   spawn した closure を無限ループで大量生成すると registry が伸び続ける点は channel / atom と同じ
@@ -155,9 +155,9 @@
 - JIT 実行では boxed runtime value ABI を使って interpreter の `Value` と相互変換する
 - `dlisp compile` は Cranelift backend を使って object を作り、`cc` で `runtime` と link する
 - JIT 境界で throw が pending の場合、interpreter は body を再実行せず catchable error として扱う
-- `dlisp --explain-jit FILE` はスクリプトが完了するときや組み込みの `exit` を呼んだときに、定義の最終コンパイル結果を関数名順で標準エラー出力に表示する。評価エラーで終了するときは、その時点までの結果をエラーに続けて表示する。再試行での成功、未解決の呼び出し、非対応の呼び出し、未コンパイルの依存先、コンパイル失敗を区別する
+- `dlisp --explain-jit FILE` はスクリプトが完了するときや組み込みの `exit` を呼んだときに、定義の最終コンパイル結果を関数名順で標準エラー出力に表示する。評価エラーで終了するときは、その時点までの結果をエラーに続けて表示する。再試行での成功、未解決または非対応の呼び出しや値、未コンパイルの依存先、コンパイル失敗を区別する
 - 組み込みの `exit` による診断出力の待ち時間は最大 50 ms。標準エラー出力の読み取りが遅い場合などは、集計の一部のみが届くか、出力されずに指定された終了コードで終了する
-- 「compiled」はコード生成が成功したことを表す。関数値を含む戻り値の境界判定や、呼び出し時にローカルタスクとの並行実行、組み込みの再束縛、引数の変換によって interpreter を選択した理由も、該当する関数に併記する。`FILE` より後ろに指定した `--explain-jit` はスクリプトの引数になる
+- 「compiled」はコード生成が成功したことを表す。関数値を含む戻り値の境界判定や、呼び出し時にローカルタスクとの並行実行、組み込みや依存するユーザー定義関数の再束縛、引数の変換によって interpreter を選択した理由も、該当する関数に併記する。`FILE` より後ろに指定した `--explain-jit` はスクリプトの引数になる
 - 変更後は interpreter 系テストと JIT / compile 系テストの両方で確認する
 
 ## 深さ制限と終了コード

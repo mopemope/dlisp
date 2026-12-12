@@ -449,9 +449,13 @@ impl JIT {
         body: &[Value],
     ) -> Result<*const u8, String> {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let id =
-                self.codegen
-                    .compile_with_rest(&mut self.module, name, args, rest_param, body)?;
+            let id = self.codegen.compile_with_rest(
+                &mut self.module,
+                name,
+                args,
+                rest_param.clone(),
+                body,
+            )?;
 
             self.module
                 .finalize_definitions()
@@ -461,20 +465,32 @@ impl JIT {
         }));
 
         let code = result.map_err(|_| "JIT compilation failed".to_string())??;
-        self.script_io_bindings.record([(name, body, code)]);
+        let names = script_io::dependencies(args, rest_param.as_ref(), body);
+        self.script_io_bindings.record([(name, names, code)]);
         Ok(code)
     }
 
-    pub(crate) fn script_io_bindings_changed(&self, code: usize, env: &Environment) -> bool {
-        self.script_io_bindings.changed(code, env)
+    pub(crate) fn binding_fallback(
+        &self,
+        code: usize,
+        env: &Environment,
+    ) -> Option<crate::interpreter::explanation::Fallback> {
+        self.script_io_bindings.binding_fallback(code, env)
     }
 
     pub(crate) fn returns_closure(&self, code: usize) -> bool {
         self.closure_returns.returns_closure(code)
     }
 
-    pub(crate) fn script_io_may_block(&self, code: usize) -> bool {
-        self.script_io_bindings.may_block(code)
+    pub(crate) fn local_task_fallback(
+        &self,
+        code: usize,
+    ) -> Option<crate::interpreter::explanation::Fallback> {
+        self.script_io_bindings.local_task_fallback(code)
+    }
+
+    pub(crate) fn has_compiled_binding(&self, name: &str, code: usize) -> bool {
+        self.script_io_bindings.has_code(name, code)
     }
 
     pub fn register_signature(&mut self, name: &str, args: &[String], rest_param: Option<String>) {
@@ -511,11 +527,15 @@ impl JIT {
         }));
 
         let compiled = result.map_err(|_| "JIT batch compilation failed".to_string())??;
-        self.script_io_bindings.record(
-            defs.iter()
-                .zip(&compiled)
-                .map(|((name, _, _, body), (_, code))| (name.as_str(), body.as_slice(), *code)),
-        );
+        self.script_io_bindings
+            .record(
+                defs.iter()
+                    .zip(&compiled)
+                    .map(|((name, args, rest, body), (_, code))| {
+                        let names = script_io::dependencies(args, rest.as_ref(), body);
+                        (name.as_str(), names, *code)
+                    }),
+            );
         Ok(compiled)
     }
 

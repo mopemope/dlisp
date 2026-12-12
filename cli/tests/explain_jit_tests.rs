@@ -132,6 +132,54 @@ fn reports_script_io_boundary_choices_without_repeating_side_effects() {
 }
 
 #[test]
+fn changed_user_functions_invalidate_direct_and_transitive_jit_calls() {
+    let dir = TempDir::new().unwrap();
+    for replacement in ["(setq answer (lambda () 2))", "(defun answer () 2)"] {
+        let source = format!(
+            "(defun outer () (print :once) (middle))
+             (defun middle () (answer))
+             (defun answer () 1)
+             (defun local (answer) (+ answer 1))
+             (print (outer))
+             {replacement}
+             (print [(answer) (middle) (outer) (local 5)])"
+        );
+        let output = run(&dir, &source, &["--explain-jit"], &[]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b":once\n1\n:once\n[2 2 2 6]\n");
+        let log = String::from_utf8(output.stderr).unwrap();
+        for name in ["outer", "middle"] {
+            assert!(
+                log.contains(&format!(
+                    "JIT {name}: compiled after retry (interpreter boundary: changed function bindings)"
+                )),
+                "{log}"
+            );
+        }
+        assert!(log.contains("JIT local: compiled\n"), "{log}");
+        assert!(!log.contains("panicked"), "{log}");
+    }
+}
+
+#[test]
+fn transitive_dependencies_follow_the_callees_lexical_scope() {
+    let dir = TempDir::new().unwrap();
+    let source = "(defun answer () 1)
+                  (defun middle () (answer))
+                  (defvar saved answer)
+                  (setq answer (lambda () 2))
+                  (let ((answer saved))
+                    (defun outer () (middle))
+                    (print [(middle) (outer)]))";
+    let output = run(&dir, source, &["--explain-jit"], &[]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"[2 2]\n");
+    assert!(String::from_utf8(output.stderr)
+        .unwrap()
+        .contains("JIT outer: compiled (interpreter boundary: changed function bindings)"));
+}
+
+#[test]
 fn preserves_script_argument_separators() {
     let dir = TempDir::new().unwrap();
     let source = "(defun main () (dolist (arg (script-args)) (print arg)))";
@@ -213,6 +261,51 @@ fn preserves_script_arguments_and_evaluation_errors() {
     assert_eq!(explained.status, plain.status);
     assert_eq!(explained.stdout, plain.stdout);
     assert_eq!(explained.stderr, plain.stderr);
+}
+
+#[test]
+fn jit_waits_for_function_values_and_skips_unsupported_global_values() {
+    let dir = TempDir::new().unwrap();
+    let source = "(defun caller () (map inc [1 2]))
+                  (defun inc (x) (+ x 1))
+                  (defvar n 7)
+                  (defun read-n () n)
+                  (print (caller))
+                  (print (read-n))
+                  (defvar next inc)
+                  (defun alias-value () (map next [1 2]))
+                  (defun alias-call () (next 2))
+                  (print [(alias-value) (alias-call)])";
+    let plain = run(&dir, source, &[], &[]);
+    assert!(plain.status.success(), "{plain:?}");
+    assert_eq!(plain.stdout, b"[2 3]\n7\n[[2 3] 3]\n");
+    assert!(plain.stderr.is_empty(), "{plain:?}");
+    let output = run(&dir, source, &["--explain-jit"], &[]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, plain.stdout);
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert!(log.contains("JIT caller: compiled after retry\n"), "{log}");
+    assert!(log.contains("JIT inc: compiled\n"), "{log}");
+    assert!(log.contains("JIT read-n: unsupported value: n\n"), "{log}");
+    assert!(!log.contains("panicked"), "{log}");
+}
+
+#[test]
+fn stale_function_signatures_do_not_make_aliases_compilable() {
+    let dir = TempDir::new().unwrap();
+    for prior in ["missing", "8"] {
+        let source = format!(
+            "(defun inc (x) (+ x 1)) (defun next (x) {prior})
+             (setq next inc)
+             (defun through-map () (map next [1 2]))
+             (defun direct () (next 2))
+             (print [(through-map) (direct)])"
+        );
+        let output = run(&dir, &source, &[], &[]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"[[2 3] 3]\n");
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
 }
 
 #[test]
@@ -375,4 +468,49 @@ fn compiled_exit_completes_when_jit_report_stderr_is_blocked() {
     assert_eq!(status.code(), Some(6));
     assert_eq!(stdout, b":before\n");
     assert!(!after.exists());
+}
+
+#[test]
+fn jit_recv_yields_to_the_local_sender_through_a_forward_call() {
+    let dir = TempDir::new().unwrap();
+    let program = r#"
+        (defun wait-for-message (ch) (print :before) (receive-one ch))
+        (defun receive-one (ch) (recv ch))
+        (let ((ch (chan)))
+          (spawn (lambda () (send ch 42)))
+          (print (wait-for-message ch)))
+    "#;
+    let output = run(&dir, program, &["--explain-jit"], &[]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b":before\n42\n");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("JIT receive-one: compiled"), "{stderr}");
+    assert!(stderr.contains("JIT wait-for-message: compiled after retry (interpreter boundary: blocking recv with local tasks)"), "{stderr}");
+}
+
+#[test]
+fn jit_recv_distinguishes_local_names_from_calls_in_initializers() {
+    let dir = TempDir::new().unwrap();
+    let program = r#"
+        (defun increment (recv) (+ recv 1))
+        (defun collect (&rest recv) (count recv))
+        (defun through-binding (ch) (let ((quote (recv ch))) quote))
+        (let ((ch (chan)))
+          (spawn (lambda () (send ch 42)))
+          (print (increment 10))
+          (print (collect 1 2 3))
+          (print (through-binding ch)))
+    "#;
+    let output = run(&dir, program, &["--explain-jit"], &[]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"11\n3\n42\n");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("JIT increment: compiled\n"), "{stderr}");
+    assert!(stderr.contains("JIT collect: compiled\n"), "{stderr}");
+    assert!(
+        stderr.contains(
+            "JIT through-binding: compiled (interpreter boundary: blocking recv with local tasks)"
+        ),
+        "{stderr}"
+    );
 }
