@@ -123,6 +123,218 @@ fn repl_has_no_script_arguments() {
 }
 
 #[test]
+fn repl_evaluates_multiline_input_once_and_records_one_history_entry_per_submission() {
+    let state = TempDir::new().unwrap();
+    let form = "(progn ; wrong ] } and \" in a comment\n  (print \"once\")\n  (= \"[(;\n)]\" \"[(;\n)]\"))";
+    let form = format!("{form} ; trailing )");
+    let quoted = "' ; a reader prefix continues after this comment ]\n  (7 8)";
+    dlisp_cmd()
+        .env("XDG_STATE_HOME", state.path())
+        .write_stdin(format!("; [ comment only\n{form}\n{quoted}\n"))
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("once\n").count(1))
+        .stdout(predicate::str::contains("=> true\n"))
+        .stdout(predicate::str::contains("=> (7 8)\n"))
+        .stderr("");
+
+    let mut editor = rustyline::DefaultEditor::new().unwrap();
+    editor
+        .load_history(&state.path().join("dlisp/history.txt"))
+        .unwrap();
+    assert_eq!(
+        editor.history().into_iter().collect::<Vec<_>>(),
+        ["; [ comment only", form.as_str(), quoted]
+    );
+}
+
+#[test]
+fn repl_reports_mismatched_delimiters_and_unfinished_eof_without_evaluating_the_prefix() {
+    let state = TempDir::new().unwrap();
+    dlisp_cmd()
+        .env("XDG_STATE_HOME", state.path())
+        .write_stdin(")\n(print \"discarded\") (list\n ]\n(+ 4 5)\n(print \"unfinished\") '\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("=> 9\n"))
+        .stdout(predicate::str::contains("discarded").not())
+        .stdout(predicate::str::contains("unfinished").not())
+        .stderr(predicate::str::contains("<repl>:1:1: Parse Error:"))
+        .stderr(predicate::str::contains("<repl>:2:2: Parse Error:"))
+        .stderr(predicate::str::contains(" ]\n ^"))
+        .stderr(predicate::str::contains("<repl>:1:23: Parse Error:"))
+        .stderr(predicate::str::contains("end of input"));
+}
+
+#[test]
+fn repl_unquote_splicing_waits_for_its_operand_and_reports_eof() {
+    let state = TempDir::new().unwrap();
+    dlisp_cmd()
+        .env("XDG_STATE_HOME", state.path())
+        .write_stdin("',@\n(7 8)\n,@\n")
+        .assert()
+        .success()
+        // Rustyline prints prompts for unsupported terminals even with piped stdin.
+        .stdout(
+            predicate::eq("Welcome to dlisp v0.1.0\n=> (unquote-splicing (7 8))\nCTRL-D\n").or(
+                predicate::eq(concat!(
+                    "Welcome to dlisp v0.1.0\n",
+                    "🐕️> ... => (unquote-splicing (7 8))\n",
+                    "🐕️> ... CTRL-D\n"
+                )),
+            ),
+        )
+        .stderr(predicate::str::contains("<repl>:1:3: Parse Error:").count(1))
+        .stderr(predicate::str::contains(
+            "<repl>:1:3: Parse Error: found end of input",
+        ))
+        .stderr(predicate::str::contains("\n,@\n  ^\n"));
+
+    let mut editor = rustyline::DefaultEditor::new().unwrap();
+    editor
+        .load_history(&state.path().join("dlisp/history.txt"))
+        .unwrap();
+    assert_eq!(
+        editor.history().into_iter().collect::<Vec<_>>(),
+        ["',@\n(7 8)"]
+    );
+}
+
+#[test]
+fn file_and_compile_parse_diagnostics_report_utf8_source_and_keep_exit_status() {
+    let (_dir, script, output) =
+        write_temp_script("構文 error", "(print \"discarded\")\r\n(list \"猫\" ]\r\n");
+    let location = format!("{}:2:11: Parse Error:", script.display());
+    for compile in [false, true] {
+        let mut cmd = dlisp_cmd();
+        if compile {
+            cmd.arg("compile");
+        }
+        cmd.arg(&script);
+        if compile {
+            cmd.arg("-o").arg(&output);
+        }
+        cmd.assert()
+            .code(1)
+            .stdout("")
+            .stderr(predicate::str::contains(location.as_str()))
+            .stderr(predicate::str::contains("(list \"猫\" ]\n           ^"));
+    }
+    assert!(!output.exists());
+    assert!(!script.with_extension("o").exists());
+}
+
+#[test]
+fn parse_diagnostics_escape_terminal_controls_and_preserve_the_caret() {
+    let (_dir, script, _) = write_temp_script(
+        "control_characters",
+        "; line one\r\n\t(list \"猫\rabc\" \u{1b}[2J)\r\n",
+    );
+    dlisp_cmd()
+        .arg(&script)
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(predicate::str::contains(":2:16: Parse Error:"))
+        .stderr(predicate::str::contains(r"\u{1b}").count(2))
+        .stderr(predicate::str::contains("\u{1b}").not())
+        .stderr(predicate::str::contains('\r').not())
+        .stderr(predicate::str::contains(
+            "\t(list \"猫\\rabc\" \\u{1b}[2J)\n\t                ^",
+        ));
+}
+
+#[cfg(unix)]
+#[test]
+fn parse_diagnostics_escape_controls_in_the_filename() {
+    let (_dir, script, _) = write_temp_script("line\nbreak\u{1b}", ")");
+    dlisp_cmd()
+        .arg(&script)
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            r"line\nbreak\u{1b}.lisp:1:1: Parse Error:",
+        ))
+        .stderr(predicate::str::contains("\u{1b}").not());
+}
+
+#[test]
+fn parse_diagnostics_for_required_or_loaded_files_identify_the_inner_source() {
+    let (dir, script, output) = write_temp_script("outer", "(require \"./bad.lisp\")");
+    let inner = dir.path().join("bad.lisp");
+    fs::write(&inner, "; line one\n(list \"猫\" ]\n").unwrap();
+    let required_diagnostic = format!(
+        "{}:2:11: Parse Error:",
+        inner.canonicalize().unwrap().display()
+    );
+    let loaded_diagnostic = format!(
+        "{}:2:11: Parse Error:",
+        dir.path()
+            .canonicalize()
+            .unwrap()
+            .join("./bad.lisp")
+            .display()
+    );
+
+    for (form, compile, context, diagnostic) in [
+        ("require", false, "required file", &required_diagnostic),
+        ("require", true, "required file", &required_diagnostic),
+        ("load", false, "loaded file", &loaded_diagnostic),
+    ] {
+        fs::write(&script, format!("({form} \"./bad.lisp\")")).unwrap();
+        let mut cmd = dlisp_cmd();
+        if compile {
+            cmd.arg("compile");
+        }
+        cmd.arg(&script);
+        if compile {
+            cmd.arg("-o").arg(&output);
+        }
+        cmd.assert()
+            .code(1)
+            .stdout("")
+            .stderr(predicate::str::contains(context))
+            .stderr(predicate::str::contains(diagnostic.as_str()).count(1))
+            .stderr(predicate::str::contains("(list \"猫\" ]\n           ^"));
+    }
+    assert!(!output.exists());
+
+    for (form, diagnostic) in [
+        ("load", &loaded_diagnostic),
+        ("require", &required_diagnostic),
+    ] {
+        fs::write(
+            &script,
+            format!("(try ({form} \"./bad.lisp\") (catch e (print (error-value e))))"),
+        )
+        .unwrap();
+        dlisp_cmd()
+            .arg(&script)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(diagnostic.as_str()).count(1))
+            .stderr("");
+    }
+}
+
+#[test]
+fn file_and_compiled_execution_accept_a_multiline_reader_prefix() {
+    let (_dir, script, output) = write_temp_script(
+        "multiline_quote",
+        "(defun main () (print (car '\n ; quoted list below\n (5 9))))",
+    );
+    dlisp_cmd().arg(&script).assert().success().stdout("5\n");
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+    Command::new(&output).assert().success().stdout("5\n");
+}
+
+#[test]
 fn write_file_does_not_truncate_nul_in_compiled_string_literals() {
     let (dir, script, output) = write_temp_script(
         "nul_string",

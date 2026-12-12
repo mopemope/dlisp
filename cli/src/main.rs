@@ -13,7 +13,7 @@ use dlisp_core::ast::Value;
 use dlisp_core::builtins::sys::init_script_args;
 use dlisp_core::forms::require::normalize_source_dir;
 use dlisp_core::interpreter::{default_env, Interpreter};
-use dlisp_core::parser::parse;
+use dlisp_core::parser::diagnostics::parse_with_diagnostics;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::{env, fs};
@@ -110,7 +110,7 @@ async fn main() -> anyhow::Result<()> {
                         .push_source_dir(normalize_source_dir(parent));
                 }
                 let mut interpreter = Interpreter::new();
-                match parse(&content) {
+                match parse_with_diagnostics(file.display(), &content) {
                     Ok(vals) => {
                         for val in vals {
                             if let Err(e) = interpreter.eval(val, &mut env).await {
@@ -133,8 +133,8 @@ async fn main() -> anyhow::Result<()> {
 
                         Ok(())
                     }
-                    Err(e) => {
-                        eprintln!("\x1b[31mParse Error:\x1b[0m {:?}", e);
+                    Err(diagnostic) => {
+                        eprintln!("{diagnostic}");
                         std::process::exit(1);
                     }
                 }

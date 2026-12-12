@@ -20,6 +20,7 @@
 
 評価と適用:
 - `eval`, `apply`, `quote`, `macroexpand`, `load`, `require`
+- `quote` の糖衣構文と改行の扱いは [言語仕様](spec.md#評価補助とメタプログラミング) を参照
 
 高階操作:
 - `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`, `map-indexed`, `update`, `map-keys`, `map-vals`

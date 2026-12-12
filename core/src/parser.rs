@@ -1,6 +1,8 @@
 use crate::ast::Value;
 use chumsky::prelude::*;
 
+pub mod diagnostics;
+
 /// Maximum allowed expression nesting depth accepted by [`parse`].
 ///
 /// Inputs deeper than this are rejected with a tidy parse error before the
@@ -184,27 +186,25 @@ pub fn parser<'src>() -> impl Parser<'src, &'src str, Vec<Value>, extra::Err<Ric
         .padded();
 
     recursive(|expr| {
-        let list = expr
-            .clone()
-            .padded()
-            .repeated()
-            .collect()
-            .delimited_by(just('('), just(')'))
-            .map(Value::List);
-
-        let vector = expr
-            .clone()
-            .padded()
-            .repeated()
-            .collect()
-            .delimited_by(just('['), just(']'))
-            .map(Value::Vector);
-
-        let map = expr
+        let items = expr
             .clone()
             .padded()
             .repeated()
             .collect::<Vec<Value>>()
+            .padded_by(comment.repeated())
+            .padded();
+
+        let list = items
+            .clone()
+            .delimited_by(just('('), just(')'))
+            .map(Value::List);
+
+        let vector = items
+            .clone()
+            .delimited_by(just('['), just(']'))
+            .map(Value::Vector);
+
+        let map = items
             .delimited_by(just('{'), just('}'))
             .try_map(|vec, span| {
                 if vec.len() % 2 != 0 {
@@ -221,46 +221,41 @@ pub fn parser<'src>() -> impl Parser<'src, &'src str, Vec<Value>, extra::Err<Ric
                 }
             });
 
+        let reader_operand = expr.padded();
         let quoted = just('\'')
-            .ignore_then(expr.clone())
+            .ignore_then(reader_operand.clone())
             .map(|v| Value::List(vec![Value::Symbol("quote".to_string()), v]));
 
         let backquoted = just('`')
-            .ignore_then(expr.clone())
+            .ignore_then(reader_operand.clone())
             .map(|v| Value::List(vec![Value::Symbol("backquote".to_string()), v]));
 
-        let unquote_spliced = just(",@")
-            .ignore_then(expr.clone())
-            .map(|v| Value::List(vec![Value::Symbol("unquote-splicing".to_string()), v]));
-
         let unquoted = just(',')
-            .ignore_then(expr.clone())
-            .map(|v| Value::List(vec![Value::Symbol("unquote".to_string()), v]));
+            .ignore_then(just('@').or_not())
+            .then(reader_operand)
+            .map(|(splice, value)| {
+                let name = if splice.is_some() {
+                    "unquote-splicing"
+                } else {
+                    "unquote"
+                };
+                Value::List(vec![Value::Symbol(name.to_string()), value])
+            });
 
         // Order matters: float before int, boolean/nil before symbol if strictly overlapping,
         // but here true/false/nil are specific keywords.
         choice((
-            float,
-            int,
-            boolean,
-            nil,
-            string,
-            list,
-            vector,
-            map,
-            quoted,
-            backquoted,
-            unquote_spliced,
-            unquoted,
+            float, int, boolean, nil, string, list, vector, map, quoted, backquoted, unquoted,
             keyword, // keyword before symbol since both start with alphanumeric but keyword has :
             symbol,  // symbol is last catch-all for identifiers
         ))
         .padded_by(comment.repeated()) // parsing comments trailing/surrounding values
     })
-    .padded_by(comment.repeated())
     .padded()
     .repeated()
     .collect()
+    .padded_by(comment.repeated())
+    .padded()
     .then_ignore(end())
 }
 
