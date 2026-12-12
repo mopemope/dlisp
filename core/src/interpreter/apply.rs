@@ -44,10 +44,11 @@ pub async fn apply(
                 }
             }
 
-            // Compiled I/O can block the thread running the LocalSet. While
-            // peers exist, select the evaluator before executing any of the body.
+            // Use the evaluator for blocking script I/O when local peers need
+            // the same thread. Choose before executing any of the body.
             if let Some(code_ptr) = jit_code
-                && !interpreter.has_other_local_tasks()
+                && !(interpreter.has_other_local_tasks()
+                    && interpreter.jit.script_io_may_block(code_ptr))
                 && !interpreter.jit.interpreted_returns.contains(&code_ptr)
                 && !interpreter.jit.script_io_bindings_changed(
                     code_ptr,

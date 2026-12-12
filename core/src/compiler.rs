@@ -1,4 +1,5 @@
 use crate::ast::Value;
+use crate::builtins::SCRIPT_IO_BUILTINS;
 use crate::codegen::CodeGen;
 use crate::environment::Environment;
 use crate::forms::require;
@@ -207,12 +208,19 @@ impl AOTCompiler {
                     has_main = true;
                 }
 
-                self.codegen.register_function_metadata(
-                    &mut self.module,
-                    &name,
-                    &arg_names,
-                    rest_param.clone(),
-                );
+                // These builtins previously reached forward user definitions
+                // through named calls. Keep that resolution after adding lowering.
+                if SCRIPT_IO_BUILTINS
+                    .iter()
+                    .any(|(builtin, _)| *builtin == name)
+                {
+                    self.codegen.register_function_metadata(
+                        &mut self.module,
+                        &name,
+                        &arg_names,
+                        rest_param.clone(),
+                    );
+                }
                 functions.push((name, arg_names, rest_param, body.to_vec()));
                 continue;
             }
@@ -220,8 +228,6 @@ impl AOTCompiler {
             init_exprs.push(expr);
         }
 
-        // All source definitions take precedence over builtins, including
-        // definitions that follow the function being lowered.
         let fn_names = functions.iter().map(|(name, ..)| name.clone()).collect();
         for (name, arg_names, rest_param, body) in functions {
             for expr in &body {

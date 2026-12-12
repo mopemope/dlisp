@@ -103,7 +103,7 @@ async fn script_io_jit_remains_available_after_local_tasks_and_unrelated_shadowi
     let mut env = default_env();
     let mut interpreter = Interpreter::new();
     let forms = parse(
-        "(defun probe () 42)
+        "(defun probe () (if false (read-line) 42))
          (defun deliver (ch) (send ch 1))
          (defun write-file (path content) false)",
     )

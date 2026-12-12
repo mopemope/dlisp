@@ -123,7 +123,7 @@
 - 不存在の場合、`read-file` は `nil`、`file-exists?` / `is-dir?` / `is-file?` / `delete-file` は `false`。それ以外の OS エラーは例外。`list-dir` の列挙順は保証しない。`delete-file` はディレクトリを再帰削除する
 - `sh` は単一文字列なら `sh -c`、複数文字列なら実行ファイルと引数として実行し、`{:status 整数 :stdout 文字列 :stderr 文字列}` を返す。終了コードが非ゼロでも map を返し、直接指定した実行ファイルが存在しない場合は status -1。シグナル終了も status -1
 - `read-file` の内容に NUL が含まれる場合は `read-file result contains NUL`、`sh` の stdout / stderr に NUL が含まれる場合は `sh output contains NUL`。いずれも全経路で捕捉可能エラーとなり、文字列を切り捨てない
-- compiled runtime の I/O は同期処理。評価器が起動した `spawn` のタスクが同じセッションに残っている間は、評価器の協調実行を使う。実行経路は関数本体の評価前に選ぶ
+- compiled runtime の I/O は同期処理。`read-line`、`read-stdin`、`write-file` に到達し得る関数は、同じセッションで評価器が起動した `spawn` のタスクが並行する場合、評価器の協調実行を使う。実行経路は関数本体の評価前に選ぶ
 - `read-line`、`read-stdin`、`write-file`、`script-args` の束縛をユーザー定義で置き換えると、以前コンパイルされた呼び出しも新しい束縛を使う
 
 ## JIT / AOT

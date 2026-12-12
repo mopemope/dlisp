@@ -1,23 +1,35 @@
 use crate::ast::Value;
-use crate::builtins::{io, sys};
+use crate::builtins::SCRIPT_IO_BUILTINS;
 use crate::environment::Environment;
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-const SCRIPT_IO_BUILTINS: [(&str, Value); 4] = [
-    ("script-args", Value::NativeFunc(sys::get_script_args)),
-    ("read-line", Value::NativeFunc(io::read_line)),
-    ("read-stdin", Value::NativeFunc(io::read_stdin)),
-    ("write-file", Value::NativeFunc(io::write_file)),
-];
+type FunctionBindings = HashMap<usize, HashSet<&'static str>>;
+
+/// Code identities are shared by all interpreters in the same local session.
+#[derive(Clone, Default)]
+pub(crate) struct ScriptIoRegistry(Arc<Mutex<FunctionBindings>>);
+
+impl ScriptIoRegistry {
+    fn lock(&self) -> MutexGuard<'_, FunctionBindings> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
 
 /// Builtin bindings that compiled calls rely on, including through callees.
-#[derive(Default)]
 pub(super) struct ScriptIoBindings {
     by_name: HashMap<String, HashSet<&'static str>>,
-    by_address: HashMap<usize, HashSet<&'static str>>,
+    by_address: ScriptIoRegistry,
 }
 
 impl ScriptIoBindings {
+    pub(super) fn new(by_address: ScriptIoRegistry) -> Self {
+        Self {
+            by_name: HashMap::new(),
+            by_address,
+        }
+    }
+
     pub(super) fn record<'a>(
         &mut self,
         functions: impl IntoIterator<Item = (&'a str, &'a [Value], *const u8)>,
@@ -64,20 +76,27 @@ impl ScriptIoBindings {
             }
         }
 
+        let mut by_address = self.by_address.lock();
         for (name, _, code) in functions {
             let used = dependencies.remove(name).unwrap();
             self.by_name.insert(name.to_string(), used.clone());
-            if !used.is_empty() {
-                self.by_address.insert(code as usize, used);
-            }
+            by_address.insert(code as usize, used);
         }
     }
 
     pub(super) fn changed(&self, code: usize, env: &Environment) -> bool {
-        self.by_address.get(&code).is_some_and(|used| {
+        self.by_address.lock().get(&code).is_some_and(|used| {
             SCRIPT_IO_BUILTINS.iter().any(|(name, original)| {
                 used.contains(name) && env.get(name).as_ref() != Some(original)
             })
+        })
+    }
+
+    pub(super) fn may_block(&self, code: usize) -> bool {
+        // Compiled code from outside this session has no dependency metadata.
+        self.by_address.lock().get(&code).is_none_or(|used| {
+            used.iter()
+                .any(|&name| matches!(name, "read-line" | "read-stdin" | "write-file"))
         })
     }
 }

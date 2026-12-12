@@ -6,6 +6,7 @@ use std::collections::HashSet;
 
 mod script_io;
 use script_io::ScriptIoBindings;
+pub(crate) use script_io::ScriptIoRegistry;
 
 #[allow(dead_code)]
 pub struct JIT {
@@ -17,6 +18,12 @@ pub struct JIT {
 
 impl Default for JIT {
     fn default() -> Self {
+        Self::with_script_io_registry(ScriptIoRegistry::default())
+    }
+}
+
+impl JIT {
+    pub(crate) fn with_script_io_registry(registry: ScriptIoRegistry) -> Self {
         #[allow(unused_mut)]
         let mut builder = JITBuilder::new(cranelift_module::default_libcall_names()).unwrap();
 
@@ -393,7 +400,7 @@ impl Default for JIT {
             codegen: CodeGen::new(),
             module,
             interpreted_returns: HashSet::new(),
-            script_io_bindings: ScriptIoBindings::default(),
+            script_io_bindings: ScriptIoBindings::new(registry),
         }
     }
 }
@@ -438,6 +445,10 @@ impl JIT {
 
     pub(crate) fn script_io_bindings_changed(&self, code: usize, env: &Environment) -> bool {
         self.script_io_bindings.changed(code, env)
+    }
+
+    pub(crate) fn script_io_may_block(&self, code: usize) -> bool {
+        self.script_io_bindings.may_block(code)
     }
 
     pub fn register_signature(&mut self, name: &str, args: &[String], rest_param: Option<String>) {

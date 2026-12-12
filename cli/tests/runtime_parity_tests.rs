@@ -311,20 +311,32 @@ fn script_io_write_errors_stop_later_side_effects() {
 
 #[test]
 fn script_io_waits_for_stdin_without_blocking_local_tasks() {
-    for read in ["read-line", "read-stdin"] {
+    for (read, reader_is_spawned) in [
+        ("read-line", false),
+        ("read-stdin", false),
+        ("read-line", true),
+        ("read-stdin", true),
+    ] {
         let dir = TempDir::new().unwrap();
         let source = dir.path().join("probe.lisp");
-        fs::write(
-            &source,
-            format!(
-                r#"(defun announce () (print "ready"))
-                   (defun receive () ({read}))
-                   (defun input () (print (receive)))
-                   (spawn announce)
-                   (input)"#
-            ),
-        )
-        .unwrap();
+        let program = if reader_is_spawned {
+            r#"(defun input (started finished)
+                 (send started 1)
+                 (print (receive))
+                 (send finished 1))
+               (defvar started (chan))
+               (defvar finished (chan))
+               (spawn input started finished)
+               (recv started)
+               (print "ready")
+               (recv finished)"#
+        } else {
+            r#"(defun announce () (print "ready"))
+               (defun input () (print (receive)))
+               (spawn announce)
+               (input)"#
+        };
+        fs::write(&source, format!("(defun receive () ({read}))\n{program}")).unwrap();
         let mut child = ProcessCommand::new(env!("CARGO_BIN_EXE_dlisp"))
             .arg(source)
             .env("XDG_STATE_HOME", dir.path().join("state"))
@@ -348,7 +360,7 @@ fn script_io_waits_for_stdin_without_blocking_local_tasks() {
             let _ = child.kill();
             child.wait().unwrap();
             let _ = reader.join();
-            panic!("{read} did not let the local task announce readiness: {first_line:?}");
+            panic!("{read}, spawned reader {reader_is_spawned}: expected readiness, got {first_line:?}");
         }
         child.stdin.take().unwrap().write_all(b"input\n").unwrap();
         let output = child.wait_with_output().unwrap();
@@ -421,6 +433,51 @@ fn script_io_forward_calls_respect_user_definitions() {
             .stdout("false\n(:line :stdin :args)\n")
             .stderr("");
         assert_eq!(fs::read(dir.path().join("output")).unwrap(), b"original");
+    }
+}
+
+#[test]
+fn script_io_forward_declarations_preserve_existing_builtin_resolution() {
+    for mode in ["jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("probe.lisp");
+        fs::write(
+            &source,
+            r#"(defun announce () (print "ready"))
+               (announce)
+               (defun print (value) false)"#,
+        )
+        .unwrap();
+        source_command(&source, mode, &dir)
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .timeout(Duration::from_secs(5))
+            .assert()
+            .success()
+            .stdout("ready\n")
+            .stderr("");
+    }
+}
+
+#[test]
+fn script_io_pending_tasks_leave_pure_recursive_functions_compiled() {
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("probe.lisp");
+    let definition = "(defun walk (n) (if (= n 0) 0 (+ 1 (walk (- n 1)))))";
+    for program in [
+        "(defun ping () 0) (spawn ping) (print (walk 1024))",
+        "(defun walk-and-send (out) (send out (walk 1024)))
+         (defvar result (chan))
+         (spawn walk-and-send result)
+         (print (recv result))",
+    ] {
+        fs::write(&source, format!("{definition}\n{program}")).unwrap();
+        source_command(&source, "jit", &dir)
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .timeout(Duration::from_secs(5))
+            .assert()
+            .success()
+            .stdout("1024\n")
+            .stderr("");
     }
 }
 
