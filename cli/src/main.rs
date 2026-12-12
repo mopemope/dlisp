@@ -118,18 +118,16 @@ async fn main() -> anyhow::Result<()> {
                 let mut interpreter = Interpreter::new();
                 match parse(&content) {
                     Ok(vals) => {
-                        if args.explain_jit {
-                            interpreter.enable_jit_explanation();
-                        }
-                        let explain = |interpreter: &Interpreter| {
-                            if args.explain_jit {
-                                let _ = interpreter.write_jit_explanation(std::io::stderr().lock());
+                        let report_jit = args.explain_jit.then(|| interpreter.explain_script_jit());
+                        let explain = || {
+                            if let Some(report) = report_jit {
+                                report();
                             }
                         };
                         for val in vals {
                             if let Err(e) = interpreter.eval(val, &mut env).await {
                                 eprintln!("\x1b[31mError:\x1b[0m {}", e);
-                                explain(&interpreter);
+                                explain();
                                 std::process::exit(1);
                             }
                         }
@@ -141,13 +139,13 @@ async fn main() -> anyhow::Result<()> {
                                 if let Err(e) = interpreter.apply(main_val, vec![], &mut env).await
                                 {
                                     eprintln!("\x1b[31mError in main:\x1b[0m {}", e);
-                                    explain(&interpreter);
+                                    explain();
                                     std::process::exit(1);
                                 }
                             }
                         }
 
-                        explain(&interpreter);
+                        explain();
                         Ok(())
                     }
                     Err(e) => {

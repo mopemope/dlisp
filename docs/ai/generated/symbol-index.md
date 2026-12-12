@@ -9,46 +9,46 @@ Lookup table for AI agents: jump straight to the definition instead of grepping.
 
 Registered in the evaluator registry.
 
-- `and` — core/src/forms/registry.rs:600
-- `apply` — core/src/forms/registry.rs:614
-- `cond` — core/src/forms/registry.rs:599
-- `defmacro` — core/src/interpreter.rs:153
-- `defun` — core/src/forms/registry.rs:588
-- `defvar` — core/src/forms/registry.rs:594
-- `do` — core/src/forms/registry.rs:598
-- `dolist` — core/src/forms/registry.rs:621
-- `dotimes` — core/src/forms/registry.rs:620
-- `eval` — core/src/forms/registry.rs:613
-- `every` — core/src/forms/registry.rs:606
-- `filter` — core/src/forms/registry.rs:603
-- `find` — core/src/forms/registry.rs:607
-- `for-each` — core/src/forms/registry.rs:608
-- `if` — core/src/forms/registry.rs:589
-- `lambda` — core/src/forms/registry.rs:593
-- `let` — core/src/forms/registry.rs:590
-- `let*` — core/src/forms/registry.rs:591
-- `load` — core/src/forms/registry.rs:623
-- `loop` — core/src/forms/registry.rs:616
-- `macroexpand` — core/src/forms/registry.rs:622
-- `map` — core/src/forms/registry.rs:602
-- `map-indexed` — core/src/forms/registry.rs:609
-- `map-keys` — core/src/forms/registry.rs:611
-- `map-vals` — core/src/forms/registry.rs:612
-- `or` — core/src/forms/registry.rs:601
-- `progn` — core/src/forms/registry.rs:597
-- `quote` — core/src/forms/registry.rs:595
-- `recur` — core/src/forms/registry.rs:617
-- `reduce` — core/src/forms/registry.rs:604
-- `require` — core/src/forms/registry.rs:624
-- `setq` — core/src/forms/registry.rs:596
-- `some` — core/src/forms/registry.rs:605
-- `spawn` — core/src/forms/registry.rs:592
-- `throw` — core/src/forms/registry.rs:626
-- `try` — core/src/forms/registry.rs:625
-- `unless` — core/src/forms/registry.rs:619
-- `update` — core/src/forms/registry.rs:610
-- `when` — core/src/forms/registry.rs:618
-- `while` — core/src/forms/registry.rs:615
+- `and` — core/src/forms/registry.rs:604
+- `apply` — core/src/forms/registry.rs:618
+- `cond` — core/src/forms/registry.rs:603
+- `defmacro` — core/src/interpreter.rs:149
+- `defun` — core/src/forms/registry.rs:592
+- `defvar` — core/src/forms/registry.rs:598
+- `do` — core/src/forms/registry.rs:602
+- `dolist` — core/src/forms/registry.rs:625
+- `dotimes` — core/src/forms/registry.rs:624
+- `eval` — core/src/forms/registry.rs:617
+- `every` — core/src/forms/registry.rs:610
+- `filter` — core/src/forms/registry.rs:607
+- `find` — core/src/forms/registry.rs:611
+- `for-each` — core/src/forms/registry.rs:612
+- `if` — core/src/forms/registry.rs:593
+- `lambda` — core/src/forms/registry.rs:597
+- `let` — core/src/forms/registry.rs:594
+- `let*` — core/src/forms/registry.rs:595
+- `load` — core/src/forms/registry.rs:627
+- `loop` — core/src/forms/registry.rs:620
+- `macroexpand` — core/src/forms/registry.rs:626
+- `map` — core/src/forms/registry.rs:606
+- `map-indexed` — core/src/forms/registry.rs:613
+- `map-keys` — core/src/forms/registry.rs:615
+- `map-vals` — core/src/forms/registry.rs:616
+- `or` — core/src/forms/registry.rs:605
+- `progn` — core/src/forms/registry.rs:601
+- `quote` — core/src/forms/registry.rs:599
+- `recur` — core/src/forms/registry.rs:621
+- `reduce` — core/src/forms/registry.rs:608
+- `require` — core/src/forms/registry.rs:628
+- `setq` — core/src/forms/registry.rs:600
+- `some` — core/src/forms/registry.rs:609
+- `spawn` — core/src/forms/registry.rs:596
+- `throw` — core/src/forms/registry.rs:630
+- `try` — core/src/forms/registry.rs:629
+- `unless` — core/src/forms/registry.rs:623
+- `update` — core/src/forms/registry.rs:614
+- `when` — core/src/forms/registry.rs:622
+- `while` — core/src/forms/registry.rs:619
 
 ## Builtins
 
@@ -141,7 +141,7 @@ Registered into the default environment.
 
 - `dlisp_add` — runtime/src/arith.rs:71
 - `dlisp_append` — runtime/src/lists.rs:91
-- `dlisp_args` — runtime/src/sys.rs:118
+- `dlisp_args` — runtime/src/sys.rs:154
 - `dlisp_atom_deref` — runtime/src/concurrency.rs:355
 - `dlisp_atom_new` — runtime/src/concurrency.rs:340
 - `dlisp_atom_p` — runtime/src/concurrency.rs:395
@@ -161,7 +161,7 @@ Registered into the default environment.
 - `dlisp_conj` — runtime/src/collections.rs:35
 - `dlisp_cons` — runtime/src/constructors.rs:186
 - `dlisp_contains` — runtime/src/maps.rs:259
-- `dlisp_cwd` — runtime/src/sys.rs:83
+- `dlisp_cwd` — runtime/src/sys.rs:119
 - `dlisp_delete_file` — runtime/src/io.rs:98
 - `dlisp_dissoc` — runtime/src/maps.rs:279
 - `dlisp_div` — runtime/src/arith.rs:92
@@ -170,7 +170,7 @@ Registered into the default environment.
 - `dlisp_error_p` — runtime/src/errors.rs:92
 - `dlisp_error_value` — runtime/src/errors.rs:104
 - `dlisp_every` — runtime/src/higher_order.rs:265
-- `dlisp_exit` — runtime/src/sys.rs:155
+- `dlisp_exit` — runtime/src/sys.rs:191
 - `dlisp_file_exists` — runtime/src/io.rs:23
 - `dlisp_filter` — runtime/src/higher_order.rs:138
 - `dlisp_find` — runtime/src/higher_order.rs:305
@@ -179,7 +179,7 @@ Registered into the default environment.
 - `dlisp_gc_init` — runtime/src/gc.rs:30
 - `dlisp_gc_malloc` — runtime/src/gc.rs:40
 - `dlisp_get` — runtime/src/collections.rs:10
-- `dlisp_getenv` — runtime/src/sys.rs:33
+- `dlisp_getenv` — runtime/src/sys.rs:69
 - `dlisp_gt` — runtime/src/cmp.rs:119
 - `dlisp_gte` — runtime/src/cmp.rs:185
 - `dlisp_is_dir` — runtime/src/io.rs:54
@@ -230,10 +230,10 @@ Registered into the default environment.
 - `dlisp_reduce` — runtime/src/higher_order.rs:182
 - `dlisp_require_number` — runtime/src/arith.rs:60
 - `dlisp_reverse` — runtime/src/lists.rs:118
-- `dlisp_script_args` — runtime/src/sys.rs:134
+- `dlisp_script_args` — runtime/src/sys.rs:170
 - `dlisp_select_keys` — runtime/src/maps.rs:334
-- `dlisp_set_cwd` — runtime/src/sys.rs:99
-- `dlisp_setenv` — runtime/src/sys.rs:55
+- `dlisp_set_cwd` — runtime/src/sys.rs:135
+- `dlisp_setenv` — runtime/src/sys.rs:91
 - `dlisp_sh` — runtime/src/os.rs:24
 - `dlisp_sleep` — runtime/src/task.rs:172
 - `dlisp_some` — runtime/src/higher_order.rs:227

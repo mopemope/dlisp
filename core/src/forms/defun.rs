@@ -1,6 +1,7 @@
 use crate::ast::Value;
 use crate::environment::Environment;
 use crate::eval_failure::EvalFailure;
+use crate::forms::registry::FormRegistry;
 use crate::interpreter::explanation::{Compilation, JitExplanation};
 use crate::jit::JIT;
 use std::cell::RefCell;
@@ -103,7 +104,7 @@ struct JitGate<'a> {
     current_func: &'a str,
     env: &'a Environment,
     pending_functions: &'a HashSet<String>,
-    explain: bool,
+    forms: Option<&'a FormRegistry>,
 }
 
 fn find_uncompiled_call<'a>(
@@ -275,11 +276,15 @@ fn find_uncompiled_call<'a>(
                             // higher-order forms registered only in the
                             // interpreter registry) need no env binding.
                             if !crate::codegen::COMPILED_BUILTINS.contains(&op.as_str()) {
-                                return Some(if is_interpreter_only_special_form(op) {
-                                    GateFailure::Unsupported(op)
-                                } else {
-                                    GateFailure::Unresolved(op)
-                                });
+                                return Some(
+                                    if is_interpreter_only_special_form(op)
+                                        || gate.forms.is_some_and(|forms| forms.get(op).is_some())
+                                    {
+                                        GateFailure::Unsupported(op)
+                                    } else {
+                                        GateFailure::Unresolved(op)
+                                    },
+                                );
                             }
                         }
                         Some(_) => {}
@@ -299,7 +304,7 @@ fn find_uncompiled_call<'a>(
                 find_uncompiled_call(gate, k, locals)
                     .or_else(|| find_uncompiled_call(gate, v, locals))
             });
-            if gate.explain {
+            if gate.forms.is_some() {
                 // Map iteration order does not affect eligibility. Pick a stable
                 // reason for the report even when multiple entries block JIT.
                 failures.min()
@@ -313,7 +318,7 @@ fn find_uncompiled_call<'a>(
 
 fn retry_pending_jit_functions(
     jit: &mut JIT,
-    explanation: Option<&RefCell<JitExplanation>>,
+    explanation: Option<(&JitExplanation, &FormRegistry)>,
     env: &mut Rc<RefCell<Environment>>,
 ) {
     let candidates: Vec<(crate::ast::FuncDef, Option<Rc<RefCell<Environment>>>)> = {
@@ -362,18 +367,14 @@ fn retry_pending_jit_functions(
                     current_func: name,
                     env: &borrowed,
                     pending_functions: &selected,
-                    explain: explanation.is_some(),
+                    forms: explanation.map(|(_, forms)| forms),
                 };
                 if let Some(failure) = body
                     .iter()
                     .find_map(|expr| find_uncompiled_call(&gate, expr, &locals))
                 {
-                    if let Some(explanation) = explanation {
-                        explanation.borrow_mut().record(
-                            env,
-                            name,
-                            Compilation::Blocked(failure.to_string()),
-                        );
+                    if let Some((explanation, _)) = explanation {
+                        explanation.record(env, name, Compilation::Blocked(failure.to_string()));
                     }
                     false
                 } else {
@@ -400,46 +401,56 @@ fn retry_pending_jit_functions(
 
     let defs: Vec<_> = compilable.iter().map(|(def, _)| def.clone()).collect();
 
-    if let Ok(compiled) = jit.compile_batch_with_rest(&defs) {
-        for (name, code_ptr) in &compiled {
-            if let Some(((name, args, rest_param, body), captured_env)) = compilable
-                .iter()
-                .find(|((candidate_name, _, _, _), _)| candidate_name == name)
-            {
-                env.borrow_mut().set(
-                    name.clone(),
-                    Value::UserFunc {
-                        args: args.clone(),
-                        rest_param: rest_param.clone(),
-                        body: body.clone(),
-                        jit_code: Some(*code_ptr as usize),
-                        env: captured_env.clone(),
-                    },
-                );
+    let compiled = match jit.compile_batch_with_rest(&defs) {
+        Ok(compiled) => compiled,
+        Err(error) => {
+            if let Some((explanation, _)) = explanation {
+                for (name, _, _, _) in &defs {
+                    let failure = if defs.len() == 1 {
+                        Compilation::Failed(error.clone())
+                    } else {
+                        Compilation::BatchFailed(error.clone())
+                    };
+                    explanation.record(env, name, failure);
+                }
             }
-            if let Some(explanation) = explanation {
-                explanation.borrow_mut().record(
-                    env,
-                    name,
-                    Compilation::Compiled {
-                        code: *code_ptr as usize,
-                        retried: true,
-                    },
-                );
-            }
+            return;
         }
-        closure_returns::record(
-            &jit.closure_returns,
-            &env.borrow(),
-            compiled
-                .iter()
-                .map(|(name, code)| (name.as_str(), *code as usize)),
-        );
-    } else if let Some(explanation) = explanation {
-        for (name, _, _, _) in &defs {
-            explanation
-                .borrow_mut()
-                .record(env, name, Compilation::BatchFailed);
+    };
+    for (name, code_ptr) in &compiled {
+        if let Some(((name, args, rest_param, body), captured_env)) = compilable
+            .iter()
+            .find(|((candidate_name, _, _, _), _)| candidate_name == name)
+        {
+            env.borrow_mut().set(
+                name.clone(),
+                Value::UserFunc {
+                    args: args.clone(),
+                    rest_param: rest_param.clone(),
+                    body: body.clone(),
+                    jit_code: Some(*code_ptr as usize),
+                    env: captured_env.clone(),
+                },
+            );
+        }
+    }
+    closure_returns::record(
+        &jit.closure_returns,
+        &env.borrow(),
+        compiled
+            .iter()
+            .map(|(name, code)| (name.as_str(), *code as usize)),
+    );
+    if let Some((explanation, _)) = explanation {
+        for (name, code_ptr) in &compiled {
+            explanation.record(
+                env,
+                name,
+                Compilation::Compiled {
+                    code: *code_ptr as usize,
+                    retried: true,
+                },
+            );
         }
     }
 }
@@ -454,7 +465,7 @@ pub fn defun(
 
 pub(crate) fn defun_with_explanation(
     jit: &mut JIT,
-    explanation: Option<&RefCell<JitExplanation>>,
+    explanation: Option<(&JitExplanation, &FormRegistry)>,
     args: &[Value],
     env: &mut Rc<RefCell<Environment>>,
 ) -> Result<Option<Value>, EvalFailure> {
@@ -508,31 +519,31 @@ pub(crate) fn defun_with_explanation(
             current_func: &func_name,
             env: &borrowed,
             pending_functions: &HashSet::new(),
-            explain: explanation.is_some(),
+            forms: explanation.map(|(_, forms)| forms),
         };
         body.iter()
             .find_map(|expr| find_uncompiled_call(&gate, expr, &locals))
     };
-    let compiled = failure
-        .is_none()
-        .then(|| jit.compile_with_rest(&func_name, &arg_names, rest_param.clone(), &body));
-    let jit_code = compiled
-        .as_ref()
-        .and_then(|result| result.as_ref().ok())
-        .map(|code| *code as usize);
-    if let Some(explanation) = explanation {
-        let compilation = match compiled {
-            Some(Ok(code)) => Compilation::Compiled {
-                code: code as usize,
-                retried: false,
-            },
-            Some(Err(error)) => Compilation::Failed(error),
-            None => Compilation::Blocked(failure.unwrap().to_string()),
-        };
-        explanation
-            .borrow_mut()
-            .record(env, &func_name, compilation);
-    }
+    let (jit_code, compilation) = if let Some(failure) = failure {
+        (
+            None,
+            explanation.map(|_| Compilation::Blocked(failure.to_string())),
+        )
+    } else {
+        match jit.compile_with_rest(&func_name, &arg_names, rest_param.clone(), &body) {
+            Ok(code) => {
+                let code = code as usize;
+                (
+                    Some(code),
+                    Some(Compilation::Compiled {
+                        code,
+                        retried: false,
+                    }),
+                )
+            }
+            Err(error) => (None, Some(Compilation::Failed(error))),
+        }
+    };
 
     let func = Value::UserFunc {
         args: arg_names,
@@ -548,6 +559,9 @@ pub(crate) fn defun_with_explanation(
             &env.borrow(),
             [(func_name.as_str(), code)],
         );
+    }
+    if let (Some((explanation, _)), Some(compilation)) = (explanation, compilation) {
+        explanation.record(env, &func_name, compilation);
     }
     retry_pending_jit_functions(jit, explanation, env);
     Ok(Some(Value::Symbol(func_name)))
@@ -588,7 +602,7 @@ mod tests {
                         current_func: "probe",
                         env: &env.borrow(),
                         pending_functions: &HashSet::new(),
-                        explain: false,
+                        forms: None,
                     },
                     &expr,
                     &[]
@@ -613,7 +627,7 @@ mod tests {
                         current_func: "probe",
                         env: &env.borrow(),
                         pending_functions: &HashSet::new(),
-                        explain: false,
+                        forms: None,
                     },
                     &expr,
                     &[]
@@ -635,7 +649,7 @@ mod tests {
                         current_func: "probe",
                         env: &env.borrow(),
                         pending_functions: &HashSet::new(),
-                        explain: false,
+                        forms: None,
                     },
                     &expr,
                     &[]

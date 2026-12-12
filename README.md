@@ -74,7 +74,7 @@ marks the start of the application arguments. A native executable returns
 all arguments following its executable name from `(script-args)`.
 
 `dlisp --explain-jit report.lisp` runs the script and writes a summary of
-JIT compilation results to stderr. The summary includes functions compiled
+JIT compilation results to stderr before exit. The summary includes functions compiled
 after a retry, reasons compilation was skipped or failed, and reasons a
 compiled function can fall back to the interpreter at the call boundary.
 Place `--explain-jit` before the script file to enable the summary.

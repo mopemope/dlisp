@@ -84,7 +84,7 @@ pub async fn apply(
                 if let (Some(explanation), Some(reason)) =
                     (interpreter.local_session.jit_explanation.get(), fallback)
                 {
-                    explanation.borrow_mut().fallback(code_ptr, reason);
+                    explanation.fallback(code_ptr, reason);
                 }
             }
 

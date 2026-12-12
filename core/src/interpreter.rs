@@ -36,7 +36,7 @@ fn effective_max_eval_depth() -> usize {
 pub(crate) struct LocalSession {
     script_io: ScriptIoRegistry,
     closure_returns: ClosureReturnRegistry,
-    pub(crate) jit_explanation: OnceCell<RefCell<JitExplanation>>,
+    pub(crate) jit_explanation: OnceCell<JitExplanation>,
 }
 
 /// Tree-walking evaluator with a special form registry and JIT handle.
@@ -82,19 +82,15 @@ impl Interpreter {
         }
     }
 
-    /// Collect compilation outcomes and interpreter boundary fallbacks for this session.
-    pub fn enable_jit_explanation(&mut self) {
+    /// Collect JIT diagnostics for a CLI script and report them at process exit.
+    /// The returned function also reports them once if the script returns normally.
+    #[doc(hidden)]
+    pub fn explain_script_jit(&mut self) -> fn() {
         self.local_session
             .jit_explanation
-            .get_or_init(Default::default);
-    }
-
-    /// Write the collected outcomes in function-name order.
-    pub fn write_jit_explanation(&self, output: impl std::io::Write) -> std::io::Result<()> {
-        if let Some(explanation) = self.local_session.jit_explanation.get() {
-            explanation.borrow().write(&self.jit, output)?;
-        }
-        Ok(())
+            .get_or_init(Default::default)
+            .register_exit_report(self.local_session.closure_returns.clone());
+        dlisp_runtime::sys::run_script_exit_hook
     }
 
     fn has_other_local_tasks(&self) -> bool {

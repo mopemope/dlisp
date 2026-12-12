@@ -151,9 +151,76 @@ fn distinguishes_a_failed_retry_batch_from_an_unresolved_call() {
     assert_eq!(
         String::from_utf8(explained.stderr).unwrap(),
         concat!(
-            "JIT forward: batch compilation failed\n",
+            "JIT forward: batch compilation failed: recur outside loop\n",
             "JIT invalid: compilation failed: recur outside loop\n",
             "JIT square: compiled\n",
         )
     );
+}
+
+#[test]
+fn reports_registered_interpreter_forms_as_unsupported() {
+    let dir = TempDir::new().unwrap();
+    let source = "(defun outer () (defun inner () 1)) (outer)";
+    let explained = run(&dir, source, &["--explain-jit"], &[]);
+    assert!(explained.status.success(), "{explained:?}");
+    assert_eq!(
+        explained.stderr,
+        b"JIT inner: compiled\nJIT outer: unsupported call: defun\n"
+    );
+}
+
+#[test]
+fn reports_the_direct_error_from_a_single_retry_candidate() {
+    let dir = TempDir::new().unwrap();
+    let source = "(defun f () (later) (recur)) (defun later () 1)";
+    let explained = run(&dir, source, &["--explain-jit"], &[]);
+    assert!(explained.status.success(), "{explained:?}");
+    assert_eq!(
+        explained.stderr,
+        b"JIT f: compilation failed: recur outside loop\nJIT later: compiled\n"
+    );
+}
+
+#[test]
+fn reports_jit_before_interp_and_compiled_exit() {
+    let dir = TempDir::new().unwrap();
+    for (source, code, expected) in [
+        (
+            "(defun foo () (+ 1 2)) (print :before) (exit 7) (print :never)",
+            7,
+            "JIT foo: compiled\n",
+        ),
+        (
+            "(defun bye () (exit 5)) (print :before) (bye) (print :never)",
+            5,
+            "JIT bye: compiled\n",
+        ),
+        (
+            concat!(
+                "(defun bye () (exit 6)) (defun launch () ",
+                "(let ((wait (chan))) (spawn bye) (recv wait))) ",
+                "(print :before) (launch) (print :never)"
+            ),
+            6,
+            "JIT bye: compiled\nJIT launch: compiled\n",
+        ),
+        (
+            concat!(
+                "(defun bye () (exit 6)) (defun launch () (spawn bye) (exit 6)) ",
+                "(print :before) (launch) (print :never)"
+            ),
+            6,
+            "JIT bye: compiled\nJIT launch: compiled\n",
+        ),
+    ] {
+        let plain = run(&dir, source, &[], &[]);
+        let explained = run(&dir, source, &["--explain-jit"], &[]);
+        assert_eq!(plain.status.code(), Some(code), "{plain:?}");
+        assert_eq!(explained.status, plain.status, "{explained:?}");
+        assert_eq!(plain.stdout, b":before\n");
+        assert_eq!(explained.stdout, plain.stdout);
+        assert!(plain.stderr.is_empty(), "{plain:?}");
+        assert_eq!(explained.stderr, expected.as_bytes(), "{source}");
+    }
 }
