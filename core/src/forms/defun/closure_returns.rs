@@ -641,9 +641,11 @@ impl Analysis<'_> {
                         let Some((callback, inputs)) = args.split_first() else {
                             return Sources::new();
                         };
+                        // Input expressions can rebind the callback after it was read.
+                        let callback = self.binding(callback, bindings);
                         let mut result = self.expressions(inputs, bindings);
                         if matches!(op.as_str(), "map" | "reduce" | "some" | "merge-with") {
-                            result.extend(self.binding(callback, bindings).callback_result);
+                            result.extend(callback.callback_result);
                         }
                         result
                     }

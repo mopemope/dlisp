@@ -192,6 +192,30 @@ fn cli_returns_closure_from_updated_capture() {
 }
 
 #[test]
+fn map_uses_callback_before_evaluating_input() {
+    let dir = tempfile::tempdir().expect("failed to create source directory");
+    let name = "map_callback_order.lisp";
+    let source = dir.path().join(name);
+    fs::write(
+        &source,
+        r#"(defun make ()
+             (let ((f (lambda (x) (lambda () 7))))
+               (map f (progn (print "once") (setq f (lambda (x) x)) [1]))))
+           (let ((g (nth (make) 0))) (print (g)))"#,
+    )
+    .unwrap();
+    let aot_dir = tempfile::tempdir().expect("failed to create AOT directory");
+    let compiled = run_compiled(&source, &aot_dir, name);
+    assert_eq!(compiled.stdout, "once\n7\n");
+    assert_eq!(compiled.code, 0);
+    cargo_bin_cmd!("dlisp")
+        .arg(&source)
+        .assert()
+        .success()
+        .stdout("once\n7\n");
+}
+
+#[test]
 fn examples_match_interpreter_and_aot_output() {
     let dir = example_dir();
     assert!(
