@@ -101,12 +101,7 @@ pub fn compile_builtin<M: Module>(
             compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_string_length, false)
         }
         "substring" => compile_substring(ctx, list), // Special case for 3 args
-        "string-append" => {
-            compile_variadic_arithmetic(ctx, op, list, ctx.builtins.funcs.dlisp_string_append)
-        } // Can be variadic? No, runtime is binary. Use binary for now.
-        // Actually string-append in runtime is binary. If I use variadic arithmetic logic it loops.
-        // But variadic arithmetic logic assumes the function takes 2 args (acc, next).
-        // dlisp_string_append takes 2 args. So compile_variadic_arithmetic SHOULD work for string-append too!
+        "string-append" => compile_string_append(ctx, &list[1..]),
         // predicates
         "nil?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_nil_p, false),
         "list?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_list_p, false),
@@ -402,45 +397,31 @@ fn compile_numeric_arithmetic<M: Module>(
     Ok(acc)
 }
 
-fn compile_variadic_arithmetic<M: Module>(
+fn compile_string_append<M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
-    op: &str,
-    list: &[Value],
-    func_id: FuncId,
+    args: &[Value],
 ) -> Result<IrValue, String> {
-    if list.len() < 2 {
-        return Err(format!("{} requires at least 1 argument", op));
+    // Evaluate every argument before checking types, as in the interpreter.
+    let mut values = Vec::with_capacity(args.len());
+    for expr in args {
+        values.push(ctx.compile_expr(expr)?);
+        ensure_open_block(ctx);
     }
-
-    if list.len() == 2 {
-        let val = ctx.compile_expr(&list[1])?;
-        if op == "-" {
-            // Negate: sub(0, val)
-            let zero = ctx.builder.ins().iconst(types::I64, 0);
-            let make_int = ctx
-                .module
-                .declare_func_in_func(ctx.builtins.funcs.dlisp_make_int, ctx.builder.func);
-            let zero_obj = ctx.builder.ins().call(make_int, &[zero]);
-            let zero_obj_val = ctx.builder.inst_results(zero_obj)[0];
-
-            let local_sub = ctx
-                .module
-                .declare_func_in_func(ctx.builtins.funcs.dlisp_sub, ctx.builder.func);
-            let call = ctx.builder.ins().call(local_sub, &[zero_obj_val, val]);
-            Ok(ctx.builder.inst_results(call)[0])
-        } else {
-            Ok(val)
-        }
+    let mut values = values.into_iter();
+    let mut result = if args.len() < 2 {
+        // The unary case still needs to validate its operand.
+        ctx.compile_expr(&Value::String(String::new()))?
     } else {
-        let mut acc = ctx.compile_expr(&list[1])?;
-        for arg in &list[2..] {
-            let next_val = ctx.compile_expr(arg)?;
-            let local_func = ctx.module.declare_func_in_func(func_id, ctx.builder.func);
-            let call = ctx.builder.ins().call(local_func, &[acc, next_val]);
-            acc = ctx.builder.inst_results(call)[0];
-        }
-        Ok(acc)
+        values.next().unwrap()
+    };
+    let append = ctx
+        .module
+        .declare_func_in_func(ctx.builtins.funcs.dlisp_string_append, ctx.builder.func);
+    for value in values {
+        let call = ctx.builder.ins().call(append, &[result, value]);
+        result = ctx.escape_on_thrown(ctx.builder.inst_results(call)[0])?;
     }
+    Ok(result)
 }
 
 /// `(append arg...)` concatenates every argument (list/vector/nil) into one
