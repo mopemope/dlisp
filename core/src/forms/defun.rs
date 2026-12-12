@@ -72,6 +72,8 @@ pub(crate) fn is_interpreter_only_special_form(name: &str) -> bool {
 enum GateFailure<'a> {
     Unsupported(&'a str),
     Unresolved(&'a str),
+    UnresolvedValue(&'a str),
+    UnsupportedValue(&'a str),
     UncompiledDependency(&'a str),
     Malformed(&'a str),
 }
@@ -81,6 +83,8 @@ impl std::fmt::Display for GateFailure<'_> {
         match self {
             Self::Unsupported(name) => write!(f, "unsupported call: {name}"),
             Self::Unresolved(name) => write!(f, "unresolved call: {name}"),
+            Self::UnresolvedValue(name) => write!(f, "unresolved value: {name}"),
+            Self::UnsupportedValue(name) => write!(f, "unsupported value: {name}"),
             Self::UncompiledDependency(name) => write!(f, "uncompiled dependency: {name}"),
             Self::Malformed(name) => write!(f, "unsupported form: {name}"),
         }
@@ -100,7 +104,16 @@ pub(crate) fn collect_pattern_names(pattern: &Value, out: &mut impl Extend<Strin
     }
 }
 
+fn collect_binding_names(pattern: &Value, out: &mut Vec<String>) {
+    if let Value::Symbol(name) = pattern {
+        out.push(name.clone());
+    } else {
+        collect_pattern_names(pattern, out);
+    }
+}
+
 struct JitGate<'a> {
+    jit: &'a JIT,
     current_func: &'a str,
     env: &'a Environment,
     pending_functions: &'a HashSet<String>,
@@ -121,6 +134,13 @@ fn find_uncompiled_call<'a>(
             if let Value::Symbol(op) = &items[0] {
                 if op == "quote" {
                     return None;
+                }
+
+                if op == "defvar" {
+                    // The name is a declaration. Only the initializer is evaluated.
+                    return items
+                        .get(2)
+                        .and_then(|v| find_uncompiled_call(gate, v, locals));
                 }
 
                 // Each cond clause is a test followed by expressions, not a call.
@@ -153,7 +173,7 @@ fn find_uncompiled_call<'a>(
                                 ) {
                                     return Some(target);
                                 }
-                                collect_pattern_names(&pair[0], &mut inner_locals);
+                                collect_binding_names(&pair[0], &mut inner_locals);
                             }
                         }
                     }
@@ -177,7 +197,7 @@ fn find_uncompiled_call<'a>(
                                 if let Some(target) = find_uncompiled_call(gate, &pair[1], locals) {
                                     return Some(target);
                                 }
-                                collect_pattern_names(&pair[0], &mut inner_locals);
+                                collect_binding_names(&pair[0], &mut inner_locals);
                             }
                         }
                         _ => return Some(GateFailure::Malformed(op)),
@@ -203,7 +223,7 @@ fn find_uncompiled_call<'a>(
                         return Some(target);
                     }
                     let mut inner_locals = locals.to_vec();
-                    collect_pattern_names(&binding[0], &mut inner_locals);
+                    collect_binding_names(&binding[0], &mut inner_locals);
                     return items
                         .iter()
                         .skip(2)
@@ -258,9 +278,14 @@ fn find_uncompiled_call<'a>(
                 if op != gate.current_func && !is_codegen_special_form(op) && !locals.contains(op) {
                     match gate.env.get(op) {
                         Some(Value::UserFunc {
-                            jit_code: Some(_), ..
-                        })
-                        | Some(Value::Macro { .. }) => {}
+                            jit_code: Some(code),
+                            ..
+                        }) => {
+                            if !gate.jit.has_compiled_binding(op, code) {
+                                return Some(GateFailure::UncompiledDependency(op));
+                            }
+                        }
+                        Some(Value::Macro { .. }) => {}
                         Some(Value::NativeFunc(_)) => {
                             if !crate::codegen::COMPILED_BUILTINS.contains(&op.as_str()) {
                                 return Some(GateFailure::Unsupported(op));
@@ -287,14 +312,34 @@ fn find_uncompiled_call<'a>(
                                 );
                             }
                         }
-                        Some(_) => {}
+                        Some(_) => return Some(GateFailure::UnsupportedValue(op)),
                     }
                 }
             }
 
-            items
+            // Call heads use the lowering rules above. In value position a
+            // symbol needs a closure or a local binding, not a direct call.
+            let start = usize::from(matches!(items.first(), Some(Value::Symbol(_))));
+            items[start..]
                 .iter()
                 .find_map(|item| find_uncompiled_call(gate, item, locals))
+        }
+        Value::Symbol(name) if name != gate.current_func && !locals.contains(name) => {
+            match gate.env.get(name) {
+                Some(Value::UserFunc {
+                    jit_code: Some(code),
+                    ..
+                }) if gate.jit.has_compiled_binding(name, code) => None,
+                Some(Value::UserFunc { .. }) if gate.pending_functions.contains(name) => None,
+                Some(Value::UserFunc { .. }) => Some(GateFailure::UncompiledDependency(name)),
+                Some(Value::NativeFunc(_))
+                    if matches!(name.as_str(), "json-parse" | "json-stringify") =>
+                {
+                    None
+                }
+                None => Some(GateFailure::UnresolvedValue(name)),
+                Some(_) => Some(GateFailure::UnsupportedValue(name)),
+            }
         }
         Value::Vector(items) => items
             .iter()
@@ -364,6 +409,7 @@ fn retry_pending_jit_functions(
                 let mut locals = args.clone();
                 locals.extend(rest_param.iter().cloned());
                 let gate = JitGate {
+                    jit,
                     current_func: name,
                     env: &borrowed,
                     pending_functions: &selected,
@@ -516,6 +562,7 @@ pub(crate) fn defun_with_explanation(
     let failure = {
         let borrowed = env.borrow();
         let gate = JitGate {
+            jit,
             current_func: &func_name,
             env: &borrowed,
             pending_functions: &HashSet::new(),
@@ -574,6 +621,22 @@ mod tests {
     use crate::jit_runner::{JitCall, invoke_jit_function};
     use crate::{interpreter::default_env, parser::parse};
 
+    #[tokio::test]
+    async fn forward_function_values_compile_after_the_definition() {
+        let mut env = default_env();
+        let mut interpreter = Interpreter::new();
+        let forms = parse("(defun caller () (map inc [1 2])) (defun inc (x) (+ x 1))").unwrap();
+        for form in forms {
+            interpreter.eval(form, &mut env).await.unwrap();
+        }
+        for name in ["inc", "caller"] {
+            let Some(Value::UserFunc { jit_code, .. }) = env.borrow().get(name) else {
+                panic!("missing {name}");
+            };
+            assert!(jit_code.is_some(), "{name} must compile");
+        }
+    }
+
     #[test]
     fn jit_gate_finds_unsupported_calls_in_scoped_forms() {
         let env = default_env();
@@ -599,6 +662,7 @@ mod tests {
             assert_eq!(
                 find_uncompiled_call(
                     &JitGate {
+                        jit: &JIT::default(),
                         current_func: "probe",
                         env: &env.borrow(),
                         pending_functions: &HashSet::new(),
@@ -624,6 +688,7 @@ mod tests {
             assert_eq!(
                 find_uncompiled_call(
                     &JitGate {
+                        jit: &JIT::default(),
                         current_func: "probe",
                         env: &env.borrow(),
                         pending_functions: &HashSet::new(),
@@ -646,6 +711,7 @@ mod tests {
             assert_eq!(
                 find_uncompiled_call(
                     &JitGate {
+                        jit: &JIT::default(),
                         current_func: "probe",
                         env: &env.borrow(),
                         pending_functions: &HashSet::new(),

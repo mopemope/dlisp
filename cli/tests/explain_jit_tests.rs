@@ -228,6 +228,51 @@ fn preserves_script_arguments_and_evaluation_errors() {
 }
 
 #[test]
+fn jit_waits_for_function_values_and_skips_unsupported_global_values() {
+    let dir = TempDir::new().unwrap();
+    let source = "(defun caller () (map inc [1 2]))
+                  (defun inc (x) (+ x 1))
+                  (defvar n 7)
+                  (defun read-n () n)
+                  (print (caller))
+                  (print (read-n))
+                  (defvar next inc)
+                  (defun alias-value () (map next [1 2]))
+                  (defun alias-call () (next 2))
+                  (print [(alias-value) (alias-call)])";
+    let plain = run(&dir, source, &[], &[]);
+    assert!(plain.status.success(), "{plain:?}");
+    assert_eq!(plain.stdout, b"[2 3]\n7\n[[2 3] 3]\n");
+    assert!(plain.stderr.is_empty(), "{plain:?}");
+    let output = run(&dir, source, &["--explain-jit"], &[]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, plain.stdout);
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert!(log.contains("JIT caller: compiled after retry\n"), "{log}");
+    assert!(log.contains("JIT inc: compiled\n"), "{log}");
+    assert!(log.contains("JIT read-n: unsupported value: n\n"), "{log}");
+    assert!(!log.contains("panicked"), "{log}");
+}
+
+#[test]
+fn stale_function_signatures_do_not_make_aliases_compilable() {
+    let dir = TempDir::new().unwrap();
+    for prior in ["missing", "8"] {
+        let source = format!(
+            "(defun inc (x) (+ x 1)) (defun next (x) {prior})
+             (setq next inc)
+             (defun through-map () (map next [1 2]))
+             (defun direct () (next 2))
+             (print [(through-map) (direct)])"
+        );
+        let output = run(&dir, &source, &[], &[]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"[[2 3] 3]\n");
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
+}
+
+#[test]
 fn distinguishes_a_failed_retry_batch_from_an_unresolved_call() {
     let dir = TempDir::new().unwrap();
     let source = r#"
