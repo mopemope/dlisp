@@ -263,6 +263,37 @@ stdlib_test!(test_partition, async {
     );
 });
 
+stdlib_test!(stdlib_interleave_supports_vectors_and_lists, async {
+    let (mut i, mut e) = setup();
+    eval_str("nil", &mut i, &mut e).await;
+    let original = e.borrow().get("interleave").unwrap();
+    for compiled in [false, true] {
+        let mut function = original.clone();
+        let Value::UserFunc { jit_code, body, .. } = &mut function else {
+            panic!("expected interleave function");
+        };
+        assert!(jit_code.is_some());
+        if compiled {
+            body.clear();
+        } else {
+            *jit_code = None;
+        }
+        e.borrow_mut().set("interleave".into(), function);
+        for (source, expected) in [
+            ("(interleave [1 2] [3 4])", list_of(&[1, 3, 2, 4])),
+            ("(interleave [1 2] '(3))", list_of(&[1, 3])),
+            ("(interleave '(3) [1 2])", list_of(&[3, 1])),
+            ("(interleave [1] [])", Value::Nil),
+        ] {
+            assert_eq!(
+                eval_str(source, &mut i, &mut e).await,
+                expected,
+                "compiled={compiled} {source}"
+            );
+        }
+    }
+});
+
 stdlib_test!(test_interleave, async {
     let (mut i, mut e) = setup();
     assert_eq!(

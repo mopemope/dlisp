@@ -151,6 +151,18 @@ fn run_stdlib_case(body: &str, expected: &str) {
 }
 
 #[test]
+fn stdlib_interleave_supports_vectors_and_lists() {
+    run_stdlib_case(
+        r#"(print (interleave [1 2] [3 4]))
+           (print (interleave [1 2 3] '(4 5)))
+           (print (interleave '(1) [3 4]))
+           (print (interleave [] [1]))
+           (print (interleave [nil false] [1 2]))"#,
+        "(1 3 2 4)\n(1 4 2 5)\n(1 3)\nnil\n(nil 1 false 2)\n",
+    );
+}
+
+#[test]
 fn stdlib_nested_updates_reject_empty_paths_before_calling_the_callback() {
     run_stdlib_case(
         r#"(defun check-updates ()
