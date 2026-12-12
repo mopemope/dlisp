@@ -71,6 +71,34 @@ async fn io_builtins_really_jit_and_match_pure_interpreter() {
 }
 
 #[tokio::test]
+async fn script_io_builtins_really_jit_and_match_pure_interpreter() {
+    let dir = env!("CARGO_MANIFEST_DIR");
+    let body = format!(
+        r#"[(script-args)
+             (try (script-args 1) (catch e (error-value e)))
+             (try (read-line 1) (catch e (error-value e)))
+             (try (read-stdin 1) (catch e (error-value e)))
+             (try (write-file "{dir}" "hello") (catch e (error? e)))
+             (try (write-file 1 "hello") (catch e (error-value e)))
+             (try (write-file "{dir}" 1) (catch e (error-value e)))]"#
+    );
+    for compiled in [false, true] {
+        assert_eq!(
+            probe(&body, compiled).await,
+            Value::Vector(vec![
+                Value::List(vec![]),
+                Value::String("script-args requires no arguments".into()),
+                Value::String("read-line requires no arguments".into()),
+                Value::String("read-stdin requires no arguments".into()),
+                Value::Bool(true),
+                Value::String("write-file first argument must be a string (path)".into()),
+                Value::String("write-file second argument must be a string (content)".into()),
+            ])
+        );
+    }
+}
+
+#[tokio::test]
 async fn arithmetic_errors_really_jit_and_match_pure_interpreter() {
     let cases = [
         ("(+ 1 \"x\")", "Arguments must be numbers"),

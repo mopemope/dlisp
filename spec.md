@@ -112,8 +112,13 @@
   spawn した closure を無限ループで大量生成すると registry が伸び続ける点は channel / atom と同じ
 - REPL と evaluator は async ベースで動作する
 
-## ファイル操作と外部コマンド
-- `read-file`, `file-exists?`, `is-dir?`, `is-file?`, `list-dir`, `delete-file`, `sh` は interpreter / JIT / AOT で利用でき、型・OS エラーを `try` で捕捉できる
+## スクリプト引数と入出力
+- `(args)` は実行ファイル名を含む全プロセス引数を返す。`(script-args)` は `dlisp FILE` のファイル以降の引数を文字列のリストで返す。`FILE` 直後の区切り `--` は一つだけ消費し、以降の引数は空文字列や空白も含めて保持する。ファイル名を `dlisp -- FILE` と指定した場合、`FILE` 以降の全引数を保持する
+- AOT の `(script-args)` は実行ファイル名に続く全引数を返す。REPL では空リストを返す。アプリケーション引数の不正な UTF-8 は `try` で捕捉できる
+- `(read-line)` は標準入力から 1 行読み、末尾の LF または CRLF を除いた文字列を返す。空行は空文字列、読み取る行が残っていなければ `nil` を返す
+- `(read-stdin)` は同じ標準入力の残りを EOF まで、改行を保持した文字列として返す。EOF では空文字列を返す。どちらの読み取りも不正な UTF-8 や NUL を捕捉可能なエラーとして扱う
+- `write-file` は指定したパスのファイルを文字列の内容で作成または上書きし、成功時に `true` を返す。コンパイラは生の NUL を含む文字列リテラルを診断する。JIT でコンパイルできない関数は interpreter で実行する
+- `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `list-dir`, `delete-file`, `sh` は interpreter / JIT / AOT で利用でき、型・OS エラーを `try` で捕捉できる
 - 不存在の場合、`read-file` は `nil`、`file-exists?` / `is-dir?` / `is-file?` / `delete-file` は `false`。それ以外の OS エラーは例外。`list-dir` の列挙順は保証しない。`delete-file` はディレクトリを再帰削除する
 - `sh` は単一文字列なら `sh -c`、複数文字列なら実行ファイルと引数として実行し、`{:status 整数 :stdout 文字列 :stderr 文字列}` を返す。終了コードが非ゼロでも map を返し、直接指定した実行ファイルが存在しない場合は status -1。シグナル終了も status -1
 - `read-file` の内容に NUL が含まれる場合は `read-file result contains NUL`、`sh` の stdout / stderr に NUL が含まれる場合は `sh output contains NUL`。いずれも全経路で捕捉可能エラーとなり、文字列を切り捨てない

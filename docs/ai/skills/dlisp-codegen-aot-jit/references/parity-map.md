@@ -25,7 +25,7 @@ Currently represented compiled builtins include:
   `string-index-of`, `string->number`, `number->string`, `char-at`,
   `nil?`, `list?`, `number?`, `string?`, `symbol?`, `keyword?`, `vector?`, `map?`, `type-of`
 - Higher-order/runtime-backed: `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`
-- IO/sys/os subset: `read-file`, `file-exists?`, `is-dir?`, `is-file?`, `list-dir`, `delete-file`, `getenv`, `setenv`, `cwd`, `set-cwd`, `args`, `exit`, `sh`, `sleep`
+- IO/sys/os subset: `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `list-dir`, `delete-file`, `getenv`, `setenv`, `cwd`, `set-cwd`, `args`, `script-args`, `exit`, `sh`, `sleep`
 
 Compiled special forms include:
 - Binding/functions: `let`, `let*`, `setq`, `defvar`, `lambda`
@@ -55,7 +55,7 @@ keeps such functions on the interpreter automatically; AOT compilation fails
 with an explicit error naming the function and builtin.
 
 Still interpreter-only examples include `sort`, `zip`, `format`,
-`gensym`, `write-file`, `exec`, and the numeric helpers `abs`, `min`, `max`, `pow`.
+`gensym`, `exec`, and the numeric helpers `abs`, `min`, `max`, `pow`.
 `error?` and `error-value` are compiled builtins.
 `range` used to be an interpreter-only builtin; it now lives in the bundled
 stdlib (`stdlib/src/core.lisp`) as Lisp code and compiles on every path.
@@ -112,13 +112,16 @@ Limitations (compile-time safe, but documented):
   runtime result escapes through `escape_on_thrown` before another fold step.
   `+` folds from integer 0, preserving the interpreter's signed-zero behavior.
   `dlisp_require_number` validates unary `-` / `*`; empty `+` / `*` return 0 / 1.
-- `read-file`, file predicates, `list-dir`, `delete-file`, and `sh` use sync
+- `read-file`, `write-file`, `read-line`, `read-stdin`, file predicates, `list-dir`, `delete-file`, and `sh` use sync
   std IO on compiled paths, without nested Tokio `block_on`. JIT IO blocks
   cooperative interpreter tasks until it completes.
 - `sh` returns the same keyword-keyed map on every path. Arguments evaluate
   left to right. Runtime output/error strings use GC-owned storage.
-- IO errors escape through the sentinel, with no interpreter replay. NUL
-  file contents and command output are explicitly rejected on every path.
+- IO errors escape through the sentinel, with no interpreter replay. All paths
+  reject NUL from stdin, `read-file`, and command output. Compiled string
+  literals with NUL fail code generation before any file operation runs.
+- The interpreter and its JIT share CLI application arguments. AOT startup
+  initializes `script-args` from the arguments following the executable name.
 - Regression coverage: `core/tests/runtime_error_parity_tests.rs` checks
   actual JIT compilation and pure interpreter results;
   `cli/tests/runtime_parity_tests.rs` checks CLI/AOT output, errors, exit

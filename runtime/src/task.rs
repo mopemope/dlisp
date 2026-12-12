@@ -76,6 +76,7 @@ extern "C" fn run_closure_wrapper(_sb: *mut c_void, arg: *mut c_void) -> *mut c_
 /// The caller must ensure that `user_main_ptr` is a valid function pointer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_main(user_main_ptr: extern "C" fn(*mut c_void) -> i64) {
+    crate::sys::init_script_args(std::env::args_os().skip(1));
     // Initialize GC
     dlisp_gc_init();
 

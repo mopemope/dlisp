@@ -18,6 +18,39 @@ fn run_case_status(body: &str, expected: &str, status: i32) {
     );
 }
 
+fn program_command(body: &str, mode: &str, dir: &TempDir) -> Command {
+    let source = dir.path().join("probe.lisp");
+    let program = if mode == "interpreter" {
+        body.to_string()
+    } else {
+        format!("(defun main () {body})")
+    };
+    fs::write(&source, program).unwrap();
+    if mode.starts_with("aot") {
+        let binary = dir.path().join("probe");
+        let mut compile = cargo_bin_cmd!("dlisp");
+        compile
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .arg("compile")
+            .arg(&source)
+            .arg("-o")
+            .arg(&binary);
+        if mode == "aot-release" {
+            compile.arg("--release");
+        }
+        compile
+            .timeout(Duration::from_secs(60))
+            .assert()
+            .success()
+            .stderr("");
+        Command::new(binary)
+    } else {
+        let mut cmd = cargo_bin_cmd!("dlisp");
+        cmd.arg(&source);
+        cmd
+    }
+}
+
 fn run_case_in_modes(body: &str, expected: &str, status: i32, modes: &[&str]) {
     for &mode in modes {
         let dir = TempDir::new().unwrap();
@@ -25,36 +58,7 @@ fn run_case_in_modes(body: &str, expected: &str, status: i32, modes: &[&str]) {
         fs::write(dir.path().join("nul"), b"a\0b").unwrap();
         fs::create_dir(dir.path().join("folder")).unwrap();
         fs::write(dir.path().join("folder/item"), "item").unwrap();
-        let source = dir.path().join("probe.lisp");
-        let program = if mode == "interpreter" {
-            body.to_string()
-        } else {
-            format!("(defun main () {body})")
-        };
-        fs::write(&source, program).unwrap();
-        let mut command = if mode.starts_with("aot") {
-            let binary = dir.path().join("probe");
-            let mut compile = cargo_bin_cmd!("dlisp");
-            compile
-                .env("XDG_STATE_HOME", dir.path().join("state"))
-                .arg("compile")
-                .arg(&source)
-                .arg("-o")
-                .arg(&binary);
-            if mode == "aot-release" {
-                compile.arg("--release");
-            }
-            compile
-                .timeout(Duration::from_secs(60))
-                .assert()
-                .success()
-                .stderr("");
-            Command::new(binary)
-        } else {
-            let mut cmd = cargo_bin_cmd!("dlisp");
-            cmd.arg(&source);
-            cmd
-        };
+        let mut command = program_command(body, mode, &dir);
         let output = command
             .current_dir(dir.path())
             .env("XDG_STATE_HOME", dir.path().join("state"))
@@ -211,6 +215,89 @@ fn failed_io_is_not_replayed_by_interpreter_fallback() {
            (print (read-file "marker"))"#,
         "true\nonce\n",
     );
+}
+
+#[test]
+fn script_io_shares_stdin_and_preserves_application_arguments() {
+    let body = r#"
+        (print (= (script-args) (list "" "two words" "--" "--help" "compile")))
+        (print (= (read-line) "line"))
+        (print (= (read-line) ""))
+        (print (read-stdin))
+        (print (= (read-stdin) ""))
+        (print (read-line))
+    "#;
+    for mode in ["interpreter", "jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let mut command = program_command(body, mode, &dir);
+        if !mode.starts_with("aot") {
+            command.arg("--");
+        }
+        command
+            .args(["", "two words", "--", "--help", "compile"])
+            .write_stdin(b"line\r\n\r\nrest\r\ntail\r")
+            .timeout(Duration::from_secs(10))
+            .assert()
+            .success()
+            .stdout("true\ntrue\ntrue\nrest\r\ntail\r\ntrue\nnil\n")
+            .stderr("");
+    }
+}
+
+#[test]
+fn script_io_stdin_errors_are_catchable_and_consumed_once() {
+    let body = r#"
+        (try (read-line) (print "never") (catch e (print (error-value e))))
+        (print (read-line))
+        (try (read-stdin) (print "never") (catch e (print (error-value e))))
+        (print (= (read-stdin) ""))
+        (print (read-line))
+    "#;
+    for mode in ["interpreter", "jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        program_command(body, mode, &dir)
+            .write_stdin(b"a\x00b\r\nnext\r\nx\x00y")
+            .timeout(Duration::from_secs(10))
+            .assert()
+            .success()
+            .stdout(
+                "read-line result contains NUL\nnext\nread-stdin result contains NUL\ntrue\nnil\n",
+            )
+            .stderr("");
+    }
+}
+
+#[test]
+fn script_io_write_errors_stop_later_side_effects() {
+    let body = r#"
+        (print (write-file (progn (print "path") "output")
+                           (progn (print "content") "first")))
+        (print (write-file "output" "second"))
+        (try (write-file (throw "path failed") (write-file "unexpected" "content"))
+             (catch e (print (error-value e))))
+        (try (write-file "output" (throw "content failed"))
+             (catch e (print (error-value e))))
+        (try (write-file "missing/file" (progn (print "once") "content"))
+             (write-file "unexpected" "content")
+             (catch e (print (error? e))))
+        (try (write-file (progn (print "only") "output"))
+             (catch e (print (error-value e))))
+    "#;
+    for mode in ["interpreter", "jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        program_command(body, mode, &dir)
+            .current_dir(dir.path())
+            .timeout(Duration::from_secs(10))
+            .assert()
+            .success()
+            .stdout(concat!(
+                "path\ncontent\ntrue\ntrue\npath failed\ncontent failed\nonce\ntrue\n",
+                "only\nwrite-file requires exactly 2 arguments (path content)\n",
+            ))
+            .stderr("");
+        assert_eq!(fs::read(dir.path().join("output")).unwrap(), b"second");
+        assert!(!dir.path().join("unexpected").exists());
+    }
 }
 
 #[test]

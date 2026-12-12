@@ -63,6 +63,8 @@ pub fn install(env: &mut Environment) {
     );
     env.set("format".to_string(), Value::NativeFunc(print::format_str));
     env.set("sleep".to_string(), Value::NativeFunc(sleep::sleep_fn));
+    env.set("read-line".to_string(), Value::NativeFunc(io::read_line));
+    env.set("read-stdin".to_string(), Value::NativeFunc(io::read_stdin));
     env.set("read-file".to_string(), Value::NativeFunc(io::read_file));
     env.set("write-file".to_string(), Value::NativeFunc(io::write_file));
     env.set(
@@ -84,6 +86,10 @@ pub fn install(env: &mut Environment) {
     env.set("set-cwd".to_string(), Value::NativeFunc(sys::set_cwd));
     env.set("exit".to_string(), Value::NativeFunc(sys::exit));
     env.set("args".to_string(), Value::NativeFunc(sys::get_args));
+    env.set(
+        "script-args".to_string(),
+        Value::NativeFunc(sys::get_script_args),
+    );
 
     // OS
     env.set("sh".to_string(), Value::NativeFunc(os::sh));

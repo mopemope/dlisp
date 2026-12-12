@@ -51,7 +51,7 @@ pub use gc::{dlisp_gc_init, dlisp_gc_malloc};
 pub use higher_order::{
     dlisp_every, dlisp_filter, dlisp_find, dlisp_for_each, dlisp_map, dlisp_reduce, dlisp_some,
 };
-pub use io::dlisp_read_file;
+pub use io::{dlisp_read_file, dlisp_read_line, dlisp_read_stdin, dlisp_write_file};
 pub use lists::{
     dlisp_append, dlisp_butlast, dlisp_car, dlisp_cdr, dlisp_drop, dlisp_flatten, dlisp_last,
     dlisp_reverse, dlisp_take, dlisp_vector_to_list,
@@ -72,6 +72,7 @@ pub use strings::{
     dlisp_string_trim, dlisp_string_trim_left, dlisp_string_trim_right, dlisp_string_upper,
     dlisp_substring,
 };
+pub use sys::dlisp_script_args;
 pub use task::{Closure, dlisp_main, dlisp_sleep, dlisp_spawn};
 pub use vectors::{
     dlisp_make_vector, dlisp_vector_copy, dlisp_vector_count, dlisp_vector_get, dlisp_vector_push,

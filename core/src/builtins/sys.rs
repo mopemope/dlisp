@@ -2,6 +2,8 @@ use crate::ast::Value;
 use futures::future::LocalBoxFuture;
 use std::env;
 
+pub use dlisp_runtime::sys::init_script_args;
+
 pub fn getenv(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     let args = args.to_vec();
     Box::pin(async move {
@@ -95,5 +97,18 @@ pub fn get_args(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>
         }
         let arg_strings: Vec<Value> = env::args().map(Value::String).collect();
         Ok(Value::List(arg_strings))
+    })
+}
+
+pub fn get_script_args(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    let no_args = args.is_empty();
+    Box::pin(async move {
+        if !no_args {
+            return Err("script-args requires no arguments".to_string());
+        }
+        let args = dlisp_runtime::sys::script_args()?;
+        Ok(Value::List(
+            args.iter().cloned().map(Value::String).collect(),
+        ))
     })
 }

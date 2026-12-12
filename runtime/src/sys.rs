@@ -1,6 +1,31 @@
+use crate::errors::{gc_string, raise_message};
+use crate::lists::list_to_vec;
 use crate::value::{DlispValue, ValueType};
 use crate::{dlisp_make_bool, dlisp_make_nil, dlisp_make_string};
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, OsString};
+use std::sync::OnceLock;
+
+static SCRIPT_ARGS: OnceLock<Result<Vec<String>, &'static str>> = OnceLock::new();
+
+/// Initializes the application arguments once, before a script starts.
+pub fn init_script_args(args: impl IntoIterator<Item = OsString>) {
+    SCRIPT_ARGS.get_or_init(|| {
+        args.into_iter()
+            .map(|arg| {
+                arg.into_string()
+                    .map_err(|_| "script-args requires valid UTF-8 arguments")
+            })
+            .collect()
+    });
+}
+
+/// Retrieves the application arguments. REPL and embedded evaluations
+/// without initialization see an empty list.
+pub fn script_args() -> Result<&'static [String], &'static str> {
+    SCRIPT_ARGS
+        .get()
+        .map_or(Ok(&[]), |args| args.as_deref().map_err(|&error| error))
+}
 
 /// # Safety
 /// This function is unsafe because it dereferences raw pointers.
@@ -101,6 +126,27 @@ pub unsafe extern "C" fn dlisp_args() -> *mut DlispValue {
         }
         list
     }
+}
+
+/// # Safety
+/// `args` must be null or point to a valid argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_script_args(args: *mut DlispValue) -> *mut DlispValue {
+    if !unsafe { list_to_vec(args) }.is_some_and(|args| args.is_empty()) {
+        return raise_message("script-args requires no arguments");
+    }
+    let args = match script_args() {
+        Ok(args) => args,
+        Err(error) => return raise_message(error),
+    };
+    if args.is_empty() {
+        return crate::dlisp_make_empty_list();
+    }
+    let mut list = dlisp_make_nil();
+    for arg in args.iter().rev() {
+        list = unsafe { crate::dlisp_make_cons(gc_string(arg), list) };
+    }
+    list
 }
 
 /// # Safety

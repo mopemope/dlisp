@@ -15,6 +15,9 @@ pub fn compile_builtin<M: Module>(
         "sleep" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_sleep, false),
         "print" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_print, true),
         "read-file" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_read_file, false),
+        "read-line" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_read_line),
+        "read-stdin" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_read_stdin),
+        "write-file" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_write_file),
         "car" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_car, false),
         "first" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_car, false),
         "cdr" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_cdr, false),
@@ -123,6 +126,9 @@ pub fn compile_builtin<M: Module>(
         "cwd" => compile_nullary(ctx, op, list, ctx.builtins.funcs.dlisp_cwd),
         "set-cwd" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_set_cwd, false),
         "args" => compile_nullary(ctx, op, list, ctx.builtins.funcs.dlisp_args),
+        "script-args" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_script_args)
+        }
         "exit" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_exit, false),
         "sh" => {
             if list.len() < 2 {

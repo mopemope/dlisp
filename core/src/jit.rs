@@ -291,11 +291,27 @@ impl Default for JIT {
             dlisp_runtime::sys::dlisp_set_cwd as *const u8,
         );
         builder.symbol("dlisp_args", dlisp_runtime::sys::dlisp_args as *const u8);
+        builder.symbol(
+            "dlisp_script_args",
+            dlisp_runtime::dlisp_script_args as *const u8,
+        );
         builder.symbol("dlisp_exit", dlisp_runtime::sys::dlisp_exit as *const u8);
         builder.symbol("dlisp_sh", dlisp_runtime::os::dlisp_sh as *const u8);
         builder.symbol(
             "dlisp_read_file",
             dlisp_runtime::dlisp_read_file as *const u8,
+        );
+        builder.symbol(
+            "dlisp_read_line",
+            dlisp_runtime::dlisp_read_line as *const u8,
+        );
+        builder.symbol(
+            "dlisp_read_stdin",
+            dlisp_runtime::dlisp_read_stdin as *const u8,
+        );
+        builder.symbol(
+            "dlisp_write_file",
+            dlisp_runtime::dlisp_write_file as *const u8,
         );
         builder.symbol(
             "dlisp_chan_new",
