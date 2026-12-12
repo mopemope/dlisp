@@ -348,7 +348,16 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 .load(self.ptr_type, MemFlagsData::new(), addr, 0);
             return Ok((value, shared));
         }
-        self.resolve_global(name).map(|value| (value, false))
+        // A global already has a stable slot. Closures must keep the address
+        // so reads and assignments remain visible in both directions.
+        if let Some(data_id) = self.global_variables.get(name) {
+            let global = self
+                .module
+                .declare_data_in_func(*data_id, self.builder.func);
+            return Ok((self.builder.ins().symbol_value(self.ptr_type, global), true));
+        }
+        self.resolve_global_function(name)
+            .map(|value| (value, false))
     }
 
     fn store_shared(&mut self, slot: IrValue, value: IrValue) {
@@ -358,20 +367,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             .atomic_store(MemFlagsData::new(), value, slot);
     }
 
-    fn resolve_global(&mut self, name: &str) -> Result<IrValue, String> {
-        // 3. Global Variables
-        if let Some(data_id) = self.global_variables.get(name) {
-            let global_val = self
-                .module
-                .declare_data_in_func(*data_id, self.builder.func);
-            let addr = self.builder.ins().symbol_value(self.ptr_type, global_val);
-            return Ok(self
-                .builder
-                .ins()
-                .load(self.ptr_type, MemFlagsData::new(), addr, 0));
-        }
-
-        // 4. Global Function (Allocation of Closure)
+    fn resolve_global_function(&mut self, name: &str) -> Result<IrValue, String> {
         let (sig, linkage, fixed, has_rest) = if let Some(meta) = self.global_functions.get(name) {
             (
                 meta.signature.clone(),
@@ -847,7 +843,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 .module
                 .declare_data_in_func(*data_id, self.builder.func);
             let addr = self.builder.ins().symbol_value(self.ptr_type, global_val);
-            self.builder.ins().store(MemFlagsData::new(), val, addr, 0);
+            self.store_shared(addr, val);
             return Ok(());
         }
 
@@ -897,7 +893,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             let current = self
                 .builder
                 .ins()
-                .load(self.ptr_type, MemFlagsData::new(), addr, 0);
+                .atomic_load(self.ptr_type, MemFlagsData::new(), addr);
             let zero = self.builder.ins().iconst(self.ptr_type, 0);
             let is_unbound = self.builder.ins().icmp(IntCC::Equal, current, zero);
 
@@ -909,9 +905,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
 
             self.builder.switch_to_block(store_block);
             let init_val = self.compile_expr(&args[1])?;
-            self.builder
-                .ins()
-                .store(MemFlagsData::new(), init_val, addr, 0);
+            self.store_shared(addr, init_val);
             self.builder.ins().jump(cont_block, &[]);
             self.builder.seal_block(store_block);
 

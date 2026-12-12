@@ -220,6 +220,7 @@ impl CodeGen {
 
         let ptr_size = module.target_config().pointer_bytes() as usize;
         let mut data_ctx = DataDescription::new();
+        data_ctx.set_align(ptr_size as u64);
         data_ctx.define(vec![0; ptr_size].into_boxed_slice());
         module
             .define_data(data_id, &data_ctx)

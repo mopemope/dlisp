@@ -906,6 +906,36 @@ fn compiled_map_operations_preserve_values_and_argument_order() {
 }
 
 #[test]
+fn closures_see_global_updates_without_losing_shadowed_locals() {
+    for mode in ["interpreter", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("globals.lisp");
+        fs::write(
+            &source,
+            r#"(defvar v 3)
+               (let ((readv (lambda () v)) (writev (lambda (x) (setq v x))))
+                 (setq v 9)
+                 (print (readv))
+                 (writev 11)
+                 (print v)
+                 (let* ((v 42)
+                        (make (lambda () (lambda () v)))
+                        (reader (make)))
+                   (print (reader)))
+                 (print (readv)))"#,
+        )
+        .unwrap();
+        source_command(&source, mode, &dir)
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .timeout(Duration::from_secs(5))
+            .assert()
+            .success()
+            .stdout("9\n11\n42\n11\n")
+            .stderr("");
+    }
+}
+
+#[test]
 fn map_names_can_be_shadowed_by_local_bindings() {
     run_case(
         r#"(print (let ((merge (lambda () 42))) (merge)))
