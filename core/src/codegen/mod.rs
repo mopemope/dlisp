@@ -571,15 +571,28 @@ impl CodeGen {
         }
 
         if let Some(user_main_name) = user_main_name {
-            let func_id = if let Some(meta) = self.global_functions.get(user_main_name) {
-                module
-                    .declare_function(user_main_name, Linkage::Export, &meta.signature)
-                    .map_err(|e| e.to_string())?
-            } else {
-                return Err(format!("Undefined entry function: {}", user_main_name));
-            };
+            let meta = self
+                .global_functions
+                .get(user_main_name)
+                .ok_or_else(|| format!("Undefined entry function: {user_main_name}"))?;
+            if !meta.fixed_args.is_empty() {
+                return Err(
+                    "main must accept zero arguments. Use (script-args) for command-line arguments"
+                        .into(),
+                );
+            }
+            let func_id = module
+                .declare_function(user_main_name, Linkage::Export, &meta.signature)
+                .map_err(|e| e.to_string())?;
             let local_func = module.declare_func_in_func(func_id, builder.func);
-            let call = builder.ins().call(local_func, &[env_param]);
+            let mut args = vec![env_param];
+            if meta.rest_param.is_some() {
+                let nil_id = builtins::declare_builtins(module)?.dlisp_make_nil;
+                let nil_func = module.declare_func_in_func(nil_id, builder.func);
+                let nil = builder.ins().call(nil_func, &[]);
+                args.push(builder.inst_results(nil)[0]);
+            }
+            let call = builder.ins().call(local_func, &args);
             last_val = builder.inst_results(call)[0];
         }
 

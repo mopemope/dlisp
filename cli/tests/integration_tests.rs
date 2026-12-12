@@ -62,6 +62,54 @@ fn test_main_entry_lisp() {
 }
 
 #[test]
+fn main_receives_an_empty_rest_list_even_with_script_arguments() {
+    let (dir, script, output) = write_temp_script(
+        "main_rest",
+        "(defun main (&rest xs) (print xs) (print (script-args)))",
+    );
+    dlisp_cmd()
+        .current_dir(dir.path())
+        .arg(&script)
+        .arg("example")
+        .assert()
+        .success()
+        .stdout("nil\n(example)\n");
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success()
+        .stderr("");
+    Command::new(&output)
+        .arg("example")
+        .assert()
+        .success()
+        .stdout("nil\n(example)\n")
+        .stderr("");
+}
+
+#[test]
+fn aot_rejects_required_main_parameters() {
+    for params in ["x", "x &rest xs"] {
+        let (_dir, script, output) = write_temp_script(
+            "required_main",
+            &format!("(defun main ({params}) (print x))"),
+        );
+        dlisp_cmd()
+            .arg("compile")
+            .arg(&script)
+            .arg("-o")
+            .arg(&output)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("main must accept zero arguments"));
+        assert!(!output.exists());
+    }
+}
+
+#[test]
 fn script_arguments_do_not_interfere_with_cli_options_or_raw_args() {
     let (dir, script, _) = write_temp_script(
         "script_args",
