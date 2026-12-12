@@ -116,6 +116,30 @@ fn uncaught_runtime_errors_exit_one_without_panicking() {
     run_case_status("(print (read-file 1))", "", 1);
 }
 
+fn run_stdlib_case(body: &str, expected: &str) {
+    for mode in ["jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("collections.lisp");
+        fs::write(&source, format!("(require \"core\")\n{body}")).unwrap();
+        source_command(&source, mode, &dir)
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .timeout(Duration::from_secs(5))
+            .assert()
+            .success()
+            .stdout(expected.to_owned())
+            .stderr("");
+    }
+}
+
+#[test]
+fn stdlib_partition_errors_are_catchable() {
+    run_stdlib_case(
+        "(print (try (partition 0 []) (catch e (error-value e))))
+         (print (partition 2 [1 2 3]))",
+        "partition requires a positive integer size\n([1 2] [3])\n",
+    );
+}
+
 #[test]
 fn collection_get_uses_default_only_for_missing_entries() {
     run_case(
