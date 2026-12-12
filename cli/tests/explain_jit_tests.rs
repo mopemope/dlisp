@@ -1,0 +1,342 @@
+use assert_cmd::cargo_bin_cmd;
+use std::fs;
+use std::process::Output;
+use std::time::Duration;
+use tempfile::TempDir;
+
+fn run(dir: &TempDir, source: &str, before: &[&str], after: &[&str]) -> Output {
+    run_file(dir, "probe.lisp", source, before, after)
+}
+
+fn run_file(dir: &TempDir, file: &str, source: &str, before: &[&str], after: &[&str]) -> Output {
+    fs::write(dir.path().join(file), source).unwrap();
+    cargo_bin_cmd!("dlisp")
+        .current_dir(dir.path())
+        .env("XDG_STATE_HOME", dir.path().join("state"))
+        .args(before)
+        .arg(file)
+        .args(after)
+        .timeout(Duration::from_secs(5))
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn reports_final_compilation_status_in_name_order() {
+    let dir = TempDir::new().unwrap();
+    let source = r#"
+        (defun unresolved () (missing))
+        (defun unsupported () (abs -1))
+        (defun unsupported-form () (eval '(+ 1 2)))
+        (defun dependent () (unsupported))
+        (defun map-blocked () {:a (z-missing) :b (a-missing)})
+        (defun forward (x) (square x))
+        (defun square (x) (* x x))
+        (defun invalid () (recur))
+        (defun returns-function () (list (lambda (x) (+ x 1))))
+        (print (forward 7))
+        (print (unsupported))
+        (let ((f (first (returns-function)))) (print (f 5)))
+    "#;
+    let plain = run(&dir, source, &[], &[]);
+    let explained = run(&dir, source, &["--explain-jit"], &[]);
+    assert!(plain.status.success(), "{plain:?}");
+    assert_eq!(explained.status, plain.status, "{explained:?}");
+    assert_eq!(plain.stdout, b"49\n1\n6\n");
+    assert_eq!(explained.stdout, plain.stdout);
+    assert!(plain.stderr.is_empty(), "{plain:?}");
+    assert_eq!(
+        String::from_utf8(explained.stderr).unwrap(),
+        concat!(
+            "JIT dependent: uncompiled dependency: unsupported\n",
+            "JIT forward: compiled after retry\n",
+            "JIT invalid: compilation failed: recur outside loop\n",
+            "JIT map-blocked: unresolved call: a-missing\n",
+            "JIT returns-function: compiled (interpreter boundary: closure-bearing return)\n",
+            "JIT square: compiled\n",
+            "JIT unresolved: unresolved call: missing\n",
+            "JIT unsupported: unsupported call: abs\n",
+            "JIT unsupported-form: unsupported call: eval\n",
+        )
+    );
+}
+
+#[test]
+fn reports_script_io_boundary_choices_without_repeating_side_effects() {
+    let dir = TempDir::new().unwrap();
+    let source = r#"
+        (defun save ()
+          (write-file "created"
+            (string-append (if (file-exists? "created") (read-file "created") "") "yes")))
+        (defun read-probe () (read-line))
+        (let ((finished (chan)))
+          (spawn (lambda () (send finished 1)))
+          (print (save))
+          (recv finished))
+        (defun read-line () :shadowed)
+        (print (read-probe))
+    "#;
+    let explained = run(&dir, source, &["--explain-jit"], &[]);
+    assert!(explained.status.success(), "{explained:?}");
+    assert_eq!(explained.stdout, b"true\n:shadowed\n");
+    assert_eq!(fs::read(dir.path().join("created")).unwrap(), b"yes");
+    let stderr = String::from_utf8(explained.stderr).unwrap();
+    assert!(
+        stderr.contains(
+            "JIT save: compiled (interpreter boundary: blocking script I/O with local tasks)\n"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "JIT read-probe: compiled (interpreter boundary: changed builtin bindings)\n"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn preserves_script_argument_separators() {
+    let dir = TempDir::new().unwrap();
+    let source = "(defun main () (dolist (arg (script-args)) (print arg)))";
+    let after = ["--", "--", "arg", "", "two words", "--explain-jit"];
+    for (file, explicit_file) in [
+        ("probe.lisp", false),
+        ("probe.lisp", true),
+        ("-script.lisp", true),
+    ] {
+        let expected_stdout = if explicit_file {
+            "--\n--\narg\n\ntwo words\n--explain-jit\n"
+        } else {
+            "--\narg\n\ntwo words\n--explain-jit\n"
+        };
+        for explain in [false, true] {
+            let mut before = Vec::new();
+            if explain {
+                before.push("--explain-jit");
+            }
+            if explicit_file {
+                before.push("--");
+            }
+            let output = run_file(&dir, file, source, &before, &after);
+            assert!(output.status.success(), "{before:?} {file}: {output:?}");
+            assert_eq!(
+                output.stdout,
+                expected_stdout.as_bytes(),
+                "{before:?} {file}"
+            );
+            let expected_stderr = if explain { "JIT main: compiled\n" } else { "" };
+            assert_eq!(
+                output.stderr,
+                expected_stderr.as_bytes(),
+                "{before:?} {file}"
+            );
+        }
+    }
+}
+
+#[test]
+fn preserves_script_arguments_and_evaluation_errors() {
+    let dir = TempDir::new().unwrap();
+    let source = r#"(defun main () (print (first (script-args))))"#;
+    for before in [
+        &[][..],
+        &["--explain-jit"][..],
+        &["--explain-jit", "--"][..],
+    ] {
+        let output = run(&dir, source, before, &["--explain-jit"]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"--explain-jit\n");
+        assert_eq!(output.stderr.is_empty(), before.is_empty());
+    }
+
+    for source in [
+        "(defun square (x) (* x x)) (print (square 3)) (/ 1 0) (print :never)",
+        "(defun main () (print 9) (/ 1 0) (print :never))",
+    ] {
+        let plain = run(&dir, source, &[], &[]);
+        let explained = run(&dir, source, &["--explain-jit"], &[]);
+        assert_eq!(plain.status.code(), Some(1));
+        assert_eq!(explained.status, plain.status, "{explained:?}");
+        assert_eq!(plain.stdout, b"9\n");
+        assert_eq!(explained.stdout, plain.stdout);
+        let stderr = String::from_utf8(explained.stderr).unwrap();
+        assert!(
+            stderr.starts_with(std::str::from_utf8(&plain.stderr).unwrap()),
+            "{stderr}"
+        );
+        assert!(
+            stderr.lines().any(|line| line.starts_with("JIT ")),
+            "{stderr}"
+        );
+    }
+
+    let plain = run(&dir, "(unclosed", &[], &[]);
+    let explained = run(&dir, "(unclosed", &["--explain-jit"], &[]);
+    assert_eq!(plain.status.code(), Some(1));
+    assert_eq!(explained.status, plain.status);
+    assert_eq!(explained.stdout, plain.stdout);
+    assert_eq!(explained.stderr, plain.stderr);
+}
+
+#[test]
+fn distinguishes_a_failed_retry_batch_from_an_unresolved_call() {
+    let dir = TempDir::new().unwrap();
+    let source = r#"
+        (defun forward (x) (square x))
+        (defun invalid () (recur))
+        (defun square (x) (* x x))
+        (print (forward 7))
+    "#;
+    let explained = run(&dir, source, &["--explain-jit"], &[]);
+    assert!(explained.status.success(), "{explained:?}");
+    assert_eq!(explained.stdout, b"49\n");
+    assert_eq!(
+        String::from_utf8(explained.stderr).unwrap(),
+        concat!(
+            "JIT forward: batch compilation failed: recur outside loop\n",
+            "JIT invalid: compilation failed: recur outside loop\n",
+            "JIT square: compiled\n",
+        )
+    );
+}
+
+#[test]
+fn reports_registered_interpreter_forms_as_unsupported() {
+    let dir = TempDir::new().unwrap();
+    let source = "(defun outer () (defun inner () 1)) (outer)";
+    let explained = run(&dir, source, &["--explain-jit"], &[]);
+    assert!(explained.status.success(), "{explained:?}");
+    assert_eq!(
+        explained.stderr,
+        b"JIT inner: compiled\nJIT outer: unsupported call: defun\n"
+    );
+}
+
+#[test]
+fn reports_the_direct_error_from_a_single_retry_candidate() {
+    let dir = TempDir::new().unwrap();
+    let source = "(defun f () (later) (recur)) (defun later () 1)";
+    let explained = run(&dir, source, &["--explain-jit"], &[]);
+    assert!(explained.status.success(), "{explained:?}");
+    assert_eq!(
+        explained.stderr,
+        b"JIT f: compilation failed: recur outside loop\nJIT later: compiled\n"
+    );
+}
+
+#[test]
+fn reports_jit_before_interp_and_compiled_exit() {
+    let dir = TempDir::new().unwrap();
+    for (source, code, expected) in [
+        (
+            "(defun foo () (+ 1 2)) (print :before) (exit 7) (print :never)",
+            7,
+            "JIT foo: compiled\n",
+        ),
+        (
+            "(defun bye () (exit 5)) (print :before) (bye) (print :never)",
+            5,
+            "JIT bye: compiled\n",
+        ),
+        (
+            concat!(
+                "(defun bye () (exit 6)) (defun launch () ",
+                "(let ((wait (chan))) (spawn bye) (recv wait))) ",
+                "(print :before) (launch) (print :never)"
+            ),
+            6,
+            "JIT bye: compiled\nJIT launch: compiled\n",
+        ),
+        (
+            concat!(
+                "(defun bye () (exit 6)) (defun launch () (spawn bye) (exit 6)) ",
+                "(print :before) (launch) (print :never)"
+            ),
+            6,
+            "JIT bye: compiled\nJIT launch: compiled\n",
+        ),
+    ] {
+        let plain = run(&dir, source, &[], &[]);
+        let explained = run(&dir, source, &["--explain-jit"], &[]);
+        assert_eq!(plain.status.code(), Some(code), "{plain:?}");
+        assert_eq!(explained.status, plain.status, "{explained:?}");
+        assert_eq!(plain.stdout, b":before\n");
+        assert_eq!(explained.stdout, plain.stdout);
+        assert!(plain.stderr.is_empty(), "{plain:?}");
+        assert_eq!(explained.stderr, expected.as_bytes(), "{source}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn compiled_exit_completes_when_jit_report_stderr_is_blocked() {
+    use std::io::{ErrorKind, Read, Write};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::{Command, Stdio};
+    use std::thread;
+    use std::time::Instant;
+
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("probe.lisp");
+    let after = dir.path().join("after");
+    fs::write(
+        &file,
+        r#"(defun bye () (exit 6))
+           (defun launch () (spawn bye))
+           (print :before)
+           (launch)
+           (sleep 500)
+           (write-file "after" "yes")"#,
+    )
+    .unwrap();
+
+    // Fill a stream before spawning so the diagnostic's first write blocks
+    // regardless of the system's default pipe capacity.
+    let (_unread, mut stderr) = UnixStream::pair().unwrap();
+    stderr.set_nonblocking(true).unwrap();
+    loop {
+        match stderr.write(&[0; 8192]) {
+            Ok(size) => assert_ne!(size, 0),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+            Err(error) => panic!("failed to fill stderr stream: {error}"),
+        }
+    }
+    stderr.set_nonblocking(false).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dlisp"))
+        .current_dir(dir.path())
+        .env("XDG_STATE_HOME", dir.path().join("state"))
+        .args(["--explain-jit"])
+        .arg(file)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(OwnedFd::from(stderr)))
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            child.wait().unwrap();
+            panic!(
+                "dlisp hung with a blocked stderr, later file exists: {}",
+                after.exists()
+            );
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let mut stdout = Vec::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut stdout)
+        .unwrap();
+    assert_eq!(status.code(), Some(6));
+    assert_eq!(stdout, b":before\n");
+    assert!(!after.exists());
+}

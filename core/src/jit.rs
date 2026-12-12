@@ -540,6 +540,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_jit_is_send() {
+        fn assert_send<T: Send>() {}
+        assert_send::<JIT>();
+    }
+
+    #[test]
     #[ignore]
     fn test_jit_hello() {
         let mut jit = JIT::new();

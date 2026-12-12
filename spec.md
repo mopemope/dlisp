@@ -146,6 +146,9 @@
 - JIT 実行では boxed runtime value ABI を使って interpreter の `Value` と相互変換する
 - `dlisp compile` は Cranelift backend を使って object を作り、`cc` で `runtime` と link する
 - JIT 境界で throw が pending の場合、interpreter は body を再実行せず catchable error として扱う
+- `dlisp --explain-jit FILE` はスクリプトが完了するときや組み込みの `exit` を呼んだときに、定義の最終コンパイル結果を関数名順で標準エラー出力に表示する。評価エラーで終了するときは、その時点までの結果をエラーに続けて表示する。再試行での成功、未解決の呼び出し、非対応の呼び出し、未コンパイルの依存先、コンパイル失敗を区別する
+- 組み込みの `exit` による診断出力の待ち時間は最大 50 ms。標準エラー出力の読み取りが遅い場合などは、集計の一部のみが届くか、出力されずに指定された終了コードで終了する
+- 「compiled」はコード生成が成功したことを表す。関数値を含む戻り値の境界判定や、呼び出し時にローカルタスクとの並行実行、組み込みの再束縛、引数の変換によって interpreter を選択した理由も、該当する関数に併記する。`FILE` より後ろに指定した `--explain-jit` はスクリプトの引数になる
 - 変更後は interpreter 系テストと JIT / compile 系テストの両方で確認する
 
 ## 深さ制限と終了コード
