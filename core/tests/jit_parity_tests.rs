@@ -908,7 +908,15 @@ async fn test_maps_interpreter_and_jit_paths() {
              (try (vals 1) (catch e (error-value e)))
              (try (merge {} 1) (catch e (error-value e)))
              (try (select-keys 1 []) (catch e (error-value e)))
-             (try (select-keys {} 1) (catch e (error-value e)))]))
+             (try (select-keys {} 1) (catch e (error-value e)))
+             (let ((merge (lambda () 42))) (merge))
+             (let ((vals (lambda () 7))) (let ((f (lambda () (vals)))) (f)))
+             (try (let ((contains? nil)) (contains? {})) (catch e (error-value e)))
+             (contains? (hash-map (list) 1) (reverse (list)))
+             (let ((f (lambda () 1)) (g (lambda () 1))) (contains? (hash-map f 7) g))
+             (let* ((f (lambda () 1)) (g (lambda () 1))) (contains? (hash-map f 7) g))
+             (let ((make (lambda () (lambda () 1))))
+               (let ((f (make)) (g (make))) (contains? (hash-map f 7) g)))]))
     "#;
     let expected = parse(
         r#"
@@ -921,7 +929,8 @@ async fn test_maps_interpreter_and_jit_paths() {
          "vals requires a map argument"
          "merge arguments must be maps or nil"
          "select-keys first argument must be a map or nil"
-         "select-keys second argument must be a list, vector or nil"]
+         "select-keys second argument must be a list, vector or nil"
+         42 7 "Value is not a function" true true false false]
     "#,
     )
     .unwrap()
@@ -948,4 +957,21 @@ async fn test_maps_interpreter_and_jit_paths() {
             .unwrap();
         assert_eq!(result, expected, "compiled={compiled}");
     }
+}
+
+#[tokio::test]
+async fn test_closure_map_return_runs_side_effects_once() {
+    let result = eval_code(
+        r#"(defun make-probe-map (counter)
+             (reset! counter (+ (deref counter) 1))
+             (dissoc (hash-map :f (lambda () 17))))
+           (let ((counter (atom 0)))
+             (let ((m (make-probe-map counter)))
+               (let ((f (get m :f))) [(deref counter) (f)])))"#,
+    )
+    .await;
+    assert_eq!(
+        result,
+        Value::Vector(vec![Value::Integer(1), Value::Integer(17)])
+    );
 }

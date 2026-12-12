@@ -39,7 +39,13 @@ Compiled special forms include:
 Map lookup and presence share strict key comparison. Map equality uses
 strict key lookup and public `=` for values, including nil. The compiled
 stdlib `merge-with` and `get-in` use `contains?` to distinguish presence
-from the stored value.
+from the stored value. Lambda keys use their source form and the identity of
+the captured lexical scope. Explicit empty List values retain their type
+across compiled collection operations.
+
+The JIT keeps known closure-bearing return expressions on the interpreter.
+The result bridge reports an unsupported value when conversion fails after
+a compiled function runs.
 
 ## Interpreter-only by default
 Builtins absent from `COMPILED_BUILTINS` are interpreter-only. The JIT gate

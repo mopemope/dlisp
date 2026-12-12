@@ -1,4 +1,4 @@
-use crate::constructors::dlisp_make_nil;
+use crate::constructors::{dlisp_make_empty_list, dlisp_make_nil};
 use crate::value::{DlispValue, ValueType};
 
 /// # Safety
@@ -23,6 +23,9 @@ use crate::constructors::dlisp_make_cons;
 use crate::vectors::{dlisp_make_vector, dlisp_vector_push};
 
 pub(crate) unsafe fn build_list(elems: &[*mut DlispValue]) -> *mut DlispValue {
+    if elems.is_empty() {
+        return dlisp_make_empty_list();
+    }
     unsafe {
         let mut acc = dlisp_make_nil();
         for e in elems.iter().rev() {

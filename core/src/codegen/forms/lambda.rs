@@ -49,7 +49,12 @@ pub fn compile_lambda<M: Module>(
     }
 
     // 1. Analyze Free Variables
-    let free_vars = analyze_free_variables(body, &arg_names);
+    let mut bound = arg_names.clone();
+    bound.extend(rest_param.iter().cloned());
+    let mut free_vars = analyze_free_variables(body, &bound);
+    free_vars.retain(|name| {
+        ctx.is_variable_bound(name) || !crate::codegen::COMPILED_BUILTINS.contains(&name.as_str())
+    });
 
     // 2. Allocate Environment
     let ptr_size = 8;
@@ -75,7 +80,10 @@ pub fn compile_lambda<M: Module>(
         ctx.builder
             .ins()
             .store(MemFlagsData::new(), val, env_ptr_val, offset);
-        captured_offsets.insert(var_name.clone(), offset as u32);
+        captured_offsets.insert(
+            var_name.clone(),
+            (offset as u32, ctx.references_global_function(var_name)),
+        );
     }
 
     // 4. Compile Lambda Function
@@ -133,7 +141,9 @@ pub fn compile_lambda<M: Module>(
                 builder: &mut builder,
                 module: ctx.module,
                 builtins: &inner_builtins,
-                scopes: vec![initial_scope],
+                scopes: Vec::new(),
+                closure_forms: Vec::new(),
+                closure_scope_ids: Vec::new(),
                 loop_frames: Vec::new(),
                 try_frames: Vec::new(),
                 captured_vars: captured_offsets,
@@ -143,6 +153,7 @@ pub fn compile_lambda<M: Module>(
                 global_variables: ctx.global_variables,
             };
 
+            trans_ctx.push_scope(initial_scope);
             for expr in body {
                 result_val = trans_ctx.compile_expr(expr)?;
             }
@@ -164,14 +175,25 @@ pub fn compile_lambda<M: Module>(
     let local_func = ctx.module.declare_func_in_func(id, ctx.builder.func);
     let func_addr = ctx.builder.ins().func_addr(ctx.ptr_type, local_func);
 
-    // 5. Create Closure Struct via runtime
-    let local_make_closure = ctx
-        .module
-        .declare_func_in_func(ctx.builtins.funcs.dlisp_make_closure, ctx.builder.func);
-    let call = ctx
-        .builder
-        .ins()
-        .call(local_make_closure, &[env_ptr_val, func_addr]);
+    let key_form = ctx
+        .closure_forms
+        .iter()
+        .find_map(|(form, id)| (form == list).then_some(*id))
+        .unwrap_or_else(|| {
+            let id = LAMBDA_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
+            ctx.closure_forms.push((list.to_vec(), id));
+            id
+        });
+    let key_form = ctx.builder.ins().iconst(types::I64, key_form as i64);
+    let key_scope = ctx.closure_scope_id();
+    let local_make_closure = ctx.module.declare_func_in_func(
+        ctx.builtins.funcs.dlisp_make_keyed_closure,
+        ctx.builder.func,
+    );
+    let call = ctx.builder.ins().call(
+        local_make_closure,
+        &[env_ptr_val, func_addr, key_form, key_scope],
+    );
     let closure_ptr = ctx.builder.inst_results(call)[0];
 
     Ok(closure_ptr)
@@ -201,12 +223,9 @@ fn find_free_vars(
 ) {
     match expr {
         Value::Symbol(s) if !bound.contains(s) => {
-            // Authoritative non-free sources: compiled builtins lower to FFI
-            // directly, and special forms never resolve through the
-            // environment. Anything else may be a global function/closure
-            // worth capturing.
-            if !crate::codegen::COMPILED_BUILTINS.contains(&s.as_str())
-                && !crate::forms::defun::is_codegen_special_form(s)
+            // Special forms never resolve through the environment. Builtins
+            // are filtered after checking whether a lexical binding shadows them.
+            if !crate::forms::defun::is_codegen_special_form(s)
                 && !crate::forms::defun::is_interpreter_only_special_form(s)
                 && s != "defmacro"
             {

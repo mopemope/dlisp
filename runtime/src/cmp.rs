@@ -8,7 +8,7 @@ use crate::value::{DlispValue, ValueType};
 /// Strict comparison uses the interpreter's map-key rules recursively.
 pub(crate) unsafe fn values_eq(a: *mut DlispValue, b: *mut DlispValue, strict: bool) -> bool {
     unsafe {
-        if a.is_null() || b.is_null() {
+        if (strict && a == b) || a.is_null() || b.is_null() {
             return a == b;
         }
         match ((*a).type_, (*b).type_) {
@@ -73,12 +73,10 @@ pub(crate) unsafe fn values_eq(a: *mut DlispValue, b: *mut DlispValue, strict: b
             (ValueType::Error, ValueType::Error) if strict => {
                 values_eq((*a).opaque_ptr().cast(), (*b).opaque_ptr().cast(), true)
             }
-            (ValueType::Closure, ValueType::Closure)
-            | (ValueType::NativePtr, ValueType::NativePtr)
-                if strict =>
-            {
-                a == b
+            (ValueType::Closure, ValueType::Closure) if strict => {
+                (*(*a).payload.closure_val).key() == (*(*b).payload.closure_val).key()
             }
+            (ValueType::NativePtr, ValueType::NativePtr) if strict => a == b,
             _ => false,
         }
     }

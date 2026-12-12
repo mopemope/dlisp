@@ -380,3 +380,51 @@ fn compiled_map_operations_preserve_values_and_argument_order() {
         ),
     );
 }
+
+#[test]
+fn map_names_can_be_shadowed_by_local_bindings() {
+    run_case(
+        r#"(print (let ((merge (lambda () 42))) (merge)))
+           (print (let ((vals (lambda () 7))) (let ((f (lambda () (vals)))) (f))))
+           (print (let ((map (lambda () 99))) (map (lambda (x) x) '(1))))
+           (try (let ((contains? 3))
+                  (contains? (progn (print "arg") {})))
+                (catch e (print (error-value e))))"#,
+        "42\n7\n(1)\narg\nValue is not a function\n",
+    );
+}
+
+#[test]
+fn empty_list_results_remain_distinct_from_nil_map_keys() {
+    run_case(
+        r#"(let ((m (hash-map nil :nil (list) :list)))
+             (print (get m (reverse (list))))
+             (print (get m (take 0 '(1))))
+             (print (get m (drop 1 '(1))))
+             (print (get m (map (lambda (x) x) (list))))
+             (print (get m (filter (lambda (x) false) '(1))))
+             (print (get m (reverse nil)))
+             (print (get m (cdr (list))))
+             (print (get m (map (lambda (x) x) nil)))
+             (print (get m (filter (lambda (x) true) nil)))
+             (dolist (x (vals {})) (print "never")))"#,
+        ":list\n:list\n:list\n:list\n:list\n:nil\n:nil\n:nil\n:nil\n",
+    );
+}
+
+#[test]
+fn map_closure_keys_follow_body_and_environment_identity() {
+    run_case(
+        r#"(let ((f (lambda () 1)) (g (lambda () 1)) (h (lambda () 2)))
+             (print (contains? (hash-map f 7) g))
+             (print (contains? (hash-map f 7) h))
+             (print (= f g)))
+           (let ((make (lambda () (lambda () 1))))
+             (let ((f (make)) (g (make)))
+               (print (contains? (hash-map f 7) g))))
+           (let ((n 1))
+             (let ((f (lambda () n)) (g (lambda () n)))
+               (print (contains? (hash-map f 7) g))))"#,
+        "true\nfalse\nfalse\nfalse\ntrue\n",
+    );
+}

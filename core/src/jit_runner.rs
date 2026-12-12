@@ -285,6 +285,13 @@ unsafe fn call_compiled_function(
     })
 }
 
+pub(crate) enum JitCall {
+    NotExecuted,
+    Returned(Value),
+    Threw,
+    UnsupportedReturn,
+}
+
 /// Executes a JIT-compiled function with the given arguments.
 ///
 /// # Safety
@@ -298,11 +305,26 @@ pub unsafe fn run_jit_function(
     has_rest: bool,
     args: &[Value],
 ) -> Option<Value> {
+    match unsafe { invoke_jit_function(code_ptr, fixed_arity, has_rest, args) } {
+        JitCall::Returned(value) => Some(value),
+        _ => None,
+    }
+}
+
+pub(crate) unsafe fn invoke_jit_function(
+    code_ptr: *const u8,
+    fixed_arity: usize,
+    has_rest: bool,
+    args: &[Value],
+) -> JitCall {
     dlisp_runtime::dlisp_gc_init();
 
     let mut runtime_args = Vec::with_capacity(fixed_arity + usize::from(has_rest));
     for arg in &args[..fixed_arity] {
-        runtime_args.push(unsafe { value_to_runtime(arg) }?);
+        let Some(arg) = (unsafe { value_to_runtime(arg) }) else {
+            return JitCall::NotExecuted;
+        };
+        runtime_args.push(arg);
     }
     if has_rest {
         let rest = &args[fixed_arity..];
@@ -311,17 +333,17 @@ pub unsafe fn run_jit_function(
         } else {
             Value::List(rest.to_vec())
         };
-        runtime_args.push(unsafe { value_to_runtime(&value) }?);
+        let Some(value) = (unsafe { value_to_runtime(&value) }) else {
+            return JitCall::NotExecuted;
+        };
+        runtime_args.push(value);
     }
 
-    let result = unsafe { call_compiled_function(code_ptr, &runtime_args) }?;
-    // A thrown error returns the throw sentinel; surface it as a failure
-    // (None) instead of converting it to a value. Identity comparison on
-    // the raw pointer does not depend on thread-local flag state, so a
-    // stale pending flag cannot turn a real throw into a swallowed
-    // Error(Nil) result.
+    let Some(result) = (unsafe { call_compiled_function(code_ptr, &runtime_args) }) else {
+        return JitCall::NotExecuted;
+    };
     if result == dlisp_runtime::errors::dlisp_throw_sentinel() {
-        return None;
+        return JitCall::Threw;
     }
-    unsafe { runtime_to_value(result) }
+    unsafe { runtime_to_value(result) }.map_or(JitCall::UnsupportedReturn, JitCall::Returned)
 }

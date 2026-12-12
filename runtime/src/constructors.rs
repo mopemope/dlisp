@@ -1,4 +1,4 @@
-use std::ffi::c_char;
+use std::ffi::{c_char, c_void};
 
 use crate::gc::dlisp_gc_malloc;
 use crate::value::{ClosureData, DlispValue, ListData, ValueType};
@@ -55,15 +55,47 @@ pub unsafe extern "C" fn dlisp_make_closure(
     env: *mut DlispValue,
     func_ptr: *const std::ffi::c_void,
 ) -> *mut DlispValue {
+    unsafe { dlisp_make_keyed_closure(env, func_ptr, 0, std::ptr::null()) }
+}
+
+/// Creates a closure with the form and lexical scope used for map keys.
+///
+/// # Safety
+/// The environment must be null or a valid runtime environment. The function
+/// pointer must match the signature expected by the compiled caller.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_make_keyed_closure(
+    env: *mut DlispValue,
+    func_ptr: *const c_void,
+    key_form: u64,
+    key_scope: *const c_void,
+) -> *mut DlispValue {
     unsafe {
         let closure_data_ptr =
             dlisp_gc_malloc(std::mem::size_of::<ClosureData>()) as *mut ClosureData;
-        *closure_data_ptr = ClosureData { env, func_ptr };
+        *closure_data_ptr = ClosureData {
+            env,
+            func_ptr,
+            key_form,
+            key_scope,
+        };
 
         let ptr = dlisp_gc_malloc(std::mem::size_of::<DlispValue>()) as *mut DlispValue;
         (*ptr).type_ = ValueType::Closure;
         (*ptr).payload.closure_val = closure_data_ptr;
         ptr
+    }
+}
+
+/// # Safety
+/// The argument must be null or point to a valid runtime value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_check_callable(value: *mut DlispValue) -> *mut DlispValue {
+    unsafe {
+        if value.is_null() || (*value).type_ != ValueType::Closure {
+            return crate::errors::raise_message("Value is not a function");
+        }
+        value
     }
 }
 

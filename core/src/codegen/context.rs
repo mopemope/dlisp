@@ -17,14 +17,16 @@ pub struct FunctionTranslationContext<'a, 'func, M: Module> {
     pub module: &'a mut M,
     pub builtins: &'a Builtins,
     pub scopes: Vec<HashMap<String, Variable>>,
+    pub closure_scope_ids: Vec<Variable>,
+    pub closure_forms: Vec<(Vec<Value>, usize)>,
     // Stack of enclosing `(loop ...)` frames for `recur` lowering.
     pub loop_frames: Vec<LoopFrame>,
     // Stack of enclosing `(try ...)` catch blocks for `throw` lowering.
     // A thrown sentinel value escapes to the innermost catch block, or out
     // of the current function when the stack is empty.
     pub try_frames: Vec<Block>,
-    // Map captured var name to offset (bytes) in env struct
-    pub captured_vars: HashMap<String, u32>,
+    // Captured byte offset and whether the original binding was a global function.
+    pub captured_vars: HashMap<String, (u32, bool)>,
     pub env_param: Option<IrValue>,
     pub ptr_type: Type,
     pub global_functions: &'a HashMap<String, crate::codegen::FunctionMetadata>,
@@ -66,6 +68,44 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             .declare_func_in_func(self.builtins.funcs.dlisp_make_empty_list, self.builder.func);
         let call = self.builder.ins().call(func, &[]);
         self.builder.inst_results(call)[0]
+    }
+
+    pub fn push_scope(&mut self, bindings: HashMap<String, Variable>) {
+        self.scopes.push(bindings);
+        let identity = self.builder.declare_var(self.ptr_type);
+        let null = self.builder.ins().iconst(self.ptr_type, 0);
+        self.builder.def_var(identity, null);
+        self.closure_scope_ids.push(identity);
+    }
+
+    pub(super) fn pop_scope(&mut self) {
+        self.scopes.pop();
+        self.closure_scope_ids.pop();
+    }
+
+    /// Allocate one identity per active lexical scope, only if it creates a lambda.
+    pub(super) fn closure_scope_id(&mut self) -> IrValue {
+        let identity = *self.closure_scope_ids.last().expect("scope exists");
+        let value = self.builder.use_var(identity);
+        let is_new = self.builder.ins().icmp_imm_u(IntCC::Equal, value, 0);
+        let initialize = self.builder.create_block();
+        let ready = self.builder.create_block();
+        self.builder.ins().brif(is_new, initialize, &[], ready, &[]);
+
+        self.builder.switch_to_block(initialize);
+        self.builder.seal_block(initialize);
+        let malloc = self
+            .module
+            .declare_func_in_func(self.builtins.funcs.gc_malloc, self.builder.func);
+        let size = self.builder.ins().iconst(self.ptr_type, 1);
+        let call = self.builder.ins().call(malloc, &[size]);
+        self.builder
+            .def_var(identity, self.builder.inst_results(call)[0]);
+        self.builder.ins().jump(ready, &[]);
+
+        self.builder.switch_to_block(ready);
+        self.builder.seal_block(ready);
+        self.builder.use_var(identity)
     }
 
     pub fn compile_expr(&mut self, val: &Value) -> Result<IrValue, String> {
@@ -241,7 +281,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
 
         // 2. Captured Variables (Env)
         #[allow(clippy::collapsible_if)]
-        if let Some(&offset) = self.captured_vars.get(name) {
+        if let Some(&(offset, _)) = self.captured_vars.get(name) {
             if let Some(env) = self.env_param {
                 return Ok(self.builder.ins().load(
                     self.ptr_type,
@@ -311,6 +351,16 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         false
     }
 
+    pub(super) fn references_global_function(&self, name: &str) -> bool {
+        if self.scopes.iter().any(|scope| scope.contains_key(name)) {
+            return false;
+        }
+        if let Some(&(_, is_global_function)) = self.captured_vars.get(name) {
+            return is_global_function;
+        }
+        !self.global_variables.contains_key(name) && self.global_functions.contains_key(name)
+    }
+
     pub fn compile_list(&mut self, list: &[Value]) -> Result<IrValue, String> {
         if list.is_empty() {
             return self.make_nil();
@@ -344,17 +394,17 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                     }
                     self.compile_quoted_value(&list[1])
                 }
+                op if crate::forms::defun::is_codegen_special_form(op) => {
+                    crate::codegen::forms::builtins::compile_builtin(self, op, list)
+                }
+                op if self.is_variable_bound(op) => self.compile_indirect_call(op, list),
+                op if self.global_functions.contains_key(op) => {
+                    self.compile_function_call(op, list)
+                }
                 op if crate::codegen::COMPILED_BUILTINS.contains(&op) => {
                     crate::codegen::forms::builtins::compile_builtin(self, op, list)
                 }
-                _ => {
-                    // Check if 'op' is a variable (parameter) -> Indirect call
-                    if self.is_variable_bound(op) {
-                        self.compile_indirect_call(op, list)
-                    } else {
-                        self.compile_function_call(op, list)
-                    }
-                }
+                _ => self.compile_function_call(op, list),
             }
         } else {
             Err("JIT function calls not supported yet".to_string())
@@ -368,14 +418,30 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
     ) -> Result<IrValue, String> {
         let closure_dlisp_val = self.resolve_variable(func_var_name)?;
 
-        // closure_dlisp_val is a DlispValue* (type_ at offset 0, payload at offset 8).
-        // payload.closure_val is a ClosureData* pointer stored at DlispValue offset 8.
+        let mut arguments = if self.references_global_function(func_var_name)
+            && let Some(meta) = self.global_functions.get(func_var_name)
+        {
+            self.compile_call_args(&list[1..], meta)?
+        } else {
+            let mut arguments = Vec::with_capacity(list.len() - 1);
+            for arg in &list[1..] {
+                arguments.push(self.compile_expr(arg)?);
+                ensure_open_block(self);
+            }
+            arguments
+        };
+        ensure_open_block(self);
+        let check = self
+            .module
+            .declare_func_in_func(self.builtins.funcs.dlisp_check_callable, self.builder.func);
+        let call = self.builder.ins().call(check, &[closure_dlisp_val]);
+        let checked = self.escape_on_thrown(self.builder.inst_results(call)[0])?;
+
+        // The first two ClosureData fields hold the callable ABI.
         let closure_data_ptr =
             self.builder
                 .ins()
-                .load(self.ptr_type, MemFlagsData::new(), closure_dlisp_val, 8);
-
-        // ClosureData layout: { env: *mut DlispValue (offset 0), func_ptr: *const c_void (offset 8) }
+                .load(self.ptr_type, MemFlagsData::new(), checked, 8);
         let env_ptr =
             self.builder
                 .ins()
@@ -385,14 +451,9 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 .ins()
                 .load(self.ptr_type, MemFlagsData::new(), closure_data_ptr, 8);
 
-        let mut args = vec![env_ptr];
-        if let Some(meta) = self.global_functions.get(func_var_name) {
-            args.extend(self.compile_call_args(&list[1..], meta)?);
-        } else {
-            for arg in &list[1..] {
-                args.push(self.compile_expr(arg)?);
-            }
-        }
+        let mut args = Vec::with_capacity(arguments.len() + 1);
+        args.push(env_ptr);
+        args.append(&mut arguments);
 
         let mut sig = self.module.make_signature();
         for _ in &args {
@@ -639,7 +700,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             }
         }
 
-        if let Some(&offset) = self.captured_vars.get(name)
+        if let Some(&(offset, _)) = self.captured_vars.get(name)
             && let Some(env) = self.env_param
         {
             self.builder

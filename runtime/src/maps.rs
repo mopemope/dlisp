@@ -44,7 +44,10 @@ unsafe fn allocate_entries(cap: usize) -> *mut Option<Entry> {
     }
 }
 
-unsafe fn key_hash(val: *mut DlispValue) -> u64 {
+// A bounded structural prefix keeps hashing cheap for deeply shared keys.
+const KEY_HASH_DEPTH: usize = 12;
+
+unsafe fn key_hash(val: *mut DlispValue, depth: usize) -> u64 {
     if val.is_null() {
         return 0;
     }
@@ -52,6 +55,10 @@ unsafe fn key_hash(val: *mut DlispValue) -> u64 {
         let mut hasher = DefaultHasher::new();
         let ty = (*val).type_;
         (ty as u32).hash(&mut hasher);
+        if depth == 0 {
+            return hasher.finish();
+        }
+        let next = depth - 1;
         match ty {
             ValueType::Int => (*val).payload.int_val.hash(&mut hasher),
             ValueType::Float => (*val).payload.float_val.to_bits().hash(&mut hasher),
@@ -62,7 +69,7 @@ unsafe fn key_hash(val: *mut DlispValue) -> u64 {
             ValueType::List => {
                 let mut tail = val;
                 while let Some((item, rest)) = list_cell(tail) {
-                    key_hash(item).hash(&mut hasher);
+                    key_hash(item, next).hash(&mut hasher);
                     tail = rest;
                 }
             }
@@ -70,7 +77,7 @@ unsafe fn key_hash(val: *mut DlispValue) -> u64 {
                 let data = (*val).payload.vector_val;
                 if !data.is_null() {
                     for i in 0..(*data).len {
-                        key_hash(*(*data).data.add(i)).hash(&mut hasher);
+                        key_hash(*(*data).data.add(i), next).hash(&mut hasher);
                     }
                 }
             }
@@ -80,15 +87,16 @@ unsafe fn key_hash(val: *mut DlispValue) -> u64 {
                 let mut hash = 0u64;
                 for (key, value) in map_entries(data) {
                     let mut entry = DefaultHasher::new();
-                    key_hash(key).hash(&mut entry);
-                    key_hash(value).hash(&mut entry);
+                    key_hash(key, next).hash(&mut entry);
+                    key_hash(value, next).hash(&mut entry);
                     hash = hash.wrapping_add(entry.finish());
                 }
                 hash.hash(&mut hasher);
             }
-            ValueType::Error => key_hash((*val).opaque_ptr().cast()).hash(&mut hasher),
+            ValueType::Error => key_hash((*val).opaque_ptr().cast(), next).hash(&mut hasher),
             ValueType::Atom | ValueType::Channel => (*val).opaque_ptr().hash(&mut hasher),
-            ValueType::Closure | ValueType::NativePtr => val.hash(&mut hasher),
+            ValueType::Closure => (*(*val).payload.closure_val).key().hash(&mut hasher),
+            ValueType::NativePtr => val.hash(&mut hasher),
             ValueType::Nil => {}
         }
         hasher.finish()
@@ -108,7 +116,7 @@ pub(crate) unsafe fn map_entries(data: *const MapData) -> impl Iterator<Item = E
 unsafe fn entry_slot(data: *const MapData, key: *mut DlispValue) -> *mut Option<Entry> {
     unsafe {
         let cap = (*data).cap;
-        let mut index = key_hash(key) as usize % cap;
+        let mut index = key_hash(key, KEY_HASH_DEPTH) as usize % cap;
         loop {
             let slot = (*data).elements.add(index);
             match *slot {

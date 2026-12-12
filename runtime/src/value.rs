@@ -51,6 +51,18 @@ pub struct VectorData {
 pub struct ClosureData {
     pub env: *mut DlispValue,
     pub func_ptr: *const std::ffi::c_void,
+    pub key_form: u64,
+    pub key_scope: *const std::ffi::c_void,
+}
+
+impl ClosureData {
+    pub(crate) fn key(&self) -> (u64, *const std::ffi::c_void, *const std::ffi::c_void) {
+        if self.key_form == 0 {
+            (0, self.func_ptr, self.env.cast())
+        } else {
+            (self.key_form, std::ptr::null(), self.key_scope)
+        }
+    }
 }
 
 #[repr(C)]

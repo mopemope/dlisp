@@ -42,6 +42,14 @@ impl Default for JIT {
         );
         builder.symbol("dlisp_cons", dlisp_runtime::dlisp_cons as *const u8);
         builder.symbol(
+            "dlisp_make_keyed_closure",
+            dlisp_runtime::dlisp_make_keyed_closure as *const u8,
+        );
+        builder.symbol(
+            "dlisp_check_callable",
+            dlisp_runtime::dlisp_check_callable as *const u8,
+        );
+        builder.symbol(
             "dlisp_make_closure",
             dlisp_runtime::dlisp_make_closure as *const u8,
         );

@@ -335,7 +335,9 @@ impl CodeGen {
                 builder: &mut builder,
                 module,
                 builtins: &builtins,
-                scopes: vec![initial_scope],
+                scopes: Vec::new(),
+                closure_forms: Vec::new(),
+                closure_scope_ids: Vec::new(),
                 loop_frames: Vec::new(),
                 try_frames: Vec::new(),
                 captured_vars: HashMap::new(),
@@ -345,6 +347,7 @@ impl CodeGen {
                 global_variables: &self.global_variables,
             };
 
+            trans_ctx.push_scope(initial_scope);
             for expr in body {
                 result_val = trans_ctx.compile_expr(expr)?;
             }
@@ -424,7 +427,9 @@ impl CodeGen {
             builder: &mut builder,
             module,
             builtins: &builtins,
-            scopes: vec![HashMap::new()],
+            scopes: Vec::new(),
+            closure_forms: Vec::new(),
+            closure_scope_ids: Vec::new(),
             loop_frames: Vec::new(),
             try_frames: Vec::new(),
             captured_vars: HashMap::new(),
@@ -434,6 +439,7 @@ impl CodeGen {
             global_variables: &self.global_variables,
         };
 
+        trans_ctx.push_scope(HashMap::new());
         let mut result_val = trans_ctx.make_nil()?;
         for expr in body {
             result_val = trans_ctx.compile_top_level_expr(expr)?;

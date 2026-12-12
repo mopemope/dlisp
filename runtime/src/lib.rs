@@ -35,9 +35,9 @@ pub use concurrency::{
     dlisp_channel_p,
 };
 pub use constructors::{
-    dlisp_cons, dlisp_make_bool, dlisp_make_closure, dlisp_make_cons, dlisp_make_empty_list,
-    dlisp_make_float, dlisp_make_int, dlisp_make_keyword, dlisp_make_nil, dlisp_make_string,
-    dlisp_make_symbol,
+    dlisp_check_callable, dlisp_cons, dlisp_make_bool, dlisp_make_closure, dlisp_make_cons,
+    dlisp_make_empty_list, dlisp_make_float, dlisp_make_int, dlisp_make_keyed_closure,
+    dlisp_make_keyword, dlisp_make_nil, dlisp_make_string, dlisp_make_symbol,
 };
 pub use errors::{
     dlisp_error_p, dlisp_error_value, dlisp_make_error, dlisp_take_thrown, dlisp_throw,
