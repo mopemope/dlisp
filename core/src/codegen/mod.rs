@@ -320,20 +320,6 @@ impl CodeGen {
         // Param 0 is env, Param 1..N are args
         let env_param = builder.block_params(entry_block)[0];
 
-        let mut initial_scope = HashMap::new();
-        for (i, arg_name) in args.iter().enumerate() {
-            let val = builder.block_params(entry_block)[i + 1]; // +1 for env
-            let var = builder.declare_var(int);
-            builder.def_var(var, val);
-            initial_scope.insert(arg_name.clone(), var);
-        }
-        if let Some(rest_name) = rest_param.clone() {
-            let val = builder.block_params(entry_block)[args.len() + 1];
-            let var = builder.declare_var(int);
-            builder.def_var(var, val);
-            initial_scope.insert(rest_name, var);
-        }
-
         let mut result_val = builder.ins().iconst(int, 0);
 
         let compile_result = (|| {
@@ -353,7 +339,7 @@ impl CodeGen {
                 global_variables: &self.global_variables,
             };
 
-            trans_ctx.push_scope(initial_scope);
+            trans_ctx.bind_parameters(entry_block, args, rest_param.as_ref(), body);
             for expr in body {
                 result_val = trans_ctx.compile_expr(expr)?;
             }

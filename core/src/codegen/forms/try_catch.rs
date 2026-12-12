@@ -71,12 +71,8 @@ pub fn compile_try<M: Module>(
         let thrown = call_take_thrown(ctx)?;
         let err_val = call_make_error(ctx, thrown)?;
         ctx.push_scope(HashMap::new());
-        let var_reg = ctx.builder.declare_var(ctx.ptr_type);
-        ctx.builder.def_var(var_reg, err_val);
-        ctx.scopes
-            .last_mut()
-            .expect("catch scope exists")
-            .insert(var, var_reg.into());
+        let shared = super::binding_uses::shared_names(catch_body);
+        ctx.bind_local(&var, err_val, shared.contains(&var));
 
         let mut handler_result = ctx.make_nil()?;
         for expr in catch_body {
