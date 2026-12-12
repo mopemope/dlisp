@@ -303,20 +303,28 @@
                  (list (if checked? (cons `(map? ,var) checks) nil) bs)))
               ;; Literal patterns compare structurally.
               (true (list (if checked? (list `(= ,var ,pat)) nil) nil)))))
-    ;; Bind each lookup in the scope where its key is known to exist.
-    ;; Lexical initializers also let JIT return analysis follow closures
-    ;; extracted from the subject.
+    ;; Emit sequential initializers so the width of a pattern does not
+    ;; increase the depth of the expansion. A failed check skips all later
+    ;; checks and lookups. Lexical initializers let JIT return analysis
+    ;; follow closures extracted from the subject.
     (setq expand-checks
           (lambda (checks success)
-            (let ((i (count checks)))
-              (while (> i 0)
-                (setq i (- i 1))
+            (let ((bindings nil)
+                  (passed true)
+                  (i 0))
+              (while (< i (count checks))
                 (let ((step (nth checks i)))
-                  (setq success
-                        (if (vector? step)
-                            `(let ((,(nth step 0) ,(nth step 1))) ,success)
-                            `(if ,step ,success nil)))))
-              success)))
+                  (if (vector? step)
+                      (setq bindings
+                            (cons (list (nth step 0) `(if ,passed ,(nth step 1) nil))
+                                  bindings))
+                      (let ((flag (gensym "#match-passed-")))
+                        (setq bindings (cons (list flag `(and ,passed ,step)) bindings))
+                        (setq passed flag))))
+                (setq i (+ i 1)))
+              (if (empty-list? bindings)
+                  success
+                  `(let* ,(reverse bindings) (if ,passed ,success nil))))))
     ;; The reader does not accept '#' in names, so generated lexical
     ;; bindings cannot shadow source names.
     (setq expand-clause

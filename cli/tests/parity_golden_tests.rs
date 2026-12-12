@@ -166,6 +166,7 @@ fn examples_match_interpreter_and_aot_output() {
                 .any(|line| line == "[[:ok 1] [7 1] [:ok :ok :ok 0] [3 12] :key-error]"));
             assert!(compiled.stdout.lines().any(|line| line == "[1 42 42]"));
             assert!(compiled.stdout.lines().any(|line| line == "[42 43]"));
+            assert!(compiled.stdout.lines().any(|line| line == ":wide-ok"));
             assert_eq!(compiled.code, 0);
         }
         if name == "path_parity.lisp" {

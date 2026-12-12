@@ -10,6 +10,7 @@ async fn test_match_map_pattern_parity() {
     let source = include_str!("../../example-lisp/match.lisp");
     for compiled in [false, true] {
         let mut interpreter = Interpreter::new();
+        interpreter.max_eval_depth = 256;
         let mut env = default_env();
         for form in parse(source).unwrap() {
             interpreter.eval(form, &mut env).await.unwrap();
@@ -24,6 +25,7 @@ async fn test_match_map_pattern_parity() {
                 "map-pattern-key-probe",
                 "[[:ok 1] [7 1] [:ok :ok :ok 0] [3 12] :key-error]",
             ),
+            ("map-pattern-wide-probe", ":wide-ok"),
         ] {
             let mut function = env.borrow().get(name).unwrap();
             let Value::UserFunc { jit_code, body, .. } = &mut function else {
