@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ffi::CStr;
 
 use crate::constructors::dlisp_make_bool;
@@ -7,11 +8,33 @@ use crate::value::{DlispValue, ValueType};
 
 /// Strict comparison uses the interpreter's map-key rules recursively.
 pub(crate) unsafe fn values_eq(a: *mut DlispValue, b: *mut DlispValue, strict: bool) -> bool {
+    unsafe { compare_values(a, b, strict, &mut HashSet::new()) }
+}
+
+unsafe fn compare_values(
+    a: *mut DlispValue,
+    b: *mut DlispValue,
+    strict: bool,
+    compared: &mut HashSet<(*mut DlispValue, *mut DlispValue)>,
+) -> bool {
     unsafe {
         if (strict && a == b) || a.is_null() || b.is_null() {
             return a == b;
         }
-        match ((*a).type_, (*b).type_) {
+        let types = ((*a).type_, (*b).type_);
+        // Strict comparisons short-circuit on the first unequal child.
+        // A repeated pair in the same walk has already been matched.
+        if strict
+            && types.0 == types.1
+            && matches!(
+                types.0,
+                ValueType::List | ValueType::Vector | ValueType::Map | ValueType::Error
+            )
+            && !compared.insert((a, b))
+        {
+            return true;
+        }
+        match types {
             (ValueType::Int, ValueType::Int) => (*a).payload.int_val == (*b).payload.int_val,
             (ValueType::Float, ValueType::Float) => {
                 let x = (*a).payload.float_val;
@@ -25,7 +48,7 @@ pub(crate) unsafe fn values_eq(a: *mut DlispValue, b: *mut DlispValue, strict: b
             (ValueType::Int, ValueType::Float) if !strict => {
                 ((*a).payload.int_val as f64 - (*b).payload.float_val).abs() < f64::EPSILON
             }
-            (ValueType::Float, ValueType::Int) if !strict => values_eq(b, a, false),
+            (ValueType::Float, ValueType::Int) if !strict => compare_values(b, a, false, compared),
             (ValueType::Bool, ValueType::Bool) => (*a).payload.bool_val == (*b).payload.bool_val,
             (ValueType::Nil, ValueType::Nil) => true,
             (ValueType::Symbol, ValueType::Symbol)
@@ -37,7 +60,9 @@ pub(crate) unsafe fn values_eq(a: *mut DlispValue, b: *mut DlispValue, strict: b
                 let (mut left, mut right) = (a, b);
                 loop {
                     match (list_cell(left), list_cell(right)) {
-                        (Some((x, xs)), Some((y, ys))) if values_eq(x, y, strict) => {
+                        (Some((x, xs)), Some((y, ys)))
+                            if compare_values(x, y, strict, compared) =>
+                        {
                             left = xs;
                             right = ys;
                         }
@@ -54,7 +79,8 @@ pub(crate) unsafe fn values_eq(a: *mut DlispValue, b: *mut DlispValue, strict: b
                     return (*a).payload.vector_val == (*b).payload.vector_val;
                 };
                 x.len == y.len
-                    && (0..x.len).all(|i| values_eq(*x.data.add(i), *y.data.add(i), strict))
+                    && (0..x.len)
+                        .all(|i| compare_values(*x.data.add(i), *y.data.add(i), strict, compared))
             }
             (ValueType::Map, ValueType::Map) => {
                 let x = (*a).payload.map_val;
@@ -64,15 +90,19 @@ pub(crate) unsafe fn values_eq(a: *mut DlispValue, b: *mut DlispValue, strict: b
                 }
                 (*x).len == (*y).len
                     && map_entries(x).all(|(key, value)| {
-                        map_lookup(y, key).is_some_and(|other| values_eq(value, other, strict))
+                        map_lookup(y, key)
+                            .is_some_and(|other| compare_values(value, other, strict, compared))
                     })
             }
             (ValueType::Channel, ValueType::Channel) | (ValueType::Atom, ValueType::Atom) => {
                 (*a).opaque_ptr() == (*b).opaque_ptr()
             }
-            (ValueType::Error, ValueType::Error) if strict => {
-                values_eq((*a).opaque_ptr().cast(), (*b).opaque_ptr().cast(), true)
-            }
+            (ValueType::Error, ValueType::Error) if strict => compare_values(
+                (*a).opaque_ptr().cast(),
+                (*b).opaque_ptr().cast(),
+                true,
+                compared,
+            ),
             (ValueType::Closure, ValueType::Closure) if strict => {
                 (*(*a).payload.closure_val).key() == (*(*b).payload.closure_val).key()
             }

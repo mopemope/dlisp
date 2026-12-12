@@ -351,11 +351,74 @@ fn find_uncompiled_call_inner(
 }
 
 // The value bridge cannot reconstruct a closure returned from compiled code.
-fn returns_closure(body: &[Value], parameters: &[String], env: &Environment) -> bool {
+fn returns_closure(
+    body: &[Value],
+    parameters: &[String],
+    env: &Environment,
+    interpreted_returns: &HashSet<usize>,
+) -> bool {
+    #[derive(Clone, Copy, Default)]
+    struct ClosureInfo {
+        contains_closure: bool,
+        call_returns_closure: bool,
+    }
+
+    fn binding_result<'a>(
+        expr: &'a Value,
+        bindings: &HashMap<&'a str, ClosureInfo>,
+        env: &Environment,
+        interpreted_returns: &HashSet<usize>,
+    ) -> ClosureInfo {
+        match expr {
+            Value::Symbol(name) => {
+                bindings
+                    .get(name.as_str())
+                    .copied()
+                    .unwrap_or_else(|| match env.get(name) {
+                        Some(Value::UserFunc { jit_code, .. }) => ClosureInfo {
+                            contains_closure: true,
+                            call_returns_closure: jit_code
+                                .is_some_and(|code| interpreted_returns.contains(&code)),
+                        },
+                        Some(Value::NativeFunc(_)) => ClosureInfo {
+                            contains_closure: true,
+                            call_returns_closure: false,
+                        },
+                        _ => ClosureInfo::default(),
+                    })
+            }
+            Value::List(items) if matches!(items.first(), Some(Value::Symbol(op)) if op == "lambda") =>
+            {
+                let mut scope = bindings.clone();
+                if let Some(Value::List(parameters)) = items.get(1) {
+                    for parameter in parameters {
+                        if let Value::Symbol(name) = parameter {
+                            scope.insert(name, ClosureInfo::default());
+                        }
+                    }
+                }
+                ClosureInfo {
+                    contains_closure: true,
+                    call_returns_closure: items.get(2..).is_some_and(|body| {
+                        body_result(body, &mut scope, env, interpreted_returns)
+                    }),
+                }
+            }
+            _ => {
+                let contains_closure = expr_result(expr, bindings, env, interpreted_returns);
+                ClosureInfo {
+                    contains_closure,
+                    call_returns_closure: contains_closure,
+                }
+            }
+        }
+    }
+
     fn body_result<'a>(
         body: &'a [Value],
-        bindings: &mut HashMap<&'a str, bool>,
+        bindings: &mut HashMap<&'a str, ClosureInfo>,
         env: &Environment,
+        interpreted_returns: &HashSet<usize>,
     ) -> bool {
         let Some((result, prefix)) = body.split_last() else {
             return false;
@@ -366,52 +429,63 @@ fn returns_closure(body: &[Value], parameters: &[String], env: &Environment) -> 
             {
                 for [target, value] in items[1..].as_chunks::<2>().0 {
                     if let Value::Symbol(name) = target {
-                        let closure = expr_result(value, bindings, env);
+                        let closure = binding_result(value, bindings, env, interpreted_returns);
                         bindings.insert(name, closure);
                     }
                 }
             }
         }
-        expr_result(result, bindings, env)
+        expr_result(result, bindings, env, interpreted_returns)
     }
 
     fn expr_result<'a>(
         expr: &'a Value,
-        bindings: &HashMap<&'a str, bool>,
+        bindings: &HashMap<&'a str, ClosureInfo>,
         env: &Environment,
+        interpreted_returns: &HashSet<usize>,
     ) -> bool {
-        let possible = |value: &'a Value| expr_result(value, bindings, env);
+        let possible = |value: &'a Value| expr_result(value, bindings, env, interpreted_returns);
         match expr {
-            Value::Symbol(name) => bindings.get(name.as_str()).copied().unwrap_or_else(|| {
-                matches!(
-                    env.get(name),
-                    Some(Value::UserFunc { .. } | Value::NativeFunc(_))
-                )
-            }),
+            Value::Symbol(name) => bindings
+                .get(name.as_str())
+                .map(|info| info.contains_closure)
+                .unwrap_or_else(|| {
+                    matches!(
+                        env.get(name),
+                        Some(Value::UserFunc { .. } | Value::NativeFunc(_))
+                    )
+                }),
             Value::Vector(items) => items.iter().any(possible),
             Value::Map(items) => items.iter().any(|(k, v)| possible(k) || possible(v)),
             Value::List(items) => match items.as_slice() {
+                [Value::Symbol(op), ..]
+                    if !is_codegen_special_form(op) && bindings.contains_key(op.as_str()) =>
+                {
+                    bindings[op.as_str()].call_returns_closure
+                }
                 [Value::Symbol(op), args @ ..] => match op.as_str() {
                     "lambda" => true,
                     "let" | "let*" => {
                         let Some((Value::List(pairs), body)) = args.split_first() else {
-                            return args
-                                .get(1..)
-                                .is_some_and(|body| body_result(body, &mut bindings.clone(), env));
+                            return args.get(1..).is_some_and(|body| {
+                                body_result(body, &mut bindings.clone(), env, interpreted_returns)
+                            });
                         };
                         let mut scope = bindings.clone();
                         for pair in pairs {
                             if let Value::List(pair) = pair
                                 && let [pattern, value] = pair.as_slice()
                             {
-                                let closure = expr_result(
+                                let closure = binding_result(
                                     value,
                                     if op == "let*" { &scope } else { bindings },
                                     env,
+                                    interpreted_returns,
                                 );
                                 // Destructuring is handled by the evaluator when
                                 // the source itself carries a closure.
-                                if !matches!(pattern, Value::Symbol(_)) && closure {
+                                if !matches!(pattern, Value::Symbol(_)) && closure.contains_closure
+                                {
                                     return true;
                                 }
                                 if let Value::Symbol(name) = pattern {
@@ -419,19 +493,22 @@ fn returns_closure(body: &[Value], parameters: &[String], env: &Environment) -> 
                                 }
                             }
                         }
-                        body_result(body, &mut scope, env)
+                        body_result(body, &mut scope, env, interpreted_returns)
                     }
                     "if" => args.iter().skip(1).any(possible),
-                    "when" | "unless" => args
-                        .get(1..)
-                        .is_some_and(|body| body_result(body, &mut bindings.clone(), env)),
-                    "progn" | "do" => body_result(args, &mut bindings.clone(), env),
+                    "when" | "unless" => args.get(1..).is_some_and(|body| {
+                        body_result(body, &mut bindings.clone(), env, interpreted_returns)
+                    }),
+                    "progn" | "do" => {
+                        body_result(args, &mut bindings.clone(), env, interpreted_returns)
+                    }
                     "and" | "or" => args.iter().any(possible),
                     "cond" => args.iter().any(|branch| match branch {
                         Value::List(items) => body_result(
                             items.get(1..).unwrap_or_default(),
                             &mut bindings.clone(),
                             env,
+                            interpreted_returns,
                         ),
                         _ => false,
                     }),
@@ -442,14 +519,15 @@ fn returns_closure(body: &[Value], parameters: &[String], env: &Environment) -> 
                         if let Value::List(clause) = last
                             && matches!(clause.first(), Some(Value::Symbol(op)) if op == "catch")
                         {
-                            body_result(body, &mut bindings.clone(), env)
+                            body_result(body, &mut bindings.clone(), env, interpreted_returns)
                                 || body_result(
                                     clause.get(2..).unwrap_or_default(),
                                     &mut bindings.clone(),
                                     env,
+                                    interpreted_returns,
                                 )
                         } else {
-                            body_result(args, &mut bindings.clone(), env)
+                            body_result(args, &mut bindings.clone(), env, interpreted_returns)
                         }
                     }
                     "list" | "cons" | "car" | "first" | "cdr" | "rest" | "nth" | "get"
@@ -464,13 +542,14 @@ fn returns_closure(body: &[Value], parameters: &[String], env: &Environment) -> 
                         };
                         inputs.iter().any(possible)
                             || matches!(op.as_str(), "map" | "reduce" | "some" | "merge-with")
-                                && matches!(callback, Value::List(form)
-                                if matches!(form.first(), Some(Value::Symbol(op)) if op == "lambda")
-                                && form.get(2..).is_some_and(|body| {
-                                    body_result(body, &mut bindings.clone(), env)
-                                }))
+                                && binding_result(callback, bindings, env, interpreted_returns)
+                                    .call_returns_closure
                     }
-                    _ => false,
+                    _ => matches!(
+                        env.get(op),
+                        Some(Value::UserFunc { jit_code: Some(code), .. })
+                            if interpreted_returns.contains(&code)
+                    ),
                 },
                 _ => false,
             },
@@ -480,9 +559,9 @@ fn returns_closure(body: &[Value], parameters: &[String], env: &Environment) -> 
 
     let mut bindings = parameters
         .iter()
-        .map(|name| (name.as_str(), false))
+        .map(|name| (name.as_str(), ClosureInfo::default()))
         .collect();
-    body_result(body, &mut bindings, env)
+    body_result(body, &mut bindings, env, interpreted_returns)
 }
 
 fn retry_pending_jit_functions(jit: &mut JIT, env: &mut Rc<RefCell<Environment>>) {
@@ -526,7 +605,6 @@ fn retry_pending_jit_functions(jit: &mut JIT, env: &mut Rc<RefCell<Environment>>
                 let mut locals = args.clone();
                 locals.extend(rest_param.iter().cloned());
                 selected.contains(name)
-                    && !returns_closure(body, &locals, &borrowed)
                     && body
                         .iter()
                         .all(|expr| can_jit_compile_expr(expr, name, &borrowed, &selected, &locals))
@@ -552,10 +630,10 @@ fn retry_pending_jit_functions(jit: &mut JIT, env: &mut Rc<RefCell<Environment>>
     let defs: Vec<_> = compilable.iter().map(|(def, _)| def.clone()).collect();
 
     if let Ok(compiled) = jit.compile_batch_with_rest(&defs) {
-        for (name, code_ptr) in compiled {
+        for (name, code_ptr) in &compiled {
             if let Some(((name, args, rest_param, body), captured_env)) = compilable
                 .iter()
-                .find(|((candidate_name, _, _, _), _)| *candidate_name == *name)
+                .find(|((candidate_name, _, _, _), _)| candidate_name == name)
             {
                 env.borrow_mut().set(
                     name.clone(),
@@ -563,10 +641,37 @@ fn retry_pending_jit_functions(jit: &mut JIT, env: &mut Rc<RefCell<Environment>>
                         args: args.clone(),
                         rest_param: rest_param.clone(),
                         body: body.clone(),
-                        jit_code: Some(code_ptr as usize),
+                        jit_code: Some(*code_ptr as usize),
                         env: captured_env.clone(),
                     },
                 );
+            }
+        }
+        // Only new definitions need classification. Propagate results through
+        // calls within this batch after all function identities are registered.
+        let borrowed = env.borrow();
+        loop {
+            let previous = jit.interpreted_returns.len();
+            for (name, code_ptr) in &compiled {
+                let code = *code_ptr as usize;
+                if jit.interpreted_returns.contains(&code) {
+                    continue;
+                }
+                if let Some(Value::UserFunc {
+                    mut args,
+                    rest_param,
+                    body,
+                    ..
+                }) = borrowed.get(name)
+                {
+                    args.extend(rest_param);
+                    if returns_closure(&body, &args, &borrowed, &jit.interpreted_returns) {
+                        jit.interpreted_returns.insert(code);
+                    }
+                }
+            }
+            if jit.interpreted_returns.len() == previous {
+                break;
             }
         }
     }
@@ -623,16 +728,15 @@ pub fn defun(
     locals.extend(rest_param.iter().cloned());
     let compilable = {
         let borrowed = env.borrow();
-        !returns_closure(&body, &locals, &borrowed)
-            && body.iter().all(|expr| {
-                can_jit_compile_expr(
-                    expr,
-                    &func_name,
-                    &borrowed,
-                    &HashSet::from([func_name.clone()]),
-                    &locals,
-                )
-            })
+        body.iter().all(|expr| {
+            can_jit_compile_expr(
+                expr,
+                &func_name,
+                &borrowed,
+                &HashSet::from([func_name.clone()]),
+                &locals,
+            )
+        })
     };
     let jit_code = if compilable {
         match jit.compile_with_rest(&func_name, &arg_names, rest_param.clone(), &body) {
@@ -642,6 +746,12 @@ pub fn defun(
     } else {
         None
     };
+
+    if let Some(code) = jit_code
+        && returns_closure(&body, &locals, &env.borrow(), &jit.interpreted_returns)
+    {
+        jit.interpreted_returns.insert(code);
+    }
 
     let func = Value::UserFunc {
         args: arg_names,

@@ -44,7 +44,9 @@ pub async fn apply(
                 }
             }
 
-            if let Some(code_ptr) = jit_code {
+            if let Some(code_ptr) = jit_code
+                && !interpreter.jit.interpreted_returns.contains(&code_ptr)
+            {
                 let call = unsafe {
                     invoke_jit_function(
                         code_ptr as *const u8,

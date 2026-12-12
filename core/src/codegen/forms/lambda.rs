@@ -80,10 +80,7 @@ pub fn compile_lambda<M: Module>(
         ctx.builder
             .ins()
             .store(MemFlagsData::new(), val, env_ptr_val, offset);
-        captured_offsets.insert(
-            var_name.clone(),
-            (offset as u32, ctx.references_global_function(var_name)),
-        );
+        captured_offsets.insert(var_name.clone(), offset as u32);
     }
 
     // 4. Compile Lambda Function
@@ -172,9 +169,6 @@ pub fn compile_lambda<M: Module>(
         .define_function(id, &mut inner_ctx)
         .map_err(|e| e.to_string())?;
 
-    let local_func = ctx.module.declare_func_in_func(id, ctx.builder.func);
-    let func_addr = ctx.builder.ins().func_addr(ctx.ptr_type, local_func);
-
     let key_form = ctx
         .closure_forms
         .iter()
@@ -186,17 +180,14 @@ pub fn compile_lambda<M: Module>(
         });
     let key_form = ctx.builder.ins().iconst(types::I64, key_form as i64);
     let key_scope = ctx.closure_scope_id();
-    let local_make_closure = ctx.module.declare_func_in_func(
-        ctx.builtins.funcs.dlisp_make_keyed_closure,
-        ctx.builder.func,
-    );
-    let call = ctx.builder.ins().call(
-        local_make_closure,
-        &[env_ptr_val, func_addr, key_form, key_scope],
-    );
-    let closure_ptr = ctx.builder.inst_results(call)[0];
-
-    Ok(closure_ptr)
+    ctx.make_compiled_closure(
+        id,
+        arg_names.len(),
+        rest_param.is_some(),
+        env_ptr_val,
+        key_form,
+        key_scope,
+    )
 }
 
 fn analyze_free_variables(body: &[Value], args: &[String]) -> Vec<String> {

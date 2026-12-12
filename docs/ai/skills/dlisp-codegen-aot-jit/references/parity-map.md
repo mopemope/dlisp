@@ -43,9 +43,11 @@ from the stored value. Lambda keys use their source form and the identity of
 the captured lexical scope. Explicit empty List values retain their type
 across compiled collection operations.
 
-The JIT keeps known closure-bearing return expressions on the interpreter.
-The result bridge reports an unsupported value when conversion fails after
-a compiled function runs.
+Compiled function identities remain available as Map keys. At the
+interpreter boundary, known closure-bearing return expressions run in the
+evaluator. The result bridge reports an unsupported value when conversion
+fails after a compiled function runs. Compiled indirect calls validate Lisp
+arity and pass remaining arguments as the `&rest` list.
 
 ## Interpreter-only by default
 Builtins absent from `COMPILED_BUILTINS` are interpreter-only. The JIT gate

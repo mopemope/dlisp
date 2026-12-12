@@ -1,11 +1,13 @@
 use crate::ast::Value;
 use crate::codegen::CodeGen;
 use cranelift_jit::{JITBuilder, JITModule};
+use std::collections::HashSet;
 
 #[allow(dead_code)]
 pub struct JIT {
     codegen: CodeGen,
     module: JITModule,
+    pub(crate) interpreted_returns: HashSet<usize>,
 }
 
 impl Default for JIT {
@@ -42,12 +44,12 @@ impl Default for JIT {
         );
         builder.symbol("dlisp_cons", dlisp_runtime::dlisp_cons as *const u8);
         builder.symbol(
-            "dlisp_make_keyed_closure",
-            dlisp_runtime::dlisp_make_keyed_closure as *const u8,
+            "dlisp_make_compiled_closure",
+            dlisp_runtime::dlisp_make_compiled_closure as *const u8,
         );
         builder.symbol(
-            "dlisp_check_callable",
-            dlisp_runtime::dlisp_check_callable as *const u8,
+            "dlisp_call_closure",
+            dlisp_runtime::dlisp_call_closure as *const u8,
         );
         builder.symbol(
             "dlisp_make_closure",
@@ -369,6 +371,7 @@ impl Default for JIT {
         Self {
             codegen: CodeGen::new(),
             module,
+            interpreted_returns: HashSet::new(),
         }
     }
 }

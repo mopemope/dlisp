@@ -10,7 +10,16 @@ fn run_case(body: &str, expected: &str) {
 }
 
 fn run_case_status(body: &str, expected: &str, status: i32) {
-    for mode in ["interpreter", "jit", "aot", "aot-release"] {
+    run_case_in_modes(
+        body,
+        expected,
+        status,
+        &["interpreter", "jit", "aot", "aot-release"],
+    );
+}
+
+fn run_case_in_modes(body: &str, expected: &str, status: i32, modes: &[&str]) {
+    for &mode in modes {
         let dir = TempDir::new().unwrap();
         fs::write(dir.path().join("data"), "hello").unwrap();
         fs::write(dir.path().join("nul"), b"a\0b").unwrap();
@@ -389,8 +398,20 @@ fn map_names_can_be_shadowed_by_local_bindings() {
            (print (let ((map (lambda () 99))) (map (lambda (x) x) '(1))))
            (try (let ((contains? 3))
                   (contains? (progn (print "arg") {})))
-                (catch e (print (error-value e))))"#,
-        "42\n7\n(1)\narg\nValue is not a function\n",
+                (catch e (print (error-value e))))
+           (print (try (let ((merge (lambda (x) 42))) (merge)) (catch e :arity)))
+           (print (try (let ((merge (lambda () 42)))
+                         (merge (progn (print "extra") 0)))
+                       (catch e (error-value e))))
+           (print (let ((f (lambda (head &rest tail) (list head (count tail) (nil? tail)))))
+                    (list (f 7) (f 7 8 9))))
+           (print (try (let ((f (lambda (head &rest tail) head))) (f))
+                       (catch e (error-value e))))"#,
+        concat!(
+            "42\n7\n(1)\narg\nValue is not a function\n:arity\nextra\n",
+            "Function expects 0 arguments, got 1\n((7 0 true) (7 2 false))\n",
+            "Function expects at least 1 arguments, got 0\n",
+        ),
     );
 }
 
@@ -407,8 +428,11 @@ fn empty_list_results_remain_distinct_from_nil_map_keys() {
              (print (get m (cdr (list))))
              (print (get m (map (lambda (x) x) nil)))
              (print (get m (filter (lambda (x) true) nil)))
+             (print (get m (append nil)))
+             (print (get m (append)))
+             (print (get (hash-map (list 1) :list [1] :vector) (append [1])))
              (dolist (x (vals {})) (print "never")))"#,
-        ":list\n:list\n:list\n:list\n:list\n:nil\n:nil\n:nil\n:nil\n",
+        ":list\n:list\n:list\n:list\n:list\n:nil\n:nil\n:nil\n:nil\n:list\n:list\n:list\n",
     );
 }
 
@@ -426,5 +450,21 @@ fn map_closure_keys_follow_body_and_environment_identity() {
              (let ((f (lambda () n)) (g (lambda () n)))
                (print (contains? (hash-map f 7) g))))"#,
         "true\nfalse\nfalse\nfalse\ntrue\n",
+    );
+}
+
+#[test]
+fn map_lookup_compares_shared_key_subtrees_once() {
+    // Compiled vectors can share children. The interpreter clones them.
+    run_case_in_modes(
+        r#"(let ((a 1) (b 1) (c 2))
+             (dotimes (i 30)
+               (setq a (vector a a) b (vector b b) c (vector c c)))
+             (let ((m (hash-map a 7)))
+               (print (get m b :absent))
+               (print (get m c :absent))))"#,
+        "7\n:absent\n",
+        0,
+        &["jit", "aot", "aot-release"],
     );
 }

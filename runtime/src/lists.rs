@@ -99,14 +99,12 @@ pub unsafe extern "C" fn dlisp_append(a: *mut DlispValue, b: *mut DlispValue) ->
                 ValueType::List => match list_to_vec(v) {
                     Some(mut l) => elems.append(&mut l),
                     None => {
-                        eprintln!("Type Error: append requires lists or vectors");
-                        std::process::abort();
+                        return crate::errors::raise_message("append requires lists or vectors");
                     }
                 },
                 ValueType::Vector => elems.append(&mut vector_to_vec(v)),
                 _ => {
-                    eprintln!("Type Error: append requires lists or vectors");
-                    std::process::abort();
+                    return crate::errors::raise_message("append requires lists or vectors");
                 }
             }
         }

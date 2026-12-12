@@ -37,9 +37,11 @@ fn test_add_lambda_jit() {
     builder.symbol("dlisp_make_closure", dummy_make_closure as *const u8);
 
     builder.symbol(
-        "dlisp_make_keyed_closure",
-        dlisp_runtime::dlisp_make_keyed_closure as *const u8,
+        "dlisp_make_compiled_closure",
+        dlisp_runtime::dlisp_make_compiled_closure as *const u8,
     );
+    builder.symbol("dlisp_car", dlisp_runtime::dlisp_car as *const u8);
+    builder.symbol("dlisp_cdr", dlisp_runtime::dlisp_cdr as *const u8);
     let mut module = JITModule::new(builder);
     let builtins_defs = declare_builtins(&mut module).unwrap();
 

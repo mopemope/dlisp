@@ -975,3 +975,40 @@ async fn test_closure_map_return_runs_side_effects_once() {
         Value::Vector(vec![Value::Integer(1), Value::Integer(17)])
     );
 }
+
+#[tokio::test]
+async fn test_local_call_returning_closure_runs_side_effects_once() {
+    for body in [
+        "(let ((mk (lambda () (lambda () 7)))) (mk))",
+        "(let* ((mk (lambda () (lambda () 7))) (alias mk)) (alias))",
+    ] {
+        let code = format!(
+            "(defun make-probe (counter)
+               (reset! counter (+ (deref counter) 1))
+               {body})
+             (let ((counter (atom 0)))
+               (let ((f (make-probe counter)))
+                 [(deref counter) (f)]))"
+        );
+        assert_eq!(
+            eval_code(&code).await,
+            Value::Vector(vec![Value::Integer(1), Value::Integer(7)]),
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_distinct_named_closure_factories_remain_distinct_map_keys() {
+    let result = eval_code(
+        r#"(defun make-first () (lambda () 7))
+           (defun make-second () (lambda () 7))
+           [(get (hash-map make-first :first) make-first)
+            (contains? (hash-map make-first :first) make-second)]"#,
+    )
+    .await;
+    assert_eq!(
+        result,
+        Value::Vector(vec![Value::Keyword("first".into()), Value::Bool(false)])
+    );
+}

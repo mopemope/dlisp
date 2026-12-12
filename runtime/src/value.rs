@@ -53,6 +53,9 @@ pub struct ClosureData {
     pub func_ptr: *const std::ffi::c_void,
     pub key_form: u64,
     pub key_scope: *const std::ffi::c_void,
+    pub apply_ptr: *const std::ffi::c_void,
+    pub fixed_arity: i64,
+    pub has_rest: bool,
 }
 
 impl ClosureData {

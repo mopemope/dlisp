@@ -439,18 +439,24 @@ fn compile_append_variadic<M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
     list: &[Value],
 ) -> Result<IrValue, String> {
-    if list.len() < 2 {
-        return Err("append requires at least 1 argument".to_string());
+    if list.len() == 1 {
+        return Ok(ctx.make_empty_list());
     }
-
-    let mut acc = ctx.compile_expr(&list[1])?;
-    for arg in &list[2..] {
-        let next_val = ctx.compile_expr(arg)?;
-        let local_func = ctx
-            .module
-            .declare_func_in_func(ctx.builtins.funcs.dlisp_append, ctx.builder.func);
-        let call = ctx.builder.ins().call(local_func, &[acc, next_val]);
-        acc = ctx.builder.inst_results(call)[0];
+    let mut args = Vec::with_capacity(list.len().max(3) - 1);
+    for arg in &list[1..] {
+        args.push(ctx.compile_expr(arg)?);
+        ensure_open_block(ctx);
+    }
+    if args.len() == 1 {
+        args.push(ctx.make_nil()?);
+    }
+    let local_func = ctx
+        .module
+        .declare_func_in_func(ctx.builtins.funcs.dlisp_append, ctx.builder.func);
+    let mut acc = args[0];
+    for next in &args[1..] {
+        let call = ctx.builder.ins().call(local_func, &[acc, *next]);
+        acc = ctx.escape_on_thrown(ctx.builder.inst_results(call)[0])?;
     }
     Ok(acc)
 }

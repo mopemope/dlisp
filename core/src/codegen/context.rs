@@ -2,10 +2,11 @@ use crate::ast::Value;
 use crate::codegen::forms::control::ensure_open_block;
 use cranelift::codegen::ir::StackSlot;
 use cranelift::prelude::{Value as IrValue, *};
-use cranelift_module::{DataId, Linkage, Module};
+use cranelift_module::{DataId, FuncId, Linkage, Module};
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::Ordering;
 
 pub struct Builtins {
     pub funcs: crate::codegen::builtins::BuiltinDefinitions,
@@ -25,8 +26,8 @@ pub struct FunctionTranslationContext<'a, 'func, M: Module> {
     // A thrown sentinel value escapes to the innermost catch block, or out
     // of the current function when the stack is empty.
     pub try_frames: Vec<Block>,
-    // Captured byte offset and whether the original binding was a global function.
-    pub captured_vars: HashMap<String, (u32, bool)>,
+    // Captured byte offsets in the closure environment.
+    pub captured_vars: HashMap<String, u32>,
     pub env_param: Option<IrValue>,
     pub ptr_type: Type,
     pub global_functions: &'a HashMap<String, crate::codegen::FunctionMetadata>,
@@ -281,7 +282,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
 
         // 2. Captured Variables (Env)
         #[allow(clippy::collapsible_if)]
-        if let Some(&(offset, _)) = self.captured_vars.get(name) {
+        if let Some(&offset) = self.captured_vars.get(name) {
             if let Some(env) = self.env_param {
                 return Ok(self.builder.ins().load(
                     self.ptr_type,
@@ -305,33 +306,124 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         }
 
         // 4. Global Function (Allocation of Closure)
-        let (sig, linkage) = if let Some(known_sig) = self.global_functions.get(name) {
-            (known_sig.signature.clone(), Linkage::Export)
+        let (sig, linkage, fixed, has_rest) = if let Some(meta) = self.global_functions.get(name) {
+            (
+                meta.signature.clone(),
+                Linkage::Export,
+                meta.fixed_args.len(),
+                meta.rest_param.is_some(),
+            )
         } else {
-            let mut s = self.module.make_signature();
-            s.params.push(AbiParam::new(self.ptr_type)); // env
-            s.returns.push(AbiParam::new(self.ptr_type));
-            (s, Linkage::Import)
+            let mut sig = self.module.make_signature();
+            sig.params.push(AbiParam::new(self.ptr_type));
+            sig.returns.push(AbiParam::new(self.ptr_type));
+            (sig, Linkage::Import, 0, false)
         };
-        let func_id = self
+        let callee = self
             .module
             .declare_function(name, linkage, &sig)
             .map_err(|e| e.to_string())?;
-        let local_func = self.module.declare_func_in_func(func_id, self.builder.func);
-        let func_addr = self.builder.ins().func_addr(self.ptr_type, local_func);
 
-        // Allocate Closure via runtime
-        let null_val = self.builder.ins().iconst(self.ptr_type, 0);
-        let local_make_closure = self
+        let null = self.builder.ins().iconst(self.ptr_type, 0);
+        let key_form = self.builder.ins().iconst(types::I64, 0);
+        self.make_compiled_closure(callee, fixed, has_rest, null, key_form, null)
+    }
+
+    pub(super) fn make_compiled_closure(
+        &mut self,
+        callee: FuncId,
+        fixed: usize,
+        has_rest: bool,
+        env: IrValue,
+        key_form: IrValue,
+        key_scope: IrValue,
+    ) -> Result<IrValue, String> {
+        let apply = self.compile_closure_entry(callee, fixed, has_rest)?;
+        let func_ref = self.module.declare_func_in_func(callee, self.builder.func);
+        let apply_ref = self.module.declare_func_in_func(apply, self.builder.func);
+        let func_addr = self.builder.ins().func_addr(self.ptr_type, func_ref);
+        let apply_addr = self.builder.ins().func_addr(self.ptr_type, apply_ref);
+        let arity = self.builder.ins().iconst(types::I64, fixed as i64);
+        let rest = self.builder.ins().iconst(types::I8, i64::from(has_rest));
+        let constructor = self.module.declare_func_in_func(
+            self.builtins.funcs.dlisp_make_compiled_closure,
+            self.builder.func,
+        );
+        let call = self.builder.ins().call(
+            constructor,
+            &[env, func_addr, key_form, key_scope, apply_addr, arity, rest],
+        );
+        Ok(self.builder.inst_results(call)[0])
+    }
+
+    /// Adapts a checked list of arguments to the original typed entry point.
+    fn compile_closure_entry(
+        &mut self,
+        callee: FuncId,
+        fixed: usize,
+        has_rest: bool,
+    ) -> Result<FuncId, String> {
+        let mut entry = self.module.make_context();
+        entry
+            .func
+            .signature
+            .params
+            .push(AbiParam::new(self.ptr_type));
+        entry
+            .func
+            .signature
+            .params
+            .push(AbiParam::new(self.ptr_type));
+        entry
+            .func
+            .signature
+            .returns
+            .push(AbiParam::new(self.ptr_type));
+        let name = format!(
+            "closure_entry_{}",
+            crate::codegen::LAMBDA_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let id = self
             .module
-            .declare_func_in_func(self.builtins.funcs.dlisp_make_closure, self.builder.func);
-        let call = self
-            .builder
-            .ins()
-            .call(local_make_closure, &[null_val, func_addr]);
-        let closure_ptr = self.builder.inst_results(call)[0];
+            .declare_function(&name, Linkage::Local, &entry.func.signature)
+            .map_err(|e| e.to_string())?;
 
-        Ok(closure_ptr)
+        let mut builder_context = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut entry.func, &mut builder_context);
+        let block = builder.create_block();
+        builder.append_block_params_for_function_params(block);
+        builder.switch_to_block(block);
+        builder.seal_block(block);
+
+        let env = builder.block_params(block)[0];
+        let mut remaining = builder.block_params(block)[1];
+        let mut args = Vec::with_capacity(1 + fixed + usize::from(has_rest));
+        args.push(env);
+        let car = self
+            .module
+            .declare_func_in_func(self.builtins.funcs.dlisp_car, builder.func);
+        let cdr = self
+            .module
+            .declare_func_in_func(self.builtins.funcs.dlisp_cdr, builder.func);
+        for _ in 0..fixed {
+            let operand = builder.ins().call(car, &[remaining]);
+            args.push(builder.inst_results(operand)[0]);
+            let tail = builder.ins().call(cdr, &[remaining]);
+            remaining = builder.inst_results(tail)[0];
+        }
+        if has_rest {
+            args.push(remaining);
+        }
+
+        let func_ref = self.module.declare_func_in_func(callee, builder.func);
+        let call = builder.ins().call(func_ref, &args);
+        let result = builder.inst_results(call)[0];
+        builder.ins().return_(&[result]);
+        builder.finalize(self.module.target_config());
+        self.module
+            .define_function(id, &mut entry)
+            .map_err(|e| e.to_string())?;
+        Ok(id)
     }
 
     pub fn is_variable_bound(&self, name: &str) -> bool {
@@ -349,16 +441,6 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             return true;
         }
         false
-    }
-
-    pub(super) fn references_global_function(&self, name: &str) -> bool {
-        if self.scopes.iter().any(|scope| scope.contains_key(name)) {
-            return false;
-        }
-        if let Some(&(_, is_global_function)) = self.captured_vars.get(name) {
-            return is_global_function;
-        }
-        !self.global_variables.contains_key(name) && self.global_functions.contains_key(name)
     }
 
     pub fn compile_list(&mut self, list: &[Value]) -> Result<IrValue, String> {
@@ -416,55 +498,17 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         func_var_name: &str,
         list: &[Value],
     ) -> Result<IrValue, String> {
-        let closure_dlisp_val = self.resolve_variable(func_var_name)?;
-
-        let mut arguments = if self.references_global_function(func_var_name)
-            && let Some(meta) = self.global_functions.get(func_var_name)
-        {
-            self.compile_call_args(&list[1..], meta)?
-        } else {
-            let mut arguments = Vec::with_capacity(list.len() - 1);
-            for arg in &list[1..] {
-                arguments.push(self.compile_expr(arg)?);
-                ensure_open_block(self);
-            }
-            arguments
-        };
-        ensure_open_block(self);
-        let check = self
+        let closure = self.resolve_variable(func_var_name)?;
+        let args = self.compile_list_from_exprs(&list[1..])?;
+        let count = self
+            .builder
+            .ins()
+            .iconst(types::I64, (list.len() - 1) as i64);
+        let func = self
             .module
-            .declare_func_in_func(self.builtins.funcs.dlisp_check_callable, self.builder.func);
-        let call = self.builder.ins().call(check, &[closure_dlisp_val]);
-        let checked = self.escape_on_thrown(self.builder.inst_results(call)[0])?;
-
-        // The first two ClosureData fields hold the callable ABI.
-        let closure_data_ptr =
-            self.builder
-                .ins()
-                .load(self.ptr_type, MemFlagsData::new(), checked, 8);
-        let env_ptr =
-            self.builder
-                .ins()
-                .load(self.ptr_type, MemFlagsData::new(), closure_data_ptr, 0);
-        let func_ptr =
-            self.builder
-                .ins()
-                .load(self.ptr_type, MemFlagsData::new(), closure_data_ptr, 8);
-
-        let mut args = Vec::with_capacity(arguments.len() + 1);
-        args.push(env_ptr);
-        args.append(&mut arguments);
-
-        let mut sig = self.module.make_signature();
-        for _ in &args {
-            sig.params.push(AbiParam::new(self.ptr_type));
-        }
-        sig.returns.push(AbiParam::new(self.ptr_type));
-
-        let sig_ref = self.builder.import_signature(sig);
-        let call = self.builder.ins().call_indirect(sig_ref, func_ptr, &args);
-        let result = self.builder.inst_results(call)[0];
-        self.escape_on_thrown(result)
+            .declare_func_in_func(self.builtins.funcs.dlisp_call_closure, self.builder.func);
+        let call = self.builder.ins().call(func, &[closure, args, count]);
+        self.escape_on_thrown(self.builder.inst_results(call)[0])
     }
 
     /// Wraps a user function call result: when the callee (or something it
@@ -680,9 +724,13 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
     }
 
     fn compile_list_from_exprs(&mut self, exprs: &[Value]) -> Result<IrValue, String> {
+        let mut values = Vec::with_capacity(exprs.len());
+        for expr in exprs {
+            values.push(self.compile_expr(expr)?);
+            ensure_open_block(self);
+        }
         let mut list_val = self.make_nil()?;
-        for expr in exprs.iter().rev() {
-            let item = self.compile_expr(expr)?;
+        for item in values.into_iter().rev() {
             let func = self
                 .module
                 .declare_func_in_func(self.builtins.funcs.dlisp_make_cons, self.builder.func);
@@ -700,7 +748,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             }
         }
 
-        if let Some(&(offset, _)) = self.captured_vars.get(name)
+        if let Some(&offset) = self.captured_vars.get(name)
             && let Some(env) = self.env_param
         {
             self.builder

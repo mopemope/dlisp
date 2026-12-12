@@ -55,47 +55,93 @@ pub unsafe extern "C" fn dlisp_make_closure(
     env: *mut DlispValue,
     func_ptr: *const std::ffi::c_void,
 ) -> *mut DlispValue {
-    unsafe { dlisp_make_keyed_closure(env, func_ptr, 0, std::ptr::null()) }
+    unsafe {
+        allocate_closure(ClosureData {
+            env,
+            func_ptr,
+            key_form: 0,
+            key_scope: std::ptr::null(),
+            apply_ptr: std::ptr::null(),
+            fixed_arity: 0,
+            has_rest: false,
+        })
+    }
 }
 
-/// Creates a closure with the form and lexical scope used for map keys.
+/// Creates a compiled closure with its entry points and Lisp arity.
 ///
 /// # Safety
-/// The environment must be null or a valid runtime environment. The function
-/// pointer must match the signature expected by the compiled caller.
+/// Both function pointers must use their respective compiled call signatures.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dlisp_make_keyed_closure(
+pub unsafe extern "C" fn dlisp_make_compiled_closure(
     env: *mut DlispValue,
     func_ptr: *const c_void,
     key_form: u64,
     key_scope: *const c_void,
+    apply_ptr: *const c_void,
+    fixed_arity: i64,
+    has_rest: bool,
 ) -> *mut DlispValue {
     unsafe {
-        let closure_data_ptr =
-            dlisp_gc_malloc(std::mem::size_of::<ClosureData>()) as *mut ClosureData;
-        *closure_data_ptr = ClosureData {
+        allocate_closure(ClosureData {
             env,
             func_ptr,
             key_form,
             key_scope,
-        };
-
-        let ptr = dlisp_gc_malloc(std::mem::size_of::<DlispValue>()) as *mut DlispValue;
-        (*ptr).type_ = ValueType::Closure;
-        (*ptr).payload.closure_val = closure_data_ptr;
-        ptr
+            apply_ptr,
+            fixed_arity,
+            has_rest,
+        })
     }
 }
 
-/// # Safety
-/// The argument must be null or point to a valid runtime value.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn dlisp_check_callable(value: *mut DlispValue) -> *mut DlispValue {
+unsafe fn allocate_closure(data: ClosureData) -> *mut DlispValue {
     unsafe {
-        if value.is_null() || (*value).type_ != ValueType::Closure {
-            return crate::errors::raise_message("Value is not a function");
-        }
+        let closure = dlisp_gc_malloc(std::mem::size_of::<ClosureData>()).cast::<ClosureData>();
+        *closure = data;
+        let value = dlisp_gc_malloc(std::mem::size_of::<DlispValue>()).cast::<DlispValue>();
+        *value = DlispValue {
+            type_: ValueType::Closure,
+            payload: crate::value::ValuePayload {
+                closure_val: closure,
+            },
+        };
         value
+    }
+}
+
+/// Calls a compiled closure after checking the count of supplied Lisp arguments.
+///
+/// # Safety
+/// `value` must be null or a valid runtime value. `args` must be a proper
+/// list of the supplied arguments, with exactly `count` elements.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_call_closure(
+    value: *mut DlispValue,
+    args: *mut DlispValue,
+    count: i64,
+) -> *mut DlispValue {
+    use crate::errors::raise_message;
+    unsafe {
+        let Some(value) = value.as_ref().filter(|v| v.type_ == ValueType::Closure) else {
+            return raise_message("Value is not a function");
+        };
+        let closure = &*value.payload.closure_val;
+        let fixed = closure.fixed_arity;
+        if closure.has_rest && count < fixed {
+            return raise_message(&format!(
+                "Function expects at least {fixed} arguments, got {count}"
+            ));
+        }
+        if !closure.has_rest && count != fixed {
+            return raise_message(&format!("Function expects {fixed} arguments, got {count}"));
+        }
+        if closure.apply_ptr.is_null() {
+            return raise_message("Value is not a function");
+        }
+        let apply: unsafe extern "C" fn(*mut DlispValue, *mut DlispValue) -> *mut DlispValue =
+            std::mem::transmute(closure.apply_ptr);
+        apply(closure.env, args)
     }
 }
 

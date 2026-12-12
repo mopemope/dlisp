@@ -161,8 +161,8 @@ fn create_jit_module() -> JITModule {
     }
 
     builder.symbol(
-        "dlisp_make_keyed_closure",
-        dlisp_runtime::dlisp_make_keyed_closure as *const u8,
+        "dlisp_make_compiled_closure",
+        dlisp_runtime::dlisp_make_compiled_closure as *const u8,
     );
     JITModule::new(builder)
 }

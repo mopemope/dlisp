@@ -12,8 +12,8 @@ pub struct BuiltinDefinitions {
     pub dlisp_make_symbol: FuncId,
     pub dlisp_make_keyword: FuncId,
     pub dlisp_make_closure: FuncId,
-    pub dlisp_make_keyed_closure: FuncId,
-    pub dlisp_check_callable: FuncId,
+    pub dlisp_make_compiled_closure: FuncId,
+    pub dlisp_call_closure: FuncId,
     pub dlisp_make_map: FuncId,
     pub dlisp_map_assoc: FuncId,
     pub dlisp_map_get: FuncId,
@@ -204,14 +204,26 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         .declare_function("dlisp_make_closure", Linkage::Import, &make_closure_sig)
         .map_err(|e| e.to_string())?;
 
-    let mut key_sig = module.make_signature();
-    key_sig.params.push(AbiParam::new(int));
-    key_sig.params.push(AbiParam::new(int));
-    key_sig.params.push(AbiParam::new(types::I64));
-    key_sig.params.push(AbiParam::new(int));
-    key_sig.returns.push(AbiParam::new(int));
-    let keyed_closure_id = module
-        .declare_function("dlisp_make_keyed_closure", Linkage::Import, &key_sig)
+    let mut closig = module.make_signature();
+    closig.params.push(AbiParam::new(int));
+    closig.params.push(AbiParam::new(int));
+    closig.params.push(AbiParam::new(types::I64));
+    closig.params.push(AbiParam::new(int));
+    closig.params.push(AbiParam::new(int));
+    closig.params.push(AbiParam::new(types::I64));
+    closig.params.push(AbiParam::new(types::I8));
+    closig.returns.push(AbiParam::new(int));
+    let closure_id = module
+        .declare_function("dlisp_make_compiled_closure", Linkage::Import, &closig)
+        .map_err(|e| e.to_string())?;
+
+    let mut call_sig = module.make_signature();
+    call_sig.params.push(AbiParam::new(int));
+    call_sig.params.push(AbiParam::new(int));
+    call_sig.params.push(AbiParam::new(types::I64));
+    call_sig.returns.push(AbiParam::new(int));
+    let call_closure_id = module
+        .declare_function("dlisp_call_closure", Linkage::Import, &call_sig)
         .map_err(|e| e.to_string())?;
 
     // dlisp_make_cons(DlispValue*, DlispValue*) -> DlispValue*
@@ -328,10 +340,6 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         .map_err(|e| e.to_string())?;
 
     // dlisp_cdr(DlispValue*) -> DlispValue*
-    let check_callable_id = module
-        .declare_function("dlisp_check_callable", Linkage::Import, &car_sig)
-        .map_err(|e| e.to_string())?;
-
     let mut cdr_sig = module.make_signature();
     cdr_sig.params.push(AbiParam::new(int));
     cdr_sig.returns.push(AbiParam::new(int));
@@ -819,8 +827,8 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_make_symbol: make_symbol_id,
         dlisp_make_keyword: make_keyword_id,
         dlisp_make_closure: make_closure_id,
-        dlisp_make_keyed_closure: keyed_closure_id,
-        dlisp_check_callable: check_callable_id,
+        dlisp_make_compiled_closure: closure_id,
+        dlisp_call_closure: call_closure_id,
         dlisp_make_map: make_map_id,
         dlisp_map_assoc: map_assoc_id,
         dlisp_map_get: map_get_id,
