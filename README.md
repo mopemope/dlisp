@@ -53,9 +53,10 @@ cargo run --bin dlisp -- compile path/to/script.lisp -o my_app
 ./my_app
 ```
 
-Run all tests:
+Build the static runtime for AOT tests, then run all tests:
 
 ```bash
+cargo build --locked -p dlisp_runtime
 cargo test --workspace --quiet
 ```
 
