@@ -134,8 +134,15 @@ pub unsafe extern "C" fn dlisp_string_split(
     unsafe {
         let s = require_string(s_val, "string-split", "first arg");
         let sep = require_string(sep_val, "string-split", "second arg");
-        let parts: Vec<*mut DlispValue> = s.split(&sep).map(gc_string).collect();
-        crate::lists::build_list(&parts)
+        // A Rust Vec cannot root GC values. Keep only borrowed slices there
+        // and link each new string into the traced list before allocating more.
+        // Split left-to-right to preserve overlapping delimiter semantics.
+        let parts: Vec<_> = s.split(&sep).collect();
+        let mut list = crate::dlisp_make_nil();
+        for part in parts.into_iter().rev() {
+            list = crate::dlisp_make_cons(gc_string(part), list);
+        }
+        list
     }
 }
 
