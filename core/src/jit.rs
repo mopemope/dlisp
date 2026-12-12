@@ -489,6 +489,10 @@ impl JIT {
         self.script_io_bindings.local_task_fallback(code)
     }
 
+    pub(crate) fn has_compiled_binding(&self, name: &str, code: usize) -> bool {
+        self.script_io_bindings.has_code(name, code)
+    }
+
     pub fn register_signature(&mut self, name: &str, args: &[String], rest_param: Option<String>) {
         self.codegen
             .register_function_metadata(&mut self.module, name, args, rest_param);
