@@ -125,6 +125,9 @@ Limitations (compile-time safe, but documented):
   JIT callers that depend on the prior binding use the evaluator.
 - JSON conversion preserves signed 64-bit integers and finite floats.
   Type, syntax, and depth errors escape through the same sentinel on both compiled paths.
+- In value position, `json-parse` and `json-stringify` resolve to callable runtime
+  closures after checking lexical and user-defined bindings. Their argument
+  count errors also propagate through indirect and higher-order calls.
 - `sh` returns the same keyword-keyed map on every path. Arguments evaluate
   left to right. Runtime output/error strings use GC-owned storage.
 - IO errors escape through the sentinel, with no interpreter replay. All paths

@@ -134,6 +134,7 @@
 - 配列とオブジェクトの入れ子は合計 128 層まで。String 以外の Map キー、List などの対応外の値、不正な JSON は `try` で捕捉できる
 - JSON 入力の文字列やキーにある `\u0000` と、変換時に検出された NUL は `try` で捕捉できる。DLisp ソースの文字列リテラルに生の NUL を直接含めると、AOT ではコンパイル時にエラーになる
 - `json-parse` と `json-stringify` も、ユーザー定義が組み込みの束縛より優先される
+- `json-parse` と `json-stringify` は名前で参照し、`map` などの高階関数に渡せる
 
 ## JIT / AOT
 - `defun` された関数は interpreter path と JIT path の両方を持ち得る

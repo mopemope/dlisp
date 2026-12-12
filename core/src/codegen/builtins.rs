@@ -51,7 +51,9 @@ pub struct BuiltinDefinitions {
     pub dlisp_read_stdin: FuncId,
     pub dlisp_write_file: FuncId,
     pub dlisp_json_parse: FuncId,
+    pub dlisp_json_parse_function: FuncId,
     pub dlisp_json_stringify: FuncId,
+    pub dlisp_json_stringify_function: FuncId,
     pub dlisp_make_vector: FuncId,
     pub dlisp_vector_push: FuncId,
     pub dlisp_vector_get: FuncId,
@@ -261,14 +263,14 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         .map_err(|e| e.to_string())?;
 
     // dlisp_make_nil() -> DlispValue*
-    let mut make_nil_sig = module.make_signature();
-    make_nil_sig.returns.push(AbiParam::new(int));
+    let mut nil_sig = module.make_signature();
+    nil_sig.returns.push(AbiParam::new(int));
     let make_nil_id = module
-        .declare_function("dlisp_make_nil", Linkage::Import, &make_nil_sig)
+        .declare_function("dlisp_make_nil", Linkage::Import, &nil_sig)
         .map_err(|e| e.to_string())?;
 
     let empty_list_id = module
-        .declare_function("dlisp_make_empty_list", Linkage::Import, &make_nil_sig)
+        .declare_function("dlisp_make_empty_list", Linkage::Import, &nil_sig)
         .map_err(|e| e.to_string())?;
 
     // dlisp_make_vector(capacity: usize) -> DlispValue*
@@ -540,8 +542,14 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
     let json_parse_id = module
         .declare_function("dlisp_json_parse", Linkage::Import, &read_file_sig)
         .map_err(|e| e.to_string())?;
+    let json_parse_function_id = module
+        .declare_function("dlisp_json_parse_function", Linkage::Import, &nil_sig)
+        .map_err(|e| e.to_string())?;
     let json_stringify_id = module
         .declare_function("dlisp_json_stringify", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
+    let json_stringify_function_id = module
+        .declare_function("dlisp_json_stringify_function", Linkage::Import, &nil_sig)
         .map_err(|e| e.to_string())?;
 
     // --- Phase 2 Additions ---
@@ -890,7 +898,9 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_read_stdin: read_stdin_id,
         dlisp_write_file: write_file_id,
         dlisp_json_parse: json_parse_id,
+        dlisp_json_parse_function: json_parse_function_id,
         dlisp_json_stringify: json_stringify_id,
+        dlisp_json_stringify_function: json_stringify_function_id,
         dlisp_make_vector: make_vector_id,
         dlisp_vector_push: vector_push_id,
         dlisp_vector_get: vector_get_id,

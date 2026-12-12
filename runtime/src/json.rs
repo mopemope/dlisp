@@ -1,7 +1,7 @@
 use crate::errors::{gc_string, raise_message};
 use crate::lists::{list_to_vec, vector_to_vec};
 use crate::maps::{insert, map_entries};
-use crate::value::{DlispValue, ValueType};
+use crate::value::{ClosureData, DlispValue, ValueType};
 use crate::{
     dlisp_make_bool, dlisp_make_float, dlisp_make_int, dlisp_make_map, dlisp_make_nil,
     dlisp_make_vector, dlisp_vector_push,
@@ -9,8 +9,9 @@ use crate::{
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 use serde_json::{Number, Value};
-use std::ffi::CStr;
+use std::ffi::{CStr, c_void};
 use std::fmt;
+use std::ptr;
 
 const MAX_NESTING: usize = 128;
 
@@ -127,13 +128,7 @@ pub unsafe extern "C" fn dlisp_json_parse(args: *mut DlispValue) -> *mut DlispVa
     let [arg] = args[..] else {
         return raise_message("json-parse requires exactly 1 argument");
     };
-    let Some(arg) = (unsafe { arg.as_ref() }).filter(|arg| arg.type_ == ValueType::String) else {
-        return raise_message("json-parse argument must be a string");
-    };
-    match unsafe { runtime_string(arg) }.and_then(parse) {
-        Ok(value) => unsafe { into_runtime(value) },
-        Err(error) => raise_message(&format!("json-parse: {error}")),
-    }
+    unsafe { parse_argument(ptr::null_mut(), arg) }
 }
 
 /// # Safety
@@ -144,10 +139,96 @@ pub unsafe extern "C" fn dlisp_json_stringify(args: *mut DlispValue) -> *mut Dli
     let [arg] = args[..] else {
         return raise_message("json-stringify requires exactly 1 argument");
     };
+    unsafe { stringify_argument(ptr::null_mut(), arg) }
+}
+
+unsafe extern "C" fn parse_argument(
+    _env: *mut DlispValue,
+    arg: *mut DlispValue,
+) -> *mut DlispValue {
+    let Some(arg) = (unsafe { arg.as_ref() }).filter(|arg| arg.type_ == ValueType::String) else {
+        return raise_message("json-parse argument must be a string");
+    };
+    match unsafe { runtime_string(arg) }.and_then(parse) {
+        Ok(value) => unsafe { into_runtime(value) },
+        Err(error) => raise_message(&format!("json-parse: {error}")),
+    }
+}
+
+unsafe extern "C" fn stringify_argument(
+    _env: *mut DlispValue,
+    arg: *mut DlispValue,
+) -> *mut DlispValue {
     match unsafe { from_runtime(arg, 0) }.and_then(|value| stringify(&value)) {
         Ok(text) => gc_string(&text),
         Err(error) => raise_message(&format!("json-stringify: {error}")),
     }
+}
+
+unsafe extern "C" fn apply_parse(_env: *mut DlispValue, args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { dlisp_json_parse(args) }
+}
+
+unsafe extern "C" fn apply_stringify(
+    _env: *mut DlispValue,
+    args: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe { dlisp_json_stringify(args) }
+}
+
+#[derive(Clone, Copy)]
+pub enum JsonFunction {
+    Parse,
+    Stringify,
+}
+
+impl JsonFunction {
+    pub fn from_closure(closure: &ClosureData) -> Option<Self> {
+        let code = closure.func_ptr;
+        if code == parse_argument as *const c_void {
+            Some(Self::Parse)
+        } else if code == stringify_argument as *const c_void {
+            Some(Self::Stringify)
+        } else {
+            None
+        }
+    }
+
+    fn allocate(self) -> *mut DlispValue {
+        let (unary_entry, list_entry) = match self {
+            Self::Parse => (
+                parse_argument as *const c_void,
+                apply_parse as *const c_void,
+            ),
+            Self::Stringify => (
+                stringify_argument as *const c_void,
+                apply_stringify as *const c_void,
+            ),
+        };
+        // Direct unary callers use the typed entry. The list entry validates
+        // the argument count itself so aliases report the original error.
+        unsafe {
+            crate::dlisp_make_compiled_closure(
+                ptr::null_mut(),
+                unary_entry,
+                0,
+                ptr::null(),
+                list_entry,
+                0,
+                true,
+            )
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dlisp_json_parse_function() -> *mut DlispValue {
+    JsonFunction::Parse.allocate()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dlisp_json_stringify_function() -> *mut DlispValue {
+    JsonFunction::Stringify.allocate()
 }
 
 unsafe fn runtime_string(value: &DlispValue) -> Result<&str, String> {

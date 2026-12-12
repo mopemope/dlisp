@@ -9,7 +9,7 @@ pub mod eq;
 pub mod error_ops;
 pub mod gt;
 pub mod io;
-mod json;
+pub(crate) mod json;
 pub mod list;
 pub mod list_ops;
 pub mod lt;

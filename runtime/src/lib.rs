@@ -53,7 +53,10 @@ pub use higher_order::{
     dlisp_every, dlisp_filter, dlisp_find, dlisp_for_each, dlisp_map, dlisp_reduce, dlisp_some,
 };
 pub use io::{dlisp_read_file, dlisp_read_line, dlisp_read_stdin, dlisp_write_file};
-pub use json::{dlisp_json_parse, dlisp_json_stringify};
+pub use json::{
+    dlisp_json_parse, dlisp_json_parse_function, dlisp_json_stringify,
+    dlisp_json_stringify_function,
+};
 pub use lists::{
     dlisp_append, dlisp_butlast, dlisp_car, dlisp_cdr, dlisp_drop, dlisp_flatten, dlisp_last,
     dlisp_reverse, dlisp_take, dlisp_vector_to_list,

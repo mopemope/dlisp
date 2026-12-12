@@ -166,14 +166,22 @@ pub unsafe extern "C" fn dlisp_reduce(
             return init; // Better than nil if func is invalid
         }
 
-        let closure = (*func).payload.closure_val;
-        let func_ptr: ClosureFunc2 = std::mem::transmute((*closure).func_ptr);
-        let env_ptr = (*closure).env;
-
         let elems = match collection_to_elems(coll) {
             Some(elems) => elems,
             None => return init,
         };
+
+        let closure = &*(*func).payload.closure_val;
+        // JSON's callback entry accepts one argument. Use its checked list
+        // entry for the binary application, if the collection has an item.
+        if crate::json::JsonFunction::from_closure(closure).is_some() {
+            return match elems.first() {
+                Some(&item) => crate::dlisp_call_closure(func, build_list(&[init, item]), 2),
+                None => init,
+            };
+        }
+        let func_ptr: ClosureFunc2 = std::mem::transmute(closure.func_ptr);
+        let env_ptr = closure.env;
 
         let mut acc = init;
         for item in elems {

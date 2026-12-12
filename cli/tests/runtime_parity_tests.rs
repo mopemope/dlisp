@@ -288,7 +288,9 @@ fn json_rejects_nul_invalid_unicode_and_excessive_nesting() {
 #[test]
 fn json_forward_calls_respect_user_definitions() {
     let body = r#"
-        (defun probe () (json-stringify (json-parse "null")))
+        (defun probe () (list (json-stringify (json-parse "null"))
+                             (map json-parse ["0"])
+                             (map json-stringify [true])))
         (defun main () (print (probe)))
         (defun json-parse (text) :user)
         (defun json-stringify (value) value)
@@ -301,8 +303,40 @@ fn json_forward_calls_respect_user_definitions() {
             .timeout(Duration::from_secs(10))
             .assert()
             .success()
-            .stdout(":user\n")
+            .stdout("(:user [:user] [true])\n")
             .stderr("");
+    }
+}
+
+#[test]
+fn json_function_values_preserve_shadowing_and_throw_propagation() {
+    run_case(
+        r#"(print (map json-parse ["1" "2"]))
+           (print (type-of json-parse))
+           (print json-parse)
+           (print (map (let ((json-stringify (lambda (value) :local))) json-stringify) [1]))
+           (let ((encode json-stringify))
+             (print (encode [nil true]))
+             (try (encode 0 1) (catch e (print (error-value e)))))
+           (try (map json-parse ["bad"])
+                (print "never")
+                (catch e (print (error? e))))
+           (try (reduce json-stringify 0 [1]) (catch e (print (error-value e))))
+           (print "after")"#,
+        "[1 2]\nfunction\n<native-func>\n[:local]\n[null,true]\njson-stringify requires exactly 1 argument\ntrue\njson-stringify requires exactly 1 argument\nafter\n",
+    );
+}
+
+#[test]
+fn spawning_a_json_function_without_arguments_reports_an_error() {
+    for mode in ["jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        program_command(r#"(spawn json-parse) (print "after")"#, mode, &dir)
+            .timeout(Duration::from_secs(10))
+            .assert()
+            .success()
+            .stdout("after\n")
+            .stderr("Uncaught throw in spawned task\n");
     }
 }
 

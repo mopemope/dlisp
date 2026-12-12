@@ -3,7 +3,7 @@ use dlisp_runtime::json::{self, check_nesting, check_string, float_number};
 use futures::future::LocalBoxFuture;
 use serde_json::Value as JsonValue;
 
-pub(super) fn parse(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+pub(crate) fn parse(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     let result = match args {
         [Value::String(text)] => json::parse(text)
             .map(from_json)
@@ -14,7 +14,7 @@ pub(super) fn parse(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, Str
     Box::pin(async move { result })
 }
 
-pub(super) fn stringify(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+pub(crate) fn stringify(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     let result = match args {
         [value] => to_json(value, 0)
             .and_then(|value| json::stringify(&value))

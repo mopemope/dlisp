@@ -287,6 +287,18 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 meta.rest_param.is_some(),
             )
         } else {
+            let constructor = match name {
+                "json-parse" => Some(self.builtins.funcs.dlisp_json_parse_function),
+                "json-stringify" => Some(self.builtins.funcs.dlisp_json_stringify_function),
+                _ => None,
+            };
+            if let Some(constructor) = constructor {
+                let func = self
+                    .module
+                    .declare_func_in_func(constructor, self.builder.func);
+                let call = self.builder.ins().call(func, &[]);
+                return Ok(self.builder.inst_results(call)[0]);
+            }
             let mut sig = self.module.make_signature();
             sig.params.push(AbiParam::new(self.ptr_type));
             sig.returns.push(AbiParam::new(self.ptr_type));

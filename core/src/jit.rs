@@ -330,8 +330,16 @@ impl JIT {
             dlisp_runtime::dlisp_json_parse as *const u8,
         );
         builder.symbol(
+            "dlisp_json_parse_function",
+            dlisp_runtime::dlisp_json_parse_function as *const u8,
+        );
+        builder.symbol(
             "dlisp_json_stringify",
             dlisp_runtime::dlisp_json_stringify as *const u8,
+        );
+        builder.symbol(
+            "dlisp_json_stringify_function",
+            dlisp_runtime::dlisp_json_stringify_function as *const u8,
         );
         builder.symbol(
             "dlisp_chan_new",

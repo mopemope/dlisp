@@ -137,8 +137,15 @@ pub unsafe extern "C" fn dlisp_spawn(closure_ptr: *mut DlispValue) {
     // GC block of its own shape, so cast it to the registry's element type.
     crate::concurrency::pin_handle(closure_data_ptr.cast::<DlispValue>());
 
-    let func_ptr_val = closure_data.func_ptr as usize;
-    let env_ptr_val = closure_data.env as usize;
+    let (func_ptr_val, env_ptr_val) =
+        if crate::json::JsonFunction::from_closure(closure_data).is_some() {
+            (
+                call_spawned_json_function as *const () as usize,
+                closure_ptr as usize,
+            )
+        } else {
+            (closure_data.func_ptr as usize, closure_data.env as usize)
+        };
 
     tokio::task::spawn_blocking(move || {
         let func: extern "C" fn(*mut c_void) -> i64 = unsafe { std::mem::transmute(func_ptr_val) };
@@ -152,6 +159,10 @@ pub unsafe extern "C" fn dlisp_spawn(closure_ptr: *mut DlispValue) {
             let _res = GC_call_with_stack_base(run_closure_wrapper, local_closure_ptr);
         });
     });
+}
+
+extern "C" fn call_spawned_json_function(closure: *mut c_void) -> i64 {
+    unsafe { crate::dlisp_call_closure(closure.cast(), std::ptr::null_mut(), 0) as i64 }
 }
 
 /// # Safety
