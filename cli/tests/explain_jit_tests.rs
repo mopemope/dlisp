@@ -224,3 +224,76 @@ fn reports_jit_before_interp_and_compiled_exit() {
         assert_eq!(explained.stderr, expected.as_bytes(), "{source}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn compiled_exit_completes_when_jit_report_stderr_is_blocked() {
+    use std::io::{ErrorKind, Read, Write};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::{Command, Stdio};
+    use std::thread;
+    use std::time::Instant;
+
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("probe.lisp");
+    let after = dir.path().join("after");
+    fs::write(
+        &file,
+        r#"(defun bye () (exit 6))
+           (defun launch () (spawn bye))
+           (print :before)
+           (launch)
+           (sleep 500)
+           (write-file "after" "yes")"#,
+    )
+    .unwrap();
+
+    // Fill a stream before spawning so the diagnostic's first write blocks
+    // regardless of the system's default pipe capacity.
+    let (_unread, mut stderr) = UnixStream::pair().unwrap();
+    stderr.set_nonblocking(true).unwrap();
+    loop {
+        match stderr.write(&[0; 8192]) {
+            Ok(size) => assert_ne!(size, 0),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+            Err(error) => panic!("failed to fill stderr stream: {error}"),
+        }
+    }
+    stderr.set_nonblocking(false).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dlisp"))
+        .current_dir(dir.path())
+        .env("XDG_STATE_HOME", dir.path().join("state"))
+        .args(["--explain-jit"])
+        .arg(file)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(OwnedFd::from(stderr)))
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            child.wait().unwrap();
+            panic!(
+                "dlisp hung with a blocked stderr, later file exists: {}",
+                after.exists()
+            );
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let mut stdout = Vec::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut stdout)
+        .unwrap();
+    assert_eq!(status.code(), Some(6));
+    assert_eq!(stdout, b":before\n");
+    assert!(!after.exists());
+}

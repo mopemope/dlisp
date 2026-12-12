@@ -141,7 +141,7 @@ Registered into the default environment.
 
 - `dlisp_add` — runtime/src/arith.rs:71
 - `dlisp_append` — runtime/src/lists.rs:91
-- `dlisp_args` — runtime/src/sys.rs:154
+- `dlisp_args` — runtime/src/sys.rs:173
 - `dlisp_atom_deref` — runtime/src/concurrency.rs:355
 - `dlisp_atom_new` — runtime/src/concurrency.rs:340
 - `dlisp_atom_p` — runtime/src/concurrency.rs:395
@@ -161,7 +161,7 @@ Registered into the default environment.
 - `dlisp_conj` — runtime/src/collections.rs:35
 - `dlisp_cons` — runtime/src/constructors.rs:186
 - `dlisp_contains` — runtime/src/maps.rs:259
-- `dlisp_cwd` — runtime/src/sys.rs:119
+- `dlisp_cwd` — runtime/src/sys.rs:138
 - `dlisp_delete_file` — runtime/src/io.rs:98
 - `dlisp_dissoc` — runtime/src/maps.rs:279
 - `dlisp_div` — runtime/src/arith.rs:92
@@ -170,7 +170,7 @@ Registered into the default environment.
 - `dlisp_error_p` — runtime/src/errors.rs:92
 - `dlisp_error_value` — runtime/src/errors.rs:104
 - `dlisp_every` — runtime/src/higher_order.rs:265
-- `dlisp_exit` — runtime/src/sys.rs:191
+- `dlisp_exit` — runtime/src/sys.rs:210
 - `dlisp_file_exists` — runtime/src/io.rs:23
 - `dlisp_filter` — runtime/src/higher_order.rs:138
 - `dlisp_find` — runtime/src/higher_order.rs:305
@@ -179,7 +179,7 @@ Registered into the default environment.
 - `dlisp_gc_init` — runtime/src/gc.rs:30
 - `dlisp_gc_malloc` — runtime/src/gc.rs:40
 - `dlisp_get` — runtime/src/collections.rs:10
-- `dlisp_getenv` — runtime/src/sys.rs:69
+- `dlisp_getenv` — runtime/src/sys.rs:88
 - `dlisp_gt` — runtime/src/cmp.rs:119
 - `dlisp_gte` — runtime/src/cmp.rs:185
 - `dlisp_is_dir` — runtime/src/io.rs:54
@@ -230,10 +230,10 @@ Registered into the default environment.
 - `dlisp_reduce` — runtime/src/higher_order.rs:182
 - `dlisp_require_number` — runtime/src/arith.rs:60
 - `dlisp_reverse` — runtime/src/lists.rs:118
-- `dlisp_script_args` — runtime/src/sys.rs:170
+- `dlisp_script_args` — runtime/src/sys.rs:189
 - `dlisp_select_keys` — runtime/src/maps.rs:334
-- `dlisp_set_cwd` — runtime/src/sys.rs:135
-- `dlisp_setenv` — runtime/src/sys.rs:91
+- `dlisp_set_cwd` — runtime/src/sys.rs:154
+- `dlisp_setenv` — runtime/src/sys.rs:110
 - `dlisp_sh` — runtime/src/os.rs:24
 - `dlisp_sleep` — runtime/src/task.rs:172
 - `dlisp_some` — runtime/src/higher_order.rs:227

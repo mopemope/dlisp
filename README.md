@@ -74,10 +74,12 @@ marks the start of the application arguments. A native executable returns
 all arguments following its executable name from `(script-args)`.
 
 `dlisp --explain-jit report.lisp` runs the script and writes a summary of
-JIT compilation results to stderr before exit. The summary includes functions compiled
-after a retry, reasons compilation was skipped or failed, and reasons a
+JIT compilation results to stderr before exit. The summary includes functions
+compiled after a retry, reasons compilation was skipped or failed, and reasons a
 compiled function can fall back to the interpreter at the call boundary.
-Place `--explain-jit` before the script file to enable the summary.
+Place `--explain-jit` before the script file to enable the summary. The `exit`
+builtin gives the summary up to 50 ms to finish, so a slow stderr reader can
+receive a partial report.
 
 To read JSON from stdin, put this in `json.lisp` and run
 `printf '%s\n' '{"city":"東京"}' | dlisp json.lisp`. To read a JSON file,

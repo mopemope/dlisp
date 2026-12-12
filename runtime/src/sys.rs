@@ -3,10 +3,12 @@ use crate::lists::list_to_vec;
 use crate::value::{DlispValue, ValueType};
 use crate::{dlisp_make_bool, dlisp_make_nil, dlisp_make_string};
 use std::ffi::{CStr, CString, OsString};
-use std::sync::{Mutex, Once, OnceLock};
+use std::sync::{Mutex, Once, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
 static SCRIPT_ARGS: OnceLock<Result<Vec<String>, &'static str>> = OnceLock::new();
 static SCRIPT_EXIT_HOOK: OnceLock<ScriptExitHook> = OnceLock::new();
+const EXIT_DIAGNOSTIC_TIMEOUT: Duration = Duration::from_millis(50);
 
 struct ScriptExitHook {
     once: Once,
@@ -39,7 +41,24 @@ pub fn run_script_exit_hook() {
 
 #[doc(hidden)]
 pub fn exit_script(code: i32) -> ! {
-    run_script_exit_hook();
+    if SCRIPT_EXIT_HOOK
+        .get()
+        .is_some_and(|hook| !hook.once.is_completed())
+    {
+        // Keep exit independent of a blocked stderr, even if a different
+        // thread is already writing the report through the same hook.
+        let deadline = Instant::now() + EXIT_DIAGNOSTIC_TIMEOUT;
+        let (finished, completion) = mpsc::channel();
+        if std::thread::Builder::new()
+            .spawn(move || {
+                run_script_exit_hook();
+                let _ = finished.send(());
+            })
+            .is_ok()
+        {
+            let _ = completion.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        }
+    }
     std::process::exit(code)
 }
 
