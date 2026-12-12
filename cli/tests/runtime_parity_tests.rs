@@ -343,3 +343,40 @@ fn arithmetic_evaluates_arguments_once_before_reporting_errors() {
 fn addition_preserves_interpreter_signed_zero_semantics() {
     run_case("(print (+ -0.0)) (print (+ -0.0 -0.0))", "0\n0\n");
 }
+
+#[test]
+fn compiled_map_operations_preserve_values_and_argument_order() {
+    run_case(
+        r#"(let ((m (hash-map true nil nil :nil [1] :int [1.0] :float)))
+             (print (contains? m true))
+             (print (get m nil :absent))
+             (print (get m [1] :absent))
+             (print (get m [1.0] :absent))
+             (print (= true true))
+             (print (= {:x nil} {:x nil}))
+             (print (contains? (select-keys m [true]) true))
+             (print (contains? (dissoc m true) true))
+             (print (contains? m true))
+             (print (vals nil))
+             (print (vals {:x nil}))
+             (print (merge))
+             (print (get (merge (progn (print "first") m)
+                                (progn (print "second") nil)
+                                (progn (print "third") {true :new})) true))
+             (try (merge 1 (progn (print "last") {}))
+                  (catch e (print (error-value e))))
+             (try (dissoc m (throw "stopped") (print "never"))
+                  (catch e (print (error-value e))))
+             (try (vals nil (print "extra"))
+                  (catch e (print (error-value e))))
+             (try (contains? nil) (catch e (print (error-value e))))
+             (try (select-keys {}) (catch e (print (error-value e))))
+             (try (dissoc) (catch e (print (error-value e)))))"#,
+        concat!(
+            "true\n:nil\n:int\n:float\ntrue\ntrue\ntrue\nfalse\ntrue\n()\n(nil)\n{}\n",
+            "first\nsecond\nthird\n:new\nlast\nmerge arguments must be maps or nil\n",
+            "stopped\nextra\nvals requires 1 argument\ncontains? requires 2 arguments\n",
+            "select-keys requires exactly 2 arguments\ndissoc requires at least 1 argument\n",
+        ),
+    );
+}

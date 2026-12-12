@@ -35,8 +35,9 @@ pub use concurrency::{
     dlisp_channel_p,
 };
 pub use constructors::{
-    dlisp_cons, dlisp_make_bool, dlisp_make_closure, dlisp_make_cons, dlisp_make_float,
-    dlisp_make_int, dlisp_make_keyword, dlisp_make_nil, dlisp_make_string, dlisp_make_symbol,
+    dlisp_cons, dlisp_make_bool, dlisp_make_closure, dlisp_make_cons, dlisp_make_empty_list,
+    dlisp_make_float, dlisp_make_int, dlisp_make_keyword, dlisp_make_nil, dlisp_make_string,
+    dlisp_make_symbol,
 };
 pub use errors::{
     dlisp_error_p, dlisp_error_value, dlisp_make_error, dlisp_take_thrown, dlisp_throw,
@@ -55,7 +56,10 @@ pub use lists::{
     dlisp_append, dlisp_butlast, dlisp_car, dlisp_cdr, dlisp_drop, dlisp_flatten, dlisp_last,
     dlisp_reverse, dlisp_take, dlisp_vector_to_list,
 };
-pub use maps::{dlisp_keys, dlisp_make_map, dlisp_map_assoc, dlisp_map_get};
+pub use maps::{
+    dlisp_contains, dlisp_dissoc, dlisp_keys, dlisp_make_map, dlisp_map_assoc, dlisp_map_get,
+    dlisp_merge, dlisp_select_keys, dlisp_vals,
+};
 pub use predicates::{
     dlisp_is_empty, dlisp_keyword_p, dlisp_list_p, dlisp_map_p, dlisp_nil_p, dlisp_number_p,
     dlisp_string_p, dlisp_symbol_p, dlisp_type_of, dlisp_vector_p,

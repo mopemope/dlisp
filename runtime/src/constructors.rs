@@ -67,6 +67,21 @@ pub unsafe extern "C" fn dlisp_make_closure(
     }
 }
 
+/// Creates an empty list distinct from nil.
+#[unsafe(no_mangle)]
+pub extern "C" fn dlisp_make_empty_list() -> *mut DlispValue {
+    unsafe {
+        let ptr = dlisp_gc_malloc(std::mem::size_of::<DlispValue>()) as *mut DlispValue;
+        *ptr = DlispValue {
+            type_: ValueType::List,
+            payload: crate::value::ValuePayload {
+                list_val: std::ptr::null_mut(),
+            },
+        };
+        ptr
+    }
+}
+
 /// # Safety
 /// This function is unsafe because it dereferences raw pointers.
 /// The caller must ensure that `car` and `cdr` point to valid `DlispValue` structs.
@@ -97,6 +112,9 @@ pub unsafe extern "C" fn dlisp_cons(car: *mut DlispValue, cdr: *mut DlispValue) 
         }
 
         match (*cdr).type_ {
+            ValueType::List if (*cdr).payload.list_val.is_null() => {
+                dlisp_make_cons(car, dlisp_make_nil())
+            }
             ValueType::List | ValueType::Nil => dlisp_make_cons(car, cdr),
             _ => {
                 let tail = dlisp_make_cons(cdr, dlisp_make_nil());

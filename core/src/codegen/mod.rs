@@ -48,6 +48,11 @@ pub const COMPILED_BUILTINS: &[&str] = &[
     "hash-map",
     "assoc",
     "keys",
+    "vals",
+    "contains?",
+    "dissoc",
+    "merge",
+    "select-keys",
     "get",
     // strings / types
     "str",

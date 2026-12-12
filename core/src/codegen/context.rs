@@ -60,6 +60,14 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         Ok(self.builder.inst_results(call)[0])
     }
 
+    pub(super) fn make_empty_list(&mut self) -> IrValue {
+        let func = self
+            .module
+            .declare_func_in_func(self.builtins.funcs.dlisp_make_empty_list, self.builder.func);
+        let call = self.builder.ins().call(func, &[]);
+        self.builder.inst_results(call)[0]
+    }
+
     pub fn compile_expr(&mut self, val: &Value) -> Result<IrValue, String> {
         match val {
             Value::Integer(n) => {
@@ -442,7 +450,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             Value::Integer(_) | Value::String(_) => self.compile_expr(val),
             Value::List(list) => {
                 if list.is_empty() {
-                    return self.make_nil();
+                    return Ok(self.make_empty_list());
                 }
 
                 // (car . cdr)

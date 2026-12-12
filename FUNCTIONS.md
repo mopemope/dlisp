@@ -61,7 +61,7 @@ Vector:
 Map:
 - `hash-map`, `assoc`, `keys` — compiled(JIT/AOT)対応
 - `get` — Map / Vector の参照。キーが存在しない場合や、コレクションが nil または空リストの場合は省略可能な既定値を返す。全経路で利用可能
-- `dissoc`, `vals`, `contains?`, `merge`, `select-keys` — interpreter のみ
+- `dissoc`, `vals`, `contains?`, `merge`, `select-keys` — 全経路で利用可能
 
 String:
 - `string-length`, `substring`, `string-append`, `string-split`, `string-replace`, `string-upper`, `string-lower`, `string-trim`, `string-trim-left`, `string-trim-right`, `string-starts-with?`, `string-ends-with?`, `string-contains?`, `string-index-of`, `string->number`, `number->string`, `char-at`

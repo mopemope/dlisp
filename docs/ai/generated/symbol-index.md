@@ -78,11 +78,11 @@ Registered into the default environment.
 - `close [compiled]` — core/src/builtins/mod.rs:246
 - `conj [compiled]` — core/src/builtins/mod.rs:114
 - `cons [compiled]` — core/src/builtins/mod.rs:99
-- `contains?` — core/src/builtins/mod.rs:123
+- `contains? [compiled]` — core/src/builtins/mod.rs:123
 - `count [compiled]` — core/src/builtins/mod.rs:113
 - `cwd [compiled]` — core/src/builtins/mod.rs:83
 - `deref [compiled]` — core/src/builtins/mod.rs:252
-- `dissoc` — core/src/builtins/mod.rs:120
+- `dissoc [compiled]` — core/src/builtins/mod.rs:120
 - `drop [compiled]` — core/src/builtins/mod.rs:107
 - `empty? [compiled]` — core/src/builtins/mod.rs:207
 - `error? [compiled]` — core/src/builtins/mod.rs:206
@@ -104,7 +104,7 @@ Registered into the default environment.
 - `list? [compiled]` — core/src/builtins/mod.rs:208
 - `map? [compiled]` — core/src/builtins/mod.rs:229
 - `max` — core/src/builtins/mod.rs:48
-- `merge` — core/src/builtins/mod.rs:124
+- `merge [compiled]` — core/src/builtins/mod.rs:124
 - `min` — core/src/builtins/mod.rs:49
 - `mod [compiled]` — core/src/builtins/mod.rs:39
 - `nil? [compiled]` — core/src/builtins/mod.rs:205
@@ -127,7 +127,7 @@ Registered into the default environment.
 - `str [compiled]` — core/src/builtins/mod.rs:134
 - `take [compiled]` — core/src/builtins/mod.rs:106
 - `type-of [compiled]` — core/src/builtins/mod.rs:230
-- `vals` — core/src/builtins/mod.rs:122
+- `vals [compiled]` — core/src/builtins/mod.rs:122
 - `vector [compiled]` — core/src/builtins/mod.rs:111
 - `write-file` — core/src/builtins/mod.rs:67
 - `zip` — core/src/builtins/mod.rs:108
@@ -137,15 +137,15 @@ Registered into the default environment.
 `extern "C"` symbols linked by JIT/AOT codegen.
 
 - `dlisp_add` — runtime/src/arith.rs:71
-- `dlisp_append` — runtime/src/lists.rs:101
+- `dlisp_append` — runtime/src/lists.rs:88
 - `dlisp_args` — runtime/src/sys.rs:93
 - `dlisp_atom_deref` — runtime/src/concurrency.rs:355
 - `dlisp_atom_new` — runtime/src/concurrency.rs:340
 - `dlisp_atom_p` — runtime/src/concurrency.rs:395
 - `dlisp_atom_reset` — runtime/src/concurrency.rs:370
-- `dlisp_butlast` — runtime/src/lists.rs:186
+- `dlisp_butlast` — runtime/src/lists.rs:173
 - `dlisp_car` — runtime/src/lists.rs:8
-- `dlisp_cdr` — runtime/src/lists.rs:29
+- `dlisp_cdr` — runtime/src/lists.rs:16
 - `dlisp_chan_close` — runtime/src/concurrency.rs:323
 - `dlisp_chan_new` — runtime/src/concurrency.rs:141
 - `dlisp_chan_poll` — runtime/src/concurrency.rs:295
@@ -154,13 +154,15 @@ Registered into the default environment.
 - `dlisp_chan_try_recv` — runtime/src/concurrency.rs:199
 - `dlisp_channel_p` — runtime/src/concurrency.rs:388
 - `dlisp_char_at` — runtime/src/strings.rs:349
-- `dlisp_conj` — runtime/src/collections.rs:63
-- `dlisp_cons` — runtime/src/constructors.rs:93
+- `dlisp_conj` — runtime/src/collections.rs:35
+- `dlisp_cons` — runtime/src/constructors.rs:108
+- `dlisp_contains` — runtime/src/maps.rs:251
 - `dlisp_cwd` — runtime/src/sys.rs:58
 - `dlisp_delete_file` — runtime/src/io.rs:97
+- `dlisp_dissoc` — runtime/src/maps.rs:271
 - `dlisp_div` — runtime/src/arith.rs:92
-- `dlisp_drop` — runtime/src/lists.rs:333
-- `dlisp_eq` — runtime/src/cmp.rs:82
+- `dlisp_drop` — runtime/src/lists.rs:320
+- `dlisp_eq` — runtime/src/cmp.rs:149
 - `dlisp_error_p` — runtime/src/errors.rs:92
 - `dlisp_error_value` — runtime/src/errors.rs:104
 - `dlisp_every` — runtime/src/higher_order.rs:226
@@ -168,45 +170,47 @@ Registered into the default environment.
 - `dlisp_file_exists` — runtime/src/io.rs:22
 - `dlisp_filter` — runtime/src/higher_order.rs:111
 - `dlisp_find` — runtime/src/higher_order.rs:266
-- `dlisp_flatten` — runtime/src/lists.rs:269
+- `dlisp_flatten` — runtime/src/lists.rs:256
 - `dlisp_for_each` — runtime/src/higher_order.rs:304
 - `dlisp_gc_init` — runtime/src/gc.rs:30
 - `dlisp_gc_malloc` — runtime/src/gc.rs:40
 - `dlisp_get` — runtime/src/collections.rs:10
 - `dlisp_getenv` — runtime/src/sys.rs:8
-- `dlisp_gt` — runtime/src/cmp.rs:24
-- `dlisp_gte` — runtime/src/cmp.rs:170
+- `dlisp_gt` — runtime/src/cmp.rs:91
+- `dlisp_gte` — runtime/src/cmp.rs:157
 - `dlisp_is_dir` — runtime/src/io.rs:53
 - `dlisp_is_empty` — runtime/src/predicates.rs:73
 - `dlisp_is_file` — runtime/src/io.rs:60
-- `dlisp_is_truthy` — runtime/src/cmp.rs:244
-- `dlisp_keys` — runtime/src/maps.rs:208
+- `dlisp_is_truthy` — runtime/src/cmp.rs:231
+- `dlisp_keys` — runtime/src/maps.rs:231
 - `dlisp_keyword_p` — runtime/src/predicates.rs:52
-- `dlisp_last` — runtime/src/lists.rs:161
+- `dlisp_last` — runtime/src/lists.rs:148
 - `dlisp_list_dir` — runtime/src/io.rs:67
 - `dlisp_list_p` — runtime/src/predicates.rs:16
-- `dlisp_lt` — runtime/src/cmp.rs:53
-- `dlisp_lte` — runtime/src/cmp.rs:201
+- `dlisp_lt` — runtime/src/cmp.rs:120
+- `dlisp_lte` — runtime/src/cmp.rs:188
 - `dlisp_main` — runtime/src/task.rs:78
-- `dlisp_make_bool` — runtime/src/constructors.rs:119
+- `dlisp_make_bool` — runtime/src/constructors.rs:137
 - `dlisp_make_closure` — runtime/src/constructors.rs:54
-- `dlisp_make_cons` — runtime/src/constructors.rs:74
+- `dlisp_make_cons` — runtime/src/constructors.rs:89
+- `dlisp_make_empty_list` — runtime/src/constructors.rs:72
 - `dlisp_make_error` — runtime/src/errors.rs:79
-- `dlisp_make_float` — runtime/src/constructors.rs:110
+- `dlisp_make_float` — runtime/src/constructors.rs:128
 - `dlisp_make_int` — runtime/src/constructors.rs:7
 - `dlisp_make_keyword` — runtime/src/constructors.rs:31
-- `dlisp_make_map` — runtime/src/maps.rs:13
-- `dlisp_make_nil` — runtime/src/constructors.rs:128
+- `dlisp_make_map` — runtime/src/maps.rs:19
+- `dlisp_make_nil` — runtime/src/constructors.rs:146
 - `dlisp_make_string` — runtime/src/constructors.rs:19
 - `dlisp_make_symbol` — runtime/src/constructors.rs:43
 - `dlisp_make_vector` — runtime/src/vectors.rs:7
 - `dlisp_map` — runtime/src/higher_order.rs:72
-- `dlisp_map_assoc` — runtime/src/maps.rs:98
-- `dlisp_map_get` — runtime/src/maps.rs:163
+- `dlisp_map_assoc` — runtime/src/maps.rs:158
+- `dlisp_map_get` — runtime/src/maps.rs:189
 - `dlisp_map_p` — runtime/src/predicates.rs:66
+- `dlisp_merge` — runtime/src/maps.rs:303
 - `dlisp_mod` — runtime/src/arith.rs:99
 - `dlisp_mul` — runtime/src/arith.rs:85
-- `dlisp_neq` — runtime/src/cmp.rs:232
+- `dlisp_neq` — runtime/src/cmp.rs:219
 - `dlisp_nil_p` — runtime/src/predicates.rs:9
 - `dlisp_number_p` — runtime/src/predicates.rs:27
 - `dlisp_number_to_string` — runtime/src/strings.rs:329
@@ -214,7 +218,8 @@ Registered into the default environment.
 - `dlisp_read_file` — runtime/src/io.rs:121
 - `dlisp_reduce` — runtime/src/higher_order.rs:151
 - `dlisp_require_number` — runtime/src/arith.rs:60
-- `dlisp_reverse` — runtime/src/lists.rs:130
+- `dlisp_reverse` — runtime/src/lists.rs:117
+- `dlisp_select_keys` — runtime/src/maps.rs:326
 - `dlisp_set_cwd` — runtime/src/sys.rs:74
 - `dlisp_setenv` — runtime/src/sys.rs:30
 - `dlisp_sh` — runtime/src/os.rs:24
@@ -240,18 +245,19 @@ Registered into the default environment.
 - `dlisp_sub` — runtime/src/arith.rs:78
 - `dlisp_substring` — runtime/src/strings.rs:65
 - `dlisp_symbol_p` — runtime/src/predicates.rs:45
-- `dlisp_take` — runtime/src/lists.rs:298
+- `dlisp_take` — runtime/src/lists.rs:285
 - `dlisp_take_thrown` — runtime/src/errors.rs:59
 - `dlisp_throw` — runtime/src/errors.rs:67
 - `dlisp_throw_sentinel` — runtime/src/errors.rs:47
 - `dlisp_thrown_pending` — runtime/src/errors.rs:53
-- `dlisp_type_of` — runtime/src/predicates.rs:103
-- `dlisp_vector_copy` — runtime/src/vectors.rs:184
-- `dlisp_vector_count` — runtime/src/vectors.rs:147
+- `dlisp_type_of` — runtime/src/predicates.rs:101
+- `dlisp_vals` — runtime/src/maps.rs:238
+- `dlisp_vector_copy` — runtime/src/vectors.rs:191
+- `dlisp_vector_count` — runtime/src/vectors.rs:154
 - `dlisp_vector_get` — runtime/src/vectors.rs:92
 - `dlisp_vector_p` — runtime/src/predicates.rs:59
 - `dlisp_vector_push` — runtime/src/vectors.rs:32
-- `dlisp_vector_to_list` — runtime/src/lists.rs:247
+- `dlisp_vector_to_list` — runtime/src/lists.rs:234
 
 ## Bundled stdlib
 
@@ -260,27 +266,27 @@ Lisp-level definitions loaded by `(require "core")`.
 - `->` — stdlib/src/core.lisp:47 (defmacro)
 - `->>` — stdlib/src/core.lisp:53 (defmacro)
 - `as->` — stdlib/src/core.lisp:59 (defmacro)
-- `assoc-in` — stdlib/src/core.lisp:168 (defun)
-- `assoc-in-at` — stdlib/src/core.lisp:161 (defun)
+- `assoc-in` — stdlib/src/core.lisp:165 (defun)
+- `assoc-in-at` — stdlib/src/core.lisp:158 (defun)
 - `constantly` — stdlib/src/core.lisp:10 (defun)
 - `dec` — stdlib/src/core.lisp:4 (defun)
 - `distinct` — stdlib/src/core.lisp:113 (defun)
 - `empty-list?` — stdlib/src/core.lisp:28 (defun)
 - `frequencies` — stdlib/src/core.lisp:121 (defun)
-- `get-in` — stdlib/src/core.lisp:157 (defun)
-- `get-in-at` — stdlib/src/core.lisp:148 (defun)
+- `get-in` — stdlib/src/core.lisp:154 (defun)
+- `get-in-at` — stdlib/src/core.lisp:145 (defun)
 - `group-by` — stdlib/src/core.lisp:128 (defun)
 - `identity` — stdlib/src/core.lisp:7 (defun)
 - `inc` — stdlib/src/core.lisp:1 (defun)
-- `interleave` — stdlib/src/core.lisp:190 (defun)
-- `match` — stdlib/src/core.lisp:241 (defmacro)
-- `match-guard-split` — stdlib/src/core.lisp:213 (defun)
-- `match-literal-pattern?` — stdlib/src/core.lisp:199 (defun)
-- `match-rest-index` — stdlib/src/core.lisp:207 (defun)
+- `interleave` — stdlib/src/core.lisp:187 (defun)
+- `match` — stdlib/src/core.lisp:238 (defmacro)
+- `match-guard-split` — stdlib/src/core.lisp:210 (defun)
+- `match-literal-pattern?` — stdlib/src/core.lisp:196 (defun)
+- `match-rest-index` — stdlib/src/core.lisp:204 (defun)
 - `member?` — stdlib/src/core.lisp:109 (defun)
-- `merge-with` — stdlib/src/core.lisp:138 (defun)
+- `merge-with` — stdlib/src/core.lisp:136 (defun)
 - `negative?` — stdlib/src/core.lisp:25 (defun)
-- `partition` — stdlib/src/core.lisp:183 (defun)
+- `partition` — stdlib/src/core.lisp:180 (defun)
 - `positive?` — stdlib/src/core.lisp:22 (defun)
 - `range` — stdlib/src/core.lisp:97 (defun)
 - `range-build` — stdlib/src/core.lisp:85 (defun)
@@ -290,7 +296,7 @@ Lisp-level definitions loaded by `(require "core")`.
 - `third` — stdlib/src/core.lisp:16 (defun)
 - `thread-first-step` — stdlib/src/core.lisp:37 (defun)
 - `thread-last-step` — stdlib/src/core.lisp:42 (defun)
-- `update-in` — stdlib/src/core.lisp:179 (defun)
-- `update-in-at` — stdlib/src/core.lisp:172 (defun)
+- `update-in` — stdlib/src/core.lisp:176 (defun)
+- `update-in-at` — stdlib/src/core.lisp:169 (defun)
 - `when-let` — stdlib/src/core.lisp:31 (defmacro)
 - `zero?` — stdlib/src/core.lisp:19 (defun)

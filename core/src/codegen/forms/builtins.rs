@@ -71,6 +71,13 @@ pub fn compile_builtin<M: Module>(
         "assoc" => compile_assoc(ctx, list),
         "get" => compile_get(ctx, list),
         "keys" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_keys, false),
+        "vals" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_vals),
+        "contains?" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_contains),
+        "dissoc" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_dissoc),
+        "merge" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_merge),
+        "select-keys" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_select_keys)
+        }
         // Phase 2
         "/" => compile_numeric_arithmetic(ctx, op, list, ctx.builtins.funcs.dlisp_div),
         "%" => {
@@ -117,7 +124,12 @@ pub fn compile_builtin<M: Module>(
         "set-cwd" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_set_cwd, false),
         "args" => compile_nullary(ctx, op, list, ctx.builtins.funcs.dlisp_args),
         "exit" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_exit, false),
-        "sh" => compile_variadic_list_call(ctx, op, list, ctx.builtins.funcs.dlisp_sh),
+        "sh" => {
+            if list.len() < 2 {
+                return Err("sh requires at least 1 argument".to_string());
+            }
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_sh)
+        }
         // Compiled list helpers
         "reverse" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_reverse, false),
         "last" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_last, false),
@@ -201,6 +213,9 @@ fn compile_list_builtin<M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
     list: &[Value],
 ) -> Result<IrValue, String> {
+    if list.len() == 1 {
+        return Ok(ctx.make_empty_list());
+    }
     let mut current = ctx.make_nil()?;
     let cons_func = ctx
         .module
@@ -247,41 +262,12 @@ fn compile_not<M: Module>(
 
 fn compile_variadic_list_call<M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
-    _op: &str,
     list: &[Value],
     func_id: FuncId,
 ) -> Result<IrValue, String> {
-    if list.len() < 2 {
-        return Err(format!("{} requires at least 1 argument", _op));
-    }
-    // evaluate all arguments and form a Lisp list
-    // (cons arg1 (cons arg2 ... nil))
-    let local_nil_func = ctx
-        .module
-        .declare_func_in_func(ctx.builtins.funcs.dlisp_make_nil, ctx.builder.func);
-    let nil_call = ctx.builder.ins().call(local_nil_func, &[]);
-    let mut current_list = ctx.builder.inst_results(nil_call)[0];
-
-    let local_cons_func = ctx
-        .module
-        .declare_func_in_func(ctx.builtins.funcs.dlisp_make_cons, ctx.builder.func);
-
-    // Evaluate left to right before constructing the list backwards.
-    let mut values = Vec::new();
-    for arg in &list[1..] {
-        values.push(ctx.compile_expr(arg)?);
-        ensure_open_block(ctx);
-    }
-    for arg_val in values.into_iter().rev() {
-        let cons_call = ctx
-            .builder
-            .ins()
-            .call(local_cons_func, &[arg_val, current_list]);
-        current_list = ctx.builder.inst_results(cons_call)[0];
-    }
-
+    let args = compile_list_builtin(ctx, list)?;
     let local_func = ctx.module.declare_func_in_func(func_id, ctx.builder.func);
-    let call = ctx.builder.ins().call(local_func, &[current_list]);
+    let call = ctx.builder.ins().call(local_func, &[args]);
     let result = ctx.builder.inst_results(call)[0];
     ctx.escape_on_thrown(result)
 }
@@ -321,7 +307,13 @@ fn compile_unary<M: Module>(
         let result = ctx.builder.inst_results(call)[0];
         if matches!(
             op,
-            "read-file" | "file-exists?" | "is-dir?" | "is-file?" | "list-dir" | "delete-file"
+            "keys"
+                | "read-file"
+                | "file-exists?"
+                | "is-dir?"
+                | "is-file?"
+                | "list-dir"
+                | "delete-file"
         ) {
             ctx.escape_on_thrown(result)
         } else {
@@ -617,14 +609,18 @@ fn compile_assoc<M: Module>(
         return Err("assoc requires 3 arguments (map key value)".to_string());
     }
     let map_val = ctx.compile_expr(&list[1])?;
+    ensure_open_block(ctx);
     let key_val = ctx.compile_expr(&list[2])?;
+    ensure_open_block(ctx);
     let val_val = ctx.compile_expr(&list[3])?;
+    ensure_open_block(ctx);
 
     let func = ctx
         .module
         .declare_func_in_func(ctx.builtins.funcs.dlisp_map_assoc, ctx.builder.func);
     let call = ctx.builder.ins().call(func, &[map_val, key_val, val_val]);
-    Ok(ctx.builder.inst_results(call)[0])
+    let result = ctx.builder.inst_results(call)[0];
+    ctx.escape_on_thrown(result)
 }
 
 fn compile_get<M: Module>(

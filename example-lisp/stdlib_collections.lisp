@@ -11,6 +11,8 @@
   (print (get (merge-with (lambda (x y) (+ x y)) {:a 1 :b 2} {:b 10 :c 3}) :b))
   (print (get-in {:db {:host "localhost" :port 5432}} [:db :port]))
   (print (get-in {:db {:host "localhost"}} [:db :user]))
+  (print (get (merge-with (lambda (x y) (list x y)) {:k :dlisp-missing} {:k 1}) :k))
+  (print (get-in {:k [nil :dlisp-missing]} [:k 1]))
   (print (get (assoc-in {} [:server :retries] 3) :server))
   (print (update-in {:count 41} [:count] inc))
   ;; partition / interleave

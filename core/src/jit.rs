@@ -51,6 +51,18 @@ impl Default for JIT {
             dlisp_runtime::dlisp_map_assoc as *const u8,
         );
         builder.symbol("dlisp_map_get", dlisp_runtime::dlisp_map_get as *const u8);
+        builder.symbol("dlisp_vals", dlisp_runtime::dlisp_vals as *const u8);
+        builder.symbol("dlisp_contains", dlisp_runtime::dlisp_contains as *const u8);
+        builder.symbol("dlisp_dissoc", dlisp_runtime::dlisp_dissoc as *const u8);
+        builder.symbol("dlisp_merge", dlisp_runtime::dlisp_merge as *const u8);
+        builder.symbol(
+            "dlisp_select_keys",
+            dlisp_runtime::dlisp_select_keys as *const u8,
+        );
+        builder.symbol(
+            "dlisp_make_empty_list",
+            dlisp_runtime::dlisp_make_empty_list as *const u8,
+        );
         builder.symbol("dlisp_keys", dlisp_runtime::dlisp_keys as *const u8);
         builder.symbol("dlisp_get", dlisp_runtime::dlisp_get as *const u8);
         builder.symbol("dlisp_car", dlisp_runtime::dlisp_car as *const u8);

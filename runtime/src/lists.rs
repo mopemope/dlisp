@@ -6,20 +6,7 @@ use crate::value::{DlispValue, ValueType};
 /// The caller must ensure that `list` points to a valid `DlispValue` struct.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_car(list: *mut DlispValue) -> *mut DlispValue {
-    unsafe {
-        if list.is_null() {
-            return dlisp_make_nil();
-        }
-        let val = *list;
-        if val.type_ != ValueType::List {
-            if val.type_ == ValueType::Nil {
-                return dlisp_make_nil();
-            }
-            return dlisp_make_nil();
-        }
-        let list_data = *val.payload.list_val;
-        list_data.car
-    }
+    unsafe { list_cell(list).map_or_else(|| dlisp_make_nil(), |(car, _)| car) }
 }
 
 /// # Safety
@@ -27,20 +14,7 @@ pub unsafe extern "C" fn dlisp_car(list: *mut DlispValue) -> *mut DlispValue {
 /// The caller must ensure that `list` points to a valid `DlispValue` struct.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_cdr(list: *mut DlispValue) -> *mut DlispValue {
-    unsafe {
-        if list.is_null() {
-            return dlisp_make_nil();
-        }
-        let val = *list;
-        if val.type_ != ValueType::List {
-            if val.type_ == ValueType::Nil {
-                return dlisp_make_nil();
-            }
-            return dlisp_make_nil();
-        }
-        let list_data = *val.payload.list_val;
-        list_data.cdr
-    }
+    unsafe { list_cell(list).map_or_else(|| dlisp_make_nil(), |(_, cdr)| cdr) }
 }
 
 // --- Compiled list helpers (used by JIT/AOT codegen) ---
@@ -55,6 +29,19 @@ pub(crate) unsafe fn build_list(elems: &[*mut DlispValue]) -> *mut DlispValue {
             acc = dlisp_make_cons(*e, acc);
         }
         acc
+    }
+}
+
+pub(crate) unsafe fn list_cell(
+    list: *mut DlispValue,
+) -> Option<(*mut DlispValue, *mut DlispValue)> {
+    unsafe {
+        let val = list.as_ref()?;
+        if val.type_ != ValueType::List {
+            return None;
+        }
+        let cell = val.payload.list_val.as_ref()?;
+        Some((cell.car, cell.cdr))
     }
 }
 

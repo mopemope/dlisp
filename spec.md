@@ -93,9 +93,14 @@
 ## コレクションと高階操作
 - List、Vector、Map を扱う builtins がある
 - `(get collection key [default])` は Map のキーや Vector の 0 始まりの整数インデックスを参照する。キーがなければ既定値を返す。Vector の負数、整数以外、範囲外のキーと、コレクションが `nil` または空リストの場合にも既定値を返す。既定値の省略時は `nil`。取得した要素が `nil` ならそのまま返す。空でない List など、対応外の型のコレクションには `nil` を返す
+- Map のキー比較は型を区別する。List、Vector、Map は内部の値までこの規則で比較する。`=` は Map のキーを同じ規則で比較し、対応する値には通常の数値・構造比較を適用する
+- `(contains? m key)` は Map のキーが存在すれば、値が `nil` でも `true` を返す。Vector には範囲内の整数インデックスを受け付け、その他の型には `false` を返す
+- `(vals m)` は値のリストを返す。Map の列挙順は保証しない。`nil` と空 Map には空リストを返す
+- `(dissoc m &rest keys)` は指定したキーを取り除いた Map を返す。第一引数が Map 以外の場合は第一引数を返す。`(merge &rest maps)` は後の Map の値を優先し、`nil` を空 Map として扱う。`(merge)` は空 Map を返す
+- `(select-keys m keys)` は List または Vector に指定された存在するキーだけを残す。第一引数が `nil` の場合は `nil` を返し、キーの指定が `nil` の場合は空 Map を返す。これらの Map 操作は入力を変更せず、引数を左から右へ評価する。不正な引数は全経路で捕捉可能なエラーになる
 - `(nth collection index)` は List または Vector を 0 始まりの整数インデックスで参照し、範囲外や `nil` のコレクションには `nil` を返す。負数や整数以外のインデックス、対応外のコレクション型は `try` で捕捉できる。空リストをインデックスに渡した場合はエラーメッセージに `nil` と表示する。これらの規則は interpreter / JIT / AOT で共通
 - `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`, `map-indexed`, `update`, `map-keys`, `map-vals` は current evaluator の評価規則に乗る special form として登録されている
-- `(require "core")` の stdlib は Clojure 風のヘルパーを提供する: `member?`, `distinct`, `frequencies`, `group-by`, `merge-with`(2 map), `get-in`, `assoc-in`, `update-in`(unary f、パスは vector), `partition`, `interleave`。これらは Lisp 実装で、interpreter / JIT / AOT 全経路で compile される
+- `(require "core")` の stdlib は Clojure 風のヘルパーを提供する: `member?`, `distinct`, `frequencies`, `group-by`, `merge-with`(2 map), `get-in`, `assoc-in`, `update-in`(unary f、パスは vector), `partition`, `interleave`。これらは Lisp 実装で、interpreter / JIT / AOT 全経路で compile される。`merge-with` は値が `nil` のキーも衝突として扱い、`get-in` はパスが存在すれば格納値をそのまま返す
 
 ## 並行実行
 - `spawn` は別タスクで関数適用を走らせる。`(spawn f arg...)` は zero-arg thunk に lower される

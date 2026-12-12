@@ -876,3 +876,76 @@ async fn test_jit_hof_throw_paths_match_interpreter() {
         assert_eq!(result, Value::Integer(1));
     }
 }
+
+#[tokio::test]
+async fn test_maps_interpreter_and_jit_paths() {
+    let source = r#"
+        (defun map-probe ()
+          (let ((m (hash-map true nil false :false nil :nil [1] :vector [1.0] :float
+                             (list) :empty-list '(a) :list {:x nil} :map)))
+            [(= true true) (= true false) (= {:x nil} {:x nil})
+             (= {:x nil} {:y nil}) (= {:x 1} {:x 1.0}) (= {1 :x} {1.0 :x})
+             (get m true :absent) (get m false :absent) (get m nil :absent)
+             (get m [1] :absent) (get m [1.0] :absent) (get m (list) :absent)
+             (get m '(a) :absent) (get m {:x nil} :absent)
+             (get (hash-map (hash-map :a 1 :b nil) :value) (hash-map :b nil :a 1) :absent)
+             (get (hash-map {:a 1} :int) {:a 1.0} :absent)
+             (get (hash-map 0.0 :positive -0.0 :negative) -0.0 :absent)
+             (contains? m true) (contains? m [1.0]) (contains? m :missing)
+             (contains? [nil] 0) (contains? [nil] 0.0)
+             (contains? [nil] -1) (contains? [nil] 1)
+             (contains? nil 0) (contains? '(1) 0)
+             (vals nil) (vals {}) (vals {:x nil}) (cdr (conj (vals nil) :x))
+             (= (dissoc m true nil [1] :absent) (dissoc m [1] nil true))
+             (contains? (dissoc m [1]) [1]) (contains? m [1])
+             (= (dissoc m) m) (dissoc nil :x) (dissoc 9 :x)
+             (= (merge) {}) (= (merge nil nil) {})
+             (= (merge m nil {true :overwritten} {true nil :new 1})
+                (assoc (assoc m true nil) :new 1))
+             (= (select-keys m [true :missing true [1.0]]) (hash-map true nil [1.0] :float))
+             (= (select-keys m (list nil [1])) (hash-map nil :nil [1] :vector))
+             (= (select-keys m nil) {}) (= (select-keys m (list)) {}) (select-keys nil 1)
+             (try (vals 1) (catch e (error-value e)))
+             (try (merge {} 1) (catch e (error-value e)))
+             (try (select-keys 1 []) (catch e (error-value e)))
+             (try (select-keys {} 1) (catch e (error-value e)))]))
+    "#;
+    let expected = parse(
+        r#"
+        [true false true false true false
+         nil :false :nil :vector :float :empty-list :list :map :value :absent :negative
+         true true false true false false false false false
+         () () (nil) nil
+         true false true true nil 9
+         true true true true true true true nil
+         "vals requires a map argument"
+         "merge arguments must be maps or nil"
+         "select-keys first argument must be a map or nil"
+         "select-keys second argument must be a list, vector or nil"]
+    "#,
+    )
+    .unwrap()
+    .remove(0);
+    for compiled in [false, true] {
+        let mut env = default_env();
+        let mut interpreter = Interpreter::new();
+        for form in parse(source).unwrap() {
+            interpreter.eval(form, &mut env).await.unwrap();
+        }
+        let mut function = env.borrow().get("map-probe").unwrap();
+        let Value::UserFunc { jit_code, .. } = &mut function else {
+            panic!("map-probe must be a user function");
+        };
+        if compiled {
+            assert!(jit_code.is_some(), "map-probe must compile");
+        } else {
+            *jit_code = None;
+            env.borrow_mut().set("map-probe".into(), function);
+        }
+        let result = interpreter
+            .eval(parse("(map-probe)").unwrap().remove(0), &mut env)
+            .await
+            .unwrap();
+        assert_eq!(result, expected, "compiled={compiled}");
+    }
+}
