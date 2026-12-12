@@ -98,6 +98,20 @@ fn run_case_in_modes(body: &str, expected: &str, status: i32, modes: &[&str]) {
 }
 
 #[test]
+fn recv_delivers_nil_on_an_open_channel() {
+    run_case(
+        "(let ((ch (chan)))
+           (print (send ch nil))
+           (print (recv ch))
+           (send ch nil)
+           (send ch 42)
+           (close ch)
+           (print [(recv ch) (recv ch) (recv ch)]))",
+        "true\nnil\n[nil 42 nil]\n",
+    );
+}
+
+#[test]
 fn argument_throws_stop_arithmetic_and_sh_without_running_later_arguments() {
     run_case(
         r#"(try (% (throw "first") (progn (print "never") 1))
