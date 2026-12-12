@@ -92,6 +92,8 @@
 
 ## コレクションと高階操作
 - List、Vector、Map を扱う builtins がある
+- `(get collection key [default])` は Map のキーや Vector の 0 始まりの整数インデックスを参照する。キーがなければ既定値を返す。Vector の負数、整数以外、範囲外のキーと、コレクションが `nil` の場合にも既定値を返す。既定値の省略時は `nil`。取得した要素が `nil` ならそのまま返す。List を含むほかの型のコレクションには `nil` を返す
+- `(nth collection index)` は List または Vector を 0 始まりの整数インデックスで参照し、範囲外や `nil` のコレクションには `nil` を返す。負数や整数以外のインデックス、対応外のコレクション型は `try` で捕捉できる。これらの規則は interpreter / JIT / AOT で共通
 - `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`, `map-indexed`, `update`, `map-keys`, `map-vals` は current evaluator の評価規則に乗る special form として登録されている
 - `(require "core")` の stdlib は Clojure 風のヘルパーを提供する: `member?`, `distinct`, `frequencies`, `group-by`, `merge-with`(2 map), `get-in`, `assoc-in`, `update-in`(unary f、パスは vector), `partition`, `interleave`。これらは Lisp 実装で、interpreter / JIT / AOT 全経路で compile される
 

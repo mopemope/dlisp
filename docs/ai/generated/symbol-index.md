@@ -154,7 +154,7 @@ Registered into the default environment.
 - `dlisp_chan_try_recv` — runtime/src/concurrency.rs:199
 - `dlisp_channel_p` — runtime/src/concurrency.rs:388
 - `dlisp_char_at` — runtime/src/strings.rs:349
-- `dlisp_conj` — runtime/src/collections.rs:61
+- `dlisp_conj` — runtime/src/collections.rs:63
 - `dlisp_cons` — runtime/src/constructors.rs:93
 - `dlisp_cwd` — runtime/src/sys.rs:58
 - `dlisp_delete_file` — runtime/src/io.rs:97
@@ -199,7 +199,7 @@ Registered into the default environment.
 - `dlisp_make_nil` — runtime/src/constructors.rs:128
 - `dlisp_make_string` — runtime/src/constructors.rs:19
 - `dlisp_make_symbol` — runtime/src/constructors.rs:43
-- `dlisp_make_vector` — runtime/src/vectors.rs:5
+- `dlisp_make_vector` — runtime/src/vectors.rs:7
 - `dlisp_map` — runtime/src/higher_order.rs:72
 - `dlisp_map_assoc` — runtime/src/maps.rs:98
 - `dlisp_map_get` — runtime/src/maps.rs:163
@@ -210,7 +210,7 @@ Registered into the default environment.
 - `dlisp_nil_p` — runtime/src/predicates.rs:9
 - `dlisp_number_p` — runtime/src/predicates.rs:27
 - `dlisp_number_to_string` — runtime/src/strings.rs:329
-- `dlisp_print` — runtime/src/print.rs:10
+- `dlisp_print` — runtime/src/print.rs:11
 - `dlisp_read_file` — runtime/src/io.rs:121
 - `dlisp_reduce` — runtime/src/higher_order.rs:151
 - `dlisp_require_number` — runtime/src/arith.rs:60
@@ -246,11 +246,11 @@ Registered into the default environment.
 - `dlisp_throw_sentinel` — runtime/src/errors.rs:47
 - `dlisp_thrown_pending` — runtime/src/errors.rs:53
 - `dlisp_type_of` — runtime/src/predicates.rs:103
-- `dlisp_vector_copy` — runtime/src/vectors.rs:182
-- `dlisp_vector_count` — runtime/src/vectors.rs:145
-- `dlisp_vector_get` — runtime/src/vectors.rs:74
+- `dlisp_vector_copy` — runtime/src/vectors.rs:184
+- `dlisp_vector_count` — runtime/src/vectors.rs:147
+- `dlisp_vector_get` — runtime/src/vectors.rs:92
 - `dlisp_vector_p` — runtime/src/predicates.rs:59
-- `dlisp_vector_push` — runtime/src/vectors.rs:30
+- `dlisp_vector_push` — runtime/src/vectors.rs:32
 - `dlisp_vector_to_list` — runtime/src/lists.rs:247
 
 ## Bundled stdlib

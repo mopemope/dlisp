@@ -128,6 +128,79 @@ async fn test_jit_nth_supports_lists() {
 }
 
 #[tokio::test]
+async fn test_collection_lookup_interpreter_and_jit_paths() {
+    for compiled in [false, true] {
+        let mut env = default_env();
+        let mut interpreter = Interpreter::new();
+        let code = r#"
+            (defun lookup-probe ()
+              [(get [1] 2 99)
+               (get [1] -1 99)
+               (get [1] :key 99)
+               (get [nil] 0 99)
+               (nth nil 0)
+               (nth [1] 2)
+               (nth (list 1) 2)
+               (try (nth [1] -1) (catch e (error-value e)))
+               (try (nth [1] ["key"]) (catch e (error-value e)))
+               (try (nth 42 0) (catch e (error-value e)))])
+            (defun failing-nth (counter)
+              (reset! counter (+ (deref counter) 1))
+              (nth [1] -1)
+              (reset! counter 100))
+        "#;
+        for form in parse(code).unwrap() {
+            interpreter.eval(form, &mut env).await.unwrap();
+        }
+        for name in ["lookup-probe", "failing-nth"] {
+            let mut function = env.borrow().get(name).expect("fixture missing");
+            let Value::UserFunc { jit_code, .. } = &mut function else {
+                panic!("{name} must be a user function");
+            };
+            assert!(jit_code.is_some(), "{name} must compile");
+            if !compiled {
+                *jit_code = None;
+                env.borrow_mut().set(name.to_string(), function);
+            }
+        }
+        let result = interpreter
+            .eval(parse("(lookup-probe)").unwrap().remove(0), &mut env)
+            .await
+            .unwrap();
+        assert_eq!(
+            result,
+            Value::Vector(vec![
+                Value::Integer(99),
+                Value::Integer(99),
+                Value::Integer(99),
+                Value::Nil,
+                Value::Nil,
+                Value::Nil,
+                Value::Nil,
+                Value::String("nth: index cannot be negative".into()),
+                Value::String("nth: index must be integer, got [key]".into()),
+                Value::String("nth: expected collection, got 42".into()),
+            ])
+        );
+
+        let source = r#"
+            (let ((counter (atom 0)))
+              [(try (failing-nth counter) (catch e (error-value e)))
+               (deref counter)])
+        "#;
+        let form = parse(source).unwrap().remove(0);
+        let result = interpreter.eval(form, &mut env).await.unwrap();
+        assert_eq!(
+            result,
+            Value::Vector(vec![
+                Value::String("nth: index cannot be negative".into()),
+                Value::Integer(1),
+            ])
+        );
+    }
+}
+
+#[tokio::test]
 async fn test_jit_higher_order_supports_vectors() {
     // map preserves vector shape
     assert_eq!(

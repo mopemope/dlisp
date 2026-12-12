@@ -95,6 +95,67 @@ fn uncaught_runtime_errors_exit_one_without_panicking() {
 }
 
 #[test]
+fn collection_get_uses_default_only_for_missing_entries() {
+    run_case(
+        r#"(print (get [1] 2 99))
+           (print (get [1] -1 99))
+           (print (get [1] :key 99))
+           (print (get [1] 0.0 99))
+           (print (get [nil] 0 (progn (print "default") 99)))
+           (print (get [] 0))
+           (print (get nil 0 99))
+           (print (get (list 1) 0 99))
+           (print (get {:key nil} :key 99))"#,
+        "99\n99\n99\n99\ndefault\nnil\nnil\n99\nnil\nnil\n",
+    );
+}
+
+#[test]
+fn collection_nth_errors_are_caught_without_replaying_side_effects() {
+    run_case(
+        r#"(print (nth nil 0))
+           (print (nth [1] 2))
+           (print (nth (list 1) 2))
+           (print (nth (list 1 2) 1))
+           (try (nth nil (progn (print "before") -1))
+                (print "never")
+                (catch e (print (error-value e))))
+           (try (nth [1] :key) (catch e (print (error-value e))))
+           (try (nth 42 0) (catch e (print (error-value e))))
+           (print "after")"#,
+        concat!(
+            "nil\nnil\nnil\n2\nbefore\nnth: index cannot be negative\n",
+            "nth: index must be integer, got :key\nnth: expected collection, got 42\n",
+            "after\n",
+        ),
+    );
+}
+
+#[test]
+fn collection_lookup_argument_errors_skip_remaining_arguments() {
+    run_case(
+        r#"(try (get (throw "collection") (print "never") (print "never"))
+                (catch e (print (error-value e))))
+           (try (get [1] (throw "key") (print "never"))
+                (catch e (print (error-value e))))
+           (try (get [1] 0 (throw "default"))
+                (catch e (print (error-value e))))
+           (try (nth (throw "nth") (print "never"))
+                (catch e (print (error-value e))))"#,
+        "collection\nkey\ndefault\nnth\n",
+    );
+}
+
+#[test]
+fn collection_nth_uncaught_errors_exit_one() {
+    run_case_status(
+        r#"(print "once") (nth nil :key) (print "never")"#,
+        "once\n",
+        1,
+    );
+}
+
+#[test]
 fn failed_io_is_not_replayed_by_interpreter_fallback() {
     run_case(
         r#"(try (sh "printf once >> marker; printf '\000'")

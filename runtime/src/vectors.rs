@@ -1,3 +1,5 @@
+use crate::errors::raise_message;
+use crate::print::format_error_argument;
 use crate::value::{DlispValue, ValueType, VectorData};
 use crate::{dlisp_gc_malloc, dlisp_make_int, dlisp_make_nil};
 
@@ -62,72 +64,72 @@ pub unsafe extern "C" fn dlisp_vector_push(vec: *mut DlispValue, val: *mut Dlisp
     }
 }
 
-/// Gets an element from a vector or list at the specified index.
-///
-/// Matches the interpreter `nth` builtin: lists are supported alongside
-/// vectors, and out-of-range indices yield nil.
+/// Looks up a vector index, preserving the distinction between a missing
+/// element and a stored nil.
 ///
 /// # Safety
-/// This function is unsafe because it dereferences raw pointers.
-/// The caller must ensure that `vec` and `index_val` point to valid `DlispValue` structs.
+/// `vector` must point to a valid vector.
+pub(crate) unsafe fn vector_element(
+    vector: *mut DlispValue,
+    index: i64,
+) -> Option<*mut DlispValue> {
+    let index = usize::try_from(index).ok()?;
+    unsafe {
+        let data = (*vector).payload.vector_val;
+        if data.is_null() || index >= (*data).len {
+            return None;
+        }
+        Some(*(*data).data.add(index))
+    }
+}
+
+/// Implements `nth` for vectors, lists, and nil. Invalid arguments return
+/// the throw sentinel, while out-of-range indices yield nil.
+///
+/// # Safety
+/// Both arguments must be null or point to valid runtime values.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_vector_get(
-    vec: *mut DlispValue,
-    index_val: *mut DlispValue,
+    collection: *mut DlispValue,
+    index_value: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
-        if vec.is_null() || ((*vec).type_ != ValueType::Vector && (*vec).type_ != ValueType::List) {
-            eprintln!("Type Error: vector get requires vector");
-            std::process::abort();
+        if index_value.is_null() || (*index_value).type_ != ValueType::Int {
+            let value = format_error_argument(index_value);
+            return raise_message(&format!("nth: index must be integer, got {value}"));
         }
-        if index_val.is_null() || (*index_val).type_ != ValueType::Int {
-            eprintln!("Type Error: vector get requires integer index");
-            std::process::abort();
+        let index = (*index_value).payload.int_val;
+        if index < 0 {
+            return raise_message("nth: index cannot be negative");
         }
 
-        let index = (*index_val).payload.int_val;
-        if index < 0 {
+        if collection.is_null() {
             return dlisp_make_nil();
         }
-        let index = index as usize;
-
-        match (*vec).type_ {
+        match (*collection).type_ {
             ValueType::Vector => {
-                let vec_data = (*vec).payload.vector_val;
-                if vec_data.is_null() {
-                    return dlisp_make_nil();
-                }
-
-                if index >= (*vec_data).len {
-                    return dlisp_make_nil(); // Or error? Clojure returns nil.
-                }
-
-                let data = (*vec_data).data;
-                *data.add(index)
+                vector_element(collection, index).unwrap_or_else(|| dlisp_make_nil())
             }
             ValueType::List => {
-                let mut current = vec;
-                let mut pos = index;
+                let mut current = collection;
+                let mut remaining = index;
                 while !current.is_null() && (*current).type_ == ValueType::List {
-                    if pos == 0 {
-                        let list_data = (*current).payload.list_val;
-                        if list_data.is_null() {
-                            return dlisp_make_nil();
-                        }
-                        return (*list_data).car;
+                    let cell = (*current).payload.list_val;
+                    if cell.is_null() {
+                        break;
                     }
-                    pos -= 1;
-                    let list_data = (*current).payload.list_val;
-                    if list_data.is_null() {
-                        return dlisp_make_nil();
+                    if remaining == 0 {
+                        return (*cell).car;
                     }
-                    current = (*list_data).cdr;
+                    remaining -= 1;
+                    current = (*cell).cdr;
                 }
                 dlisp_make_nil()
             }
+            ValueType::Nil => dlisp_make_nil(),
             _ => {
-                eprintln!("Type Error: vector get requires vector");
-                std::process::abort();
+                let value = format_error_argument(collection);
+                raise_message(&format!("nth: expected collection, got {value}"))
             }
         }
     }
