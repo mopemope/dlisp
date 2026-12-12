@@ -8,7 +8,69 @@ use dlisp_core::ast::Value;
 use dlisp_core::interpreter::{default_env, default_interpreter};
 use dlisp_core::parser::parse;
 use std::cell::RefCell;
+use std::future::Future;
+use std::panic::{UnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
+use std::sync::{OnceLock, mpsc};
+use std::thread;
+
+type TestJob = Box<dyn FnOnce() + Send>;
+
+fn run_on_gc_thread<Fut>(test: impl FnOnce() -> Fut + Send + UnwindSafe + 'static)
+where
+    Fut: Future<Output = ()>,
+{
+    // Keep the thread that initializes Boehm GC alive for the whole test binary.
+    // Only the job crosses threads. The future and its DLisp values stay on the worker.
+    static GC_THREAD: OnceLock<mpsc::Sender<TestJob>> = OnceLock::new();
+    let jobs = GC_THREAD.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel::<TestJob>();
+        thread::Builder::new()
+            .name("stdlib-gc".into())
+            .spawn(move || {
+                dlisp_runtime::dlisp_gc_init();
+                for job in receiver {
+                    job();
+                }
+            })
+            .expect("start stdlib GC thread");
+        sender
+    });
+
+    let (result_sender, result_receiver) = mpsc::channel();
+    jobs.send(Box::new(move || {
+        let result = catch_unwind(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("build stdlib test runtime")
+                .block_on(test());
+        });
+        let _ = result_sender.send(result);
+    }))
+    .expect("submit stdlib test");
+
+    if let Err(payload) = result_receiver.recv().expect("receive stdlib test result") {
+        // Libtest captures output per test, so report the worker's message here.
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied());
+        if let Some(message) = message {
+            eprintln!("{message}");
+        }
+        resume_unwind(payload);
+    }
+}
+
+macro_rules! stdlib_test {
+    ($name:ident, $test:expr) => {
+        #[test]
+        fn $name() {
+            run_on_gc_thread(|| $test);
+        }
+    };
+}
 
 fn setup() -> (
     dlisp_core::interpreter::Interpreter,
@@ -39,8 +101,7 @@ fn list_of(nums: &[i64]) -> Value {
     Value::List(nums.iter().map(|n| Value::Integer(*n)).collect())
 }
 
-#[tokio::test]
-async fn test_member_and_distinct() {
+stdlib_test!(test_member_and_distinct, async {
     let (mut i, mut e) = setup();
     assert_eq!(
         eval_str("(member? 2 '(1 2 3))", &mut i, &mut e).await,
@@ -55,10 +116,9 @@ async fn test_member_and_distinct() {
         eval_str("(distinct '(1 2 1 3 2))", &mut i, &mut e).await,
         list_of(&[1, 2, 3])
     );
-}
+});
 
-#[tokio::test]
-async fn test_frequencies() {
+stdlib_test!(test_frequencies, async {
     let (mut i, mut e) = setup();
     assert_eq!(
         eval_str("(get (frequencies '(a b a c a)) 'a)", &mut i, &mut e).await,
@@ -68,10 +128,9 @@ async fn test_frequencies() {
         eval_str("(get (frequencies '(x y)) 'z)", &mut i, &mut e).await,
         Value::Nil
     );
-}
+});
 
-#[tokio::test]
-async fn test_group_by() {
+stdlib_test!(test_group_by, async {
     let (mut i, mut e) = setup();
     // Even/odd partition sizes avoid printing map key order.
     assert_eq!(
@@ -84,10 +143,9 @@ async fn test_group_by() {
         .await,
         list_of(&[3, 3])
     );
-}
+});
 
-#[tokio::test]
-async fn test_merge_with() {
+stdlib_test!(test_merge_with, async {
     let (mut i, mut e) = setup();
     assert_eq!(
         eval_str(
@@ -107,10 +165,9 @@ async fn test_merge_with() {
         .await,
         Value::Integer(3)
     );
-}
+});
 
-#[tokio::test]
-async fn test_get_in_assoc_in_update_in() {
+stdlib_test!(test_get_in_assoc_in_update_in, async {
     let (mut i, mut e) = setup();
     assert_eq!(
         eval_str("(get-in {:a {:b 7}} [:a :b])", &mut i, &mut e).await,
@@ -134,10 +191,9 @@ async fn test_get_in_assoc_in_update_in() {
         .await,
         Value::Integer(42)
     );
-}
+});
 
-#[tokio::test]
-async fn test_partition() {
+stdlib_test!(test_partition, async {
     let (mut i, mut e) = setup();
     assert_eq!(
         eval_str("(partition 2 '(1 2 3 4 5))", &mut i, &mut e).await,
@@ -147,10 +203,9 @@ async fn test_partition() {
         eval_str("(partition 3 '())", &mut i, &mut e).await,
         Value::Nil
     );
-}
+});
 
-#[tokio::test]
-async fn test_interleave() {
+stdlib_test!(test_interleave, async {
     let (mut i, mut e) = setup();
     assert_eq!(
         eval_str("(interleave '(1 2 3) '(a b c))", &mut i, &mut e).await,
@@ -168,10 +223,9 @@ async fn test_interleave() {
         eval_str("(interleave '(1 2) '(x))", &mut i, &mut e).await,
         Value::List(vec![Value::Integer(1), Value::Symbol("x".to_string())])
     );
-}
+});
 
-#[tokio::test]
-async fn test_match_literals_and_bindings() {
+stdlib_test!(test_match_literals_and_bindings, async {
     let (mut i, mut e) = setup();
     // Literal patterns use structural `=` equality.
     assert_eq!(
@@ -201,10 +255,9 @@ async fn test_match_literals_and_bindings() {
         eval_str("(match :nope (1 :one) ([a b] :pair))", &mut i, &mut e).await,
         Value::Nil
     );
-}
+});
 
-#[tokio::test]
-async fn test_match_guards_fall_through() {
+stdlib_test!(test_match_guards_fall_through, async {
     let (mut i, mut e) = setup();
     assert_eq!(
         eval_str(
@@ -234,10 +287,9 @@ async fn test_match_guards_fall_through() {
         .await,
         Value::Keyword("small".to_string())
     );
-}
+});
 
-#[tokio::test]
-async fn test_match_sequence_patterns() {
+stdlib_test!(test_match_sequence_patterns, async {
     let (mut i, mut e) = setup();
     // Fixed-length sequence over lists and vectors.
     assert_eq!(
@@ -263,10 +315,9 @@ async fn test_match_sequence_patterns() {
         eval_str("(match [1 2 3 4] ([a b &rest r] r))", &mut i, &mut e).await,
         Value::Vector(vec![Value::Integer(3), Value::Integer(4)])
     );
-}
+});
 
-#[tokio::test]
-async fn test_match_map_and_nested_patterns() {
+stdlib_test!(test_match_map_and_nested_patterns, async {
     let (mut i, mut e) = setup();
     // Every key in the map pattern must be present.
     assert_eq!(
@@ -304,10 +355,9 @@ async fn test_match_map_and_nested_patterns() {
         .await,
         Value::Integer(1)
     );
-}
+});
 
-#[tokio::test]
-async fn map_helpers_preserve_the_former_sentinel() {
+stdlib_test!(map_helpers_preserve_the_former_sentinel, async {
     let source = r#"(defun stdlib-map-probe ()
       (vector
         (merge-with (lambda (x y) (list x y)) {:k :dlisp-missing} {:k 1})
@@ -344,4 +394,4 @@ async fn map_helpers_preserve_the_former_sentinel() {
             .unwrap();
         assert_eq!(result, expected, "compiled={compiled}");
     }
-}
+});
