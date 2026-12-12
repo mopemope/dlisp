@@ -3,9 +3,64 @@ use crate::lists::list_to_vec;
 use crate::value::{DlispValue, ValueType};
 use crate::{dlisp_make_bool, dlisp_make_nil, dlisp_make_string};
 use std::ffi::{CStr, CString, OsString};
-use std::sync::OnceLock;
+use std::sync::{Mutex, Once, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
 static SCRIPT_ARGS: OnceLock<Result<Vec<String>, &'static str>> = OnceLock::new();
+static SCRIPT_EXIT_HOOK: OnceLock<ScriptExitHook> = OnceLock::new();
+const EXIT_DIAGNOSTIC_TIMEOUT: Duration = Duration::from_millis(50);
+
+struct ScriptExitHook {
+    once: Once,
+    callback: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+/// Installs a process-wide diagnostic to run before script exit.
+/// The callback must not exit the process or call the hook recursively.
+#[doc(hidden)]
+pub fn register_script_exit_hook(callback: impl FnOnce() + Send + 'static) {
+    SCRIPT_EXIT_HOOK.get_or_init(|| ScriptExitHook {
+        once: Once::new(),
+        callback: Mutex::new(Some(Box::new(callback))),
+    });
+}
+
+/// Runs the exit diagnostic once, including when a compiled task exits.
+#[doc(hidden)]
+pub fn run_script_exit_hook() {
+    if let Some(hook) = SCRIPT_EXIT_HOOK.get() {
+        hook.once.call_once(|| {
+            let callback = hook.callback.lock().ok().and_then(|mut slot| slot.take());
+            if let Some(callback) = callback {
+                // Never unwind through the compiled exit FFI.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback));
+            }
+        });
+    }
+}
+
+#[doc(hidden)]
+pub fn exit_script(code: i32) -> ! {
+    if SCRIPT_EXIT_HOOK
+        .get()
+        .is_some_and(|hook| !hook.once.is_completed())
+    {
+        // Keep exit independent of a blocked stderr, even if a different
+        // thread is already writing the report through the same hook.
+        let deadline = Instant::now() + EXIT_DIAGNOSTIC_TIMEOUT;
+        let (finished, completion) = mpsc::channel();
+        if std::thread::Builder::new()
+            .spawn(move || {
+                run_script_exit_hook();
+                let _ = finished.send(());
+            })
+            .is_ok()
+        {
+            let _ = completion.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        }
+    }
+    std::process::exit(code)
+}
 
 /// Initializes the application arguments once, before a script starts.
 pub fn init_script_args(args: impl IntoIterator<Item = OsString>) {
@@ -162,6 +217,6 @@ pub unsafe extern "C" fn dlisp_exit(val: *mut DlispValue) -> *mut DlispValue {
             eprintln!("Type Error: exit requires an integer or nil argument");
             std::process::abort();
         };
-        std::process::exit(code);
+        exit_script(code);
     }
 }

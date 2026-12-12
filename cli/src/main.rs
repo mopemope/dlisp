@@ -22,7 +22,8 @@ use tracing::info;
 #[derive(Parser, Debug)]
 #[command(
     version,
-    override_usage = "dlisp [FILE [[--] ARG...]]\n       dlisp <COMMAND>"
+    args_conflicts_with_subcommands = true,
+    override_usage = "dlisp [--explain-jit] [FILE [[--] ARG...]]\n       dlisp <COMMAND>"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -31,6 +32,10 @@ struct Cli {
     /// Optional script file to execute if no subcommand is given
     #[arg(required = false)]
     file: Option<PathBuf>,
+
+    /// Report final JIT compilation results and interpreter fallbacks on stderr
+    #[arg(long, requires = "file")]
+    explain_jit: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -55,21 +60,22 @@ fn parse_cli() -> (Cli, Vec<OsString>) {
     let mut argv: Vec<_> = env::args_os().collect();
     // Once a file is selected, even recognized options and subcommands are
     // script arguments. Only send the CLI prefix through clap.
-    let file_index = match argv.get(1) {
-        Some(arg) if arg == "--" && argv.len() > 2 => Some(2),
+    let first = 1 + usize::from(argv.get(1).is_some_and(|arg| arg == "--explain-jit"));
+    let file_index = match argv.get(first) {
+        Some(arg) if arg == "--" && argv.len() > first + 1 => Some(first + 1),
         Some(arg)
             if arg != "compile"
                 && arg != "help"
                 && (arg == "-" || !arg.as_encoded_bytes().starts_with(b"-")) =>
         {
-            Some(1)
+            Some(first)
         }
         _ => None,
     };
     let mut script_args = Vec::new();
     if let Some(index) = file_index {
         script_args = argv.split_off(index + 1);
-        if index == 1 && script_args.first().is_some_and(|arg| arg == "--") {
+        if index == first && script_args.first().is_some_and(|arg| arg == "--") {
             script_args.remove(0);
         }
     }
@@ -112,9 +118,16 @@ async fn main() -> anyhow::Result<()> {
                 let mut interpreter = Interpreter::new();
                 match parse(&content) {
                     Ok(vals) => {
+                        let report_jit = args.explain_jit.then(|| interpreter.explain_script_jit());
+                        let explain = || {
+                            if let Some(report) = report_jit {
+                                report();
+                            }
+                        };
                         for val in vals {
                             if let Err(e) = interpreter.eval(val, &mut env).await {
                                 eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                                explain();
                                 std::process::exit(1);
                             }
                         }
@@ -126,11 +139,13 @@ async fn main() -> anyhow::Result<()> {
                                 if let Err(e) = interpreter.apply(main_val, vec![], &mut env).await
                                 {
                                     eprintln!("\x1b[31mError in main:\x1b[0m {}", e);
+                                    explain();
                                     std::process::exit(1);
                                 }
                             }
                         }
 
+                        explain();
                         Ok(())
                     }
                     Err(e) => {

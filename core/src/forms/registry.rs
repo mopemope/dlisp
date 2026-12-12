@@ -71,7 +71,16 @@ impl SpecialForm for DefunForm {
         env: &'a mut Rc<RefCell<Environment>>,
     ) -> LocalBoxFuture<'a, Result<Option<Value>, EvalFailure>> {
         // defun is synchronous, so we execute it immediately and return the result
-        let res = crate::forms::defun::defun(&mut interpreter.jit, args, env);
+        let res = crate::forms::defun::defun_with_explanation(
+            &mut interpreter.jit,
+            interpreter
+                .local_session
+                .jit_explanation
+                .get()
+                .map(|explanation| (explanation, &interpreter.forms)),
+            args,
+            env,
+        );
         Box::pin(async move { res })
     }
 }

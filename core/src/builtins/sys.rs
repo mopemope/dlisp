@@ -85,7 +85,7 @@ pub fn exit(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
         } else {
             return Err("exit requires 0 or 1 arguments (code)".to_string());
         };
-        std::process::exit(code);
+        dlisp_runtime::sys::exit_script(code);
     })
 }
 

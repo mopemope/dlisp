@@ -1,12 +1,14 @@
 use crate::ast::Value;
 use crate::environment::Environment;
 use async_recursion::async_recursion;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
 use crate::jit::{JIT, ScriptIoRegistry};
 
 pub mod apply;
+pub(crate) mod explanation;
+use explanation::JitExplanation;
 
 use crate::eval_failure::EvalFailure;
 use crate::forms::defun::ClosureReturnRegistry;
@@ -34,6 +36,7 @@ fn effective_max_eval_depth() -> usize {
 pub(crate) struct LocalSession {
     script_io: ScriptIoRegistry,
     closure_returns: ClosureReturnRegistry,
+    pub(crate) jit_explanation: OnceCell<JitExplanation>,
 }
 
 /// Tree-walking evaluator with a special form registry and JIT handle.
@@ -77,6 +80,17 @@ impl Interpreter {
             walk_depth: Cell::new(0),
             local_session,
         }
+    }
+
+    /// Collect JIT diagnostics for a CLI script and report them at process exit.
+    /// The returned function also reports them once if the script returns normally.
+    #[doc(hidden)]
+    pub fn explain_script_jit(&mut self) -> fn() {
+        self.local_session
+            .jit_explanation
+            .get_or_init(Default::default)
+            .register_exit_report(self.local_session.closure_returns.clone());
+        dlisp_runtime::sys::run_script_exit_hook
     }
 
     fn has_other_local_tasks(&self) -> bool {
