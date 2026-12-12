@@ -1,6 +1,5 @@
-use std::ffi::CString;
-
-use crate::constructors::{dlisp_make_bool, dlisp_make_string};
+use crate::constructors::dlisp_make_bool;
+use crate::errors::gc_string;
 use crate::value::{DlispValue, ValueType};
 
 /// # Safety
@@ -133,7 +132,6 @@ pub unsafe extern "C" fn dlisp_type_of(val: *mut DlispValue) -> *mut DlispValue 
                 ValueType::Error => "error",
             }
         };
-        let c_str = CString::new(name).unwrap();
-        dlisp_make_string(c_str.into_raw())
+        gc_string(name)
     }
 }

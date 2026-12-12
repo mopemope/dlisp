@@ -1,6 +1,7 @@
 use std::ffi::CStr;
 
-use crate::constructors::{dlisp_make_int, dlisp_make_string};
+use crate::constructors::dlisp_make_int;
+use crate::errors::gc_string;
 use crate::value::{DlispValue, ValueType};
 
 /// # Safety
@@ -9,8 +10,7 @@ use crate::value::{DlispValue, ValueType};
 pub unsafe extern "C" fn dlisp_str(val: *mut DlispValue) -> *mut DlispValue {
     unsafe {
         if val.is_null() {
-            let c_str = std::ffi::CString::new("").unwrap();
-            return dlisp_make_string(c_str.into_raw());
+            return gc_string("");
         }
 
         let s = match (*val).type_ {
@@ -38,8 +38,7 @@ pub unsafe extern "C" fn dlisp_str(val: *mut DlispValue) -> *mut DlispValue {
             ValueType::Map => "map".to_string(),
             _ => "unknown".to_string(),
         };
-        let c_str = std::ffi::CString::new(s).unwrap();
-        dlisp_make_string(c_str.into_raw())
+        gc_string(&s)
     }
 }
 
@@ -82,13 +81,11 @@ pub unsafe extern "C" fn dlisp_substring(
 
         let chars: Vec<char> = s.chars().collect();
         if start > chars.len() || end > chars.len() || start > end {
-            let empty = std::ffi::CString::new("").unwrap();
-            return dlisp_make_string(empty.into_raw());
+            return gc_string("");
         }
 
         let sub: String = chars[start..end].iter().collect();
-        let c_sub = std::ffi::CString::new(sub).unwrap();
-        dlisp_make_string(c_sub.into_raw())
+        gc_string(&sub)
     }
 }
 
@@ -107,8 +104,7 @@ pub unsafe extern "C" fn dlisp_string_append(
         let s1 = CStr::from_ptr((*a).payload.str_val).to_string_lossy();
         let s2 = CStr::from_ptr((*b).payload.str_val).to_string_lossy();
         let combined = format!("{}{}", s1, s2);
-        let c_combined = std::ffi::CString::new(combined).unwrap();
-        dlisp_make_string(c_combined.into_raw())
+        gc_string(&combined)
     }
 }
 
@@ -128,17 +124,6 @@ unsafe fn require_string(val: *mut DlispValue, op: &str, arg_desc: &str) -> Stri
     }
 }
 
-unsafe fn alloc_string(s: &str) -> *mut DlispValue {
-    unsafe {
-        let bytes = s.as_bytes();
-        let len = bytes.len();
-        let ptr = crate::gc::dlisp_gc_malloc(len + 1) as *mut u8;
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, len);
-        *ptr.add(len) = 0;
-        dlisp_make_string(ptr as *mut i8)
-    }
-}
-
 /// # Safety
 /// This function is unsafe because it dereferences raw pointers.
 #[unsafe(no_mangle)]
@@ -149,7 +134,7 @@ pub unsafe extern "C" fn dlisp_string_split(
     unsafe {
         let s = require_string(s_val, "string-split", "first arg");
         let sep = require_string(sep_val, "string-split", "second arg");
-        let parts: Vec<*mut DlispValue> = s.split(&sep).map(|part| alloc_string(part)).collect();
+        let parts: Vec<*mut DlispValue> = s.split(&sep).map(gc_string).collect();
         crate::lists::build_list(&parts)
     }
 }
@@ -166,7 +151,7 @@ pub unsafe extern "C" fn dlisp_string_replace(
         let s = require_string(s_val, "string-replace", "first arg");
         let from = require_string(from_val, "string-replace", "second arg");
         let to = require_string(to_val, "string-replace", "third arg");
-        alloc_string(&s.replace(&from, &to))
+        gc_string(&s.replace(&from, &to))
     }
 }
 
@@ -180,7 +165,7 @@ unsafe fn case_string(val: *mut DlispValue, op: &str, upper: bool) -> *mut Dlisp
                 .to_string_lossy()
                 .into_owned()
         };
-        alloc_string(&if upper {
+        gc_string(&if upper {
             s.to_uppercase()
         } else {
             s.to_lowercase()
@@ -216,7 +201,7 @@ unsafe fn trim_impl(val: *mut DlispValue, op: &str, side: u8) -> *mut DlispValue
             1 => s.trim_start().to_string(),
             _ => s.trim_end().to_string(),
         };
-        alloc_string(&trimmed)
+        gc_string(&trimmed)
     }
 }
 
@@ -333,8 +318,8 @@ pub unsafe extern "C" fn dlisp_number_to_string(val: *mut DlispValue) -> *mut Dl
             std::process::abort();
         }
         match (*val).type_ {
-            ValueType::Int => alloc_string(&(*val).payload.int_val.to_string()),
-            ValueType::Float => alloc_string(&(*val).payload.float_val.to_string()),
+            ValueType::Int => gc_string(&(*val).payload.int_val.to_string()),
+            ValueType::Float => gc_string(&(*val).payload.float_val.to_string()),
             _ => {
                 eprintln!("Type Error: number->string requires a number argument");
                 std::process::abort();
@@ -364,7 +349,7 @@ pub unsafe extern "C" fn dlisp_char_at(
         let chars: Vec<char> = s.chars().collect();
         let idx = i as usize;
         if idx < chars.len() {
-            alloc_string(&chars[idx].to_string())
+            gc_string(&chars[idx].to_string())
         } else {
             dlisp_make_nil()
         }

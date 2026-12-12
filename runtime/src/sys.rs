@@ -1,8 +1,8 @@
 use crate::errors::{gc_string, raise_message};
 use crate::lists::list_to_vec;
 use crate::value::{DlispValue, ValueType};
-use crate::{dlisp_make_bool, dlisp_make_nil, dlisp_make_string};
-use std::ffi::{CStr, CString, OsString};
+use crate::{dlisp_make_bool, dlisp_make_nil};
+use std::ffi::{CStr, OsString};
 use std::sync::{Mutex, Once, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -95,10 +95,7 @@ pub unsafe extern "C" fn dlisp_getenv(val: *mut DlispValue) -> *mut DlispValue {
         let name = c_str.to_string_lossy().to_string();
 
         match std::env::var(&name) {
-            Ok(value) => {
-                let c_val = CString::new(value).unwrap_or_else(|_| CString::new("").unwrap());
-                dlisp_make_string(c_val.into_raw())
-            }
+            Ok(value) => gc_string(&value),
             Err(_) => dlisp_make_nil(),
         }
     }
@@ -136,15 +133,9 @@ pub unsafe extern "C" fn dlisp_setenv(
 /// This function is unsafe because it dereferences raw pointers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_cwd() -> *mut DlispValue {
-    unsafe {
-        match std::env::current_dir() {
-            Ok(path) => {
-                let path_str = path.to_string_lossy().to_string();
-                let c_str = CString::new(path_str).unwrap_or_else(|_| CString::new("").unwrap());
-                dlisp_make_string(c_str.into_raw())
-            }
-            Err(_) => dlisp_make_nil(),
-        }
+    match std::env::current_dir() {
+        Ok(path) => gc_string(&path.to_string_lossy()),
+        Err(_) => dlisp_make_nil(),
     }
 }
 
@@ -175,8 +166,7 @@ pub unsafe extern "C" fn dlisp_args() -> *mut DlispValue {
         let args: Vec<String> = std::env::args().collect();
         let mut list = dlisp_make_nil();
         for arg in args.into_iter().rev() {
-            let c_str = CString::new(arg).unwrap_or_else(|_| CString::new("").unwrap());
-            let lisp_str = dlisp_make_string(c_str.into_raw());
+            let lisp_str = gc_string(&arg);
             list = crate::dlisp_make_cons(lisp_str, list);
         }
         list

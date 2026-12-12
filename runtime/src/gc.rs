@@ -45,3 +45,20 @@ pub extern "C" fn dlisp_gc_malloc(size: usize) -> *mut c_void {
     dlisp_gc_init();
     unsafe { GC_malloc(size) }
 }
+
+/// Copy UTF-8 text into a NUL-terminated buffer owned by the collector.
+/// Interior NULs cannot round-trip through the runtime's C string ABI.
+pub fn gc_c_string(text: &str) -> Option<*mut std::ffi::c_char> {
+    if text.as_bytes().contains(&0) {
+        return None;
+    }
+    let bytes = dlisp_gc_malloc(text.len() + 1).cast::<u8>();
+    if bytes.is_null() {
+        std::alloc::handle_alloc_error(std::alloc::Layout::array::<u8>(text.len() + 1).unwrap());
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(text.as_ptr(), bytes, text.len());
+        *bytes.add(text.len()) = 0;
+    }
+    Some(bytes.cast())
+}

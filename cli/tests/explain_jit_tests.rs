@@ -22,6 +22,24 @@ fn run_file(dir: &TempDir, file: &str, source: &str, before: &[&str], after: &[&
 }
 
 #[test]
+fn jit_keeps_earlier_text_arguments_alive_during_conversion() {
+    let dir = TempDir::new().unwrap();
+    let source = format!(
+        r#"(defun probe (a b c d e f g h)
+              [(string-length a) (string-length b) (string-length c) (string-length d)
+               (string-length e) (string-length f) (string-length g) (string-length h)])
+           (let ((s "{}"))
+             (dotimes (i 12) (print (probe s s s s s s s s))))"#,
+        "x".repeat(65536)
+    );
+    let output = run(&dir, &source, &["--explain-jit"], &[]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stderr, b"JIT probe: compiled\n");
+    let expected = "[65536 65536 65536 65536 65536 65536 65536 65536]\n".repeat(12);
+    assert_eq!(output.stdout, expected.as_bytes());
+}
+
+#[test]
 fn reports_final_compilation_status_in_name_order() {
     let dir = TempDir::new().unwrap();
     let source = r#"
