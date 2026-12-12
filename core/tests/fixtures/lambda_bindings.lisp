@@ -1,0 +1,17 @@
+(require "core")
+
+(defun lambda-binding-probe ()
+  (let ((outer 40))
+    (let ((pick (lambda (x) (match x ({:k v} v) (_ nil))))
+          (sequential (lambda (x) (let* ((a x) (b a)) b)))
+          (shadow-param (lambda (a) (let* ((a (+ a 1)) (b a)) b)))
+          (shadow-outer (lambda () (let* ((outer (+ outer 1)) (b outer)) b)))
+          (destructure (lambda (x)
+                         (let* (((head &rest tail) (list x 2 3))
+                                (total (+ head (car tail))))
+                           total)))
+          (parallel (lambda () (let ((outer 1) (b outer)) b))))
+      [(pick {:k 7}) (pick {:wrong 7}) (sequential 7)
+       (shadow-param 7) (shadow-outer) (destructure 7) (parallel)])))
+
+(defun main () (print (lambda-binding-probe)))

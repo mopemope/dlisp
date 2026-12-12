@@ -86,9 +86,9 @@ pub(crate) fn find_uncompiled_call(
 }
 
 /// Collects the variable names bound by a destructuring pattern.
-fn collect_pattern_names(pattern: &Value, out: &mut Vec<String>) {
+pub(crate) fn collect_pattern_names(pattern: &Value, out: &mut impl Extend<String>) {
     match pattern {
-        Value::Symbol(s) if s != "&rest" => out.push(s.clone()),
+        Value::Symbol(s) if s != "&rest" => out.extend([s.clone()]),
         Value::List(items) => {
             for item in items {
                 collect_pattern_names(item, out);

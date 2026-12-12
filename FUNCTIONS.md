@@ -11,6 +11,7 @@
 
 定義と束縛:
 - `defun`, `defvar`, `setq`, `lambda`, `let`, `let*`
+- 初期化式のスコープは [束縛の仕様](spec.md#let--let) を参照。
 
 制御:
 - `if`, `cond`, `and`, `or`, `progn`, `do`, `when`, `unless`, `while`

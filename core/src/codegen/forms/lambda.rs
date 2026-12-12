@@ -5,7 +5,7 @@ use cranelift::prelude::{Value as IrValue, *};
 
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{Linkage, Module};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 
 pub fn compile_lambda<M: Module>(
@@ -192,13 +192,10 @@ pub fn compile_lambda<M: Module>(
 
 fn analyze_free_variables(body: &[Value], args: &[String]) -> Vec<String> {
     let mut free_vars = Vec::new();
-    let mut bound_vars = std::collections::HashSet::new();
-    for arg in args {
-        bound_vars.insert(arg.clone());
-    }
+    let bound_vars = args.iter().cloned().collect();
 
     for expr in body {
-        find_free_vars(expr, &mut bound_vars, &mut free_vars);
+        find_free_vars(expr, &bound_vars, &mut free_vars);
     }
 
     // Dedup
@@ -207,11 +204,7 @@ fn analyze_free_variables(body: &[Value], args: &[String]) -> Vec<String> {
     free_vars
 }
 
-fn find_free_vars(
-    expr: &Value,
-    bound: &mut std::collections::HashSet<String>,
-    free: &mut Vec<String>,
-) {
+fn find_free_vars(expr: &Value, bound: &HashSet<String>, free: &mut Vec<String>) {
     match expr {
         Value::Symbol(s) if !bound.contains(s) => {
             // Special forms never resolve through the environment. Builtins
@@ -228,29 +221,31 @@ fn find_free_vars(
                 return;
             }
             match &list[0] {
-                Value::Symbol(op) if op == "let" => {
-                    // (let ((v e) ...) body)
-                    if list.len() >= 3 {
-                        // bindings
-                        let mut new_bound = bound.clone();
-                        if let Value::List(bindings) = &list[1] {
-                            for b in bindings {
-                                #[allow(clippy::collapsible_if)]
-                                if let Value::List(pair) = b {
-                                    if pair.len() == 2 {
-                                        // RHS is evaluated in current scope
-                                        find_free_vars(&pair[1], bound, free);
-                                        // LHS binds in body
-                                        if let Value::Symbol(name) = &pair[0] {
-                                            new_bound.insert(name.clone());
-                                        }
+                Value::Symbol(op) if op == "let" || op == "let*" => {
+                    if let [_, bindings, body @ ..] = list.as_slice() {
+                        let mut inner_bound = bound.clone();
+                        if let Value::List(bindings) = bindings {
+                            for binding in bindings {
+                                if let Value::List(pair) = binding
+                                    && let [pattern, init] = pair.as_slice()
+                                {
+                                    // Only let* initializers see earlier bindings.
+                                    let init_bound =
+                                        if op == "let*" { &inner_bound } else { bound };
+                                    find_free_vars(init, init_bound, free);
+                                    if let Value::Symbol(name) = pattern {
+                                        inner_bound.insert(name.clone());
+                                    } else {
+                                        crate::forms::defun::collect_pattern_names(
+                                            pattern,
+                                            &mut inner_bound,
+                                        );
                                     }
                                 }
                             }
                         }
-                        // body
-                        for sub in &list[2..] {
-                            find_free_vars(sub, &mut new_bound, free);
+                        for sub in body {
+                            find_free_vars(sub, &inner_bound, free);
                         }
                     }
                 }
@@ -266,7 +261,7 @@ fn find_free_vars(
                             }
                         }
                         for sub in &list[2..] {
-                            find_free_vars(sub, &mut new_bound, free);
+                            find_free_vars(sub, &new_bound, free);
                         }
                     }
                 }
@@ -286,7 +281,7 @@ fn find_free_vars(
                                 new_bound.insert(var.clone());
                             }
                             for sub in last_list.iter().skip(2) {
-                                find_free_vars(sub, &mut new_bound, free);
+                                find_free_vars(sub, &new_bound, free);
                             }
                             body_items = &body_items[..body_items.len() - 1];
                         }
