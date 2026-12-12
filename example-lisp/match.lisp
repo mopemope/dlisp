@@ -1,6 +1,15 @@
 ;; Pattern matching via (require "core")
 (require "core")
 
+;; Keep these cases before the other match expansions to exercise their
+;; former collisions with the generated names.
+(defun match-binding-probe ()
+  [(match {:v 1} (({:v matched1} :when true) matched1) (_ :fallback))
+   (let ((result5 42))
+     (match {:v 1} (({:v x} :when false) x) (_ result5)))
+   (let ((match6 42))
+     (match :ignored (_ match6)))])
+
 (defun classify (x)
   (match x
     (42 "the answer")
@@ -71,6 +80,30 @@
            (({:v x} :when (> x 0)) (recur (- x 1)))
            (_ n)))])))
 
+(defun map-pattern-key-probe ()
+  [(let ((n 0))
+     [(match {:a 1}
+        ({(progn (setq n (+ n 1)) (if (= n 1) :a :b)) nil} :bad)
+        (_ :ok))
+      n])
+   (let ((n 0))
+     [(match {:a {:v [1 7]} :b {:v [1 99]}}
+        ({(progn (setq n (+ n 1)) (if (= n 1) :a :b)) {:v [1 x]}} x))
+      n])
+   (let ((n 0))
+     [(match 1 ({(progn (setq n (+ n 1)) :a) _} :bad) (_ :ok))
+      (match {:a 1}
+        ({:missing {(progn (setq n (+ n 1)) :a) _}} :bad)
+        (_ :ok))
+      (match [0 {:a 1}]
+        ([1 {(progn (setq n (+ n 1)) :a) _}] :bad)
+        (_ :ok))
+      n])
+   (try (match {:a 1}
+          ({(throw :key-error) _} :bad)
+          (_ :bad))
+        (catch e (error-value e)))])
+
 (defun main ()
   ;; literals + wildcard
   (print (classify 42))
@@ -95,6 +128,8 @@
   (print (read-point {:name "dlisp"}))
   (print (read-point {:x 2 :y 3}))
   (print (map-pattern-probe))
+  (print (map-pattern-key-probe))
+  (print (match-binding-probe))
   ;; nested patterns
   (print (nested [{:kind :add} 5]))
   ;; no matching clause yields nil

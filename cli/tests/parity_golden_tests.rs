@@ -160,6 +160,11 @@ fn examples_match_interpreter_and_aot_output() {
                 .stdout
                 .lines()
                 .any(|line| line == "[42 1 1 1 :present :present 2 nil 2 nil 1 0]"));
+            assert!(compiled
+                .stdout
+                .lines()
+                .any(|line| line == "[[:ok 1] [7 1] [:ok :ok :ok 0] :key-error]"));
+            assert!(compiled.stdout.lines().any(|line| line == "[1 42 42]"));
             assert_eq!(compiled.code, 0);
         }
         if name == "path_parity.lisp" {

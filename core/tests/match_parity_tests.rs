@@ -8,27 +8,36 @@ use dlisp_core::parser::parse;
 #[tokio::test]
 async fn test_match_map_pattern_parity() {
     let source = include_str!("../../example-lisp/match.lisp");
-    let expected = parse("[42 1 1 1 :present :present 2 nil 2 nil 1 0]")
-        .unwrap()
-        .remove(0);
-
     for compiled in [false, true] {
         let mut interpreter = Interpreter::new();
         let mut env = default_env();
         for form in parse(source).unwrap() {
             interpreter.eval(form, &mut env).await.unwrap();
         }
-        let mut function = env.borrow().get("map-pattern-probe").unwrap();
-        let Value::UserFunc { jit_code, .. } = &mut function else {
-            panic!("map-pattern-probe must be a user function");
-        };
-        assert!(jit_code.is_some(), "map-pattern-probe must compile");
-        if !compiled {
-            *jit_code = None;
-            env.borrow_mut().set("map-pattern-probe".into(), function);
+        for (name, expected) in [
+            ("match-binding-probe", "[1 42 42]"),
+            (
+                "map-pattern-probe",
+                "[42 1 1 1 :present :present 2 nil 2 nil 1 0]",
+            ),
+            (
+                "map-pattern-key-probe",
+                "[[:ok 1] [7 1] [:ok :ok :ok 0] :key-error]",
+            ),
+        ] {
+            let mut function = env.borrow().get(name).unwrap();
+            let Value::UserFunc { jit_code, .. } = &mut function else {
+                panic!("{name} must be a user function");
+            };
+            assert!(jit_code.is_some(), "{name} must compile");
+            if !compiled {
+                *jit_code = None;
+                env.borrow_mut().set(name.into(), function);
+            }
+            let expected = parse(expected).unwrap().remove(0);
+            let call = Value::List(vec![Value::Symbol(name.into())]);
+            let result = interpreter.eval(call, &mut env).await.unwrap();
+            assert_eq!(result, expected, "{name}, compiled={compiled}");
         }
-        let call = parse("(map-pattern-probe)").unwrap().remove(0);
-        let result = interpreter.eval(call, &mut env).await.unwrap();
-        assert_eq!(result, expected, "compiled={compiled}");
     }
 }
