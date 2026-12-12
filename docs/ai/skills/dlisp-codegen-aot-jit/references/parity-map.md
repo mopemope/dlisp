@@ -89,9 +89,10 @@ Interpreter-only special forms (`eval`, `apply`,
   exists (the frame stack is popped before the escape target is chosen) and
   otherwise returns the sentinel out of the current function, matching the
   interpreter's outward bubbling. `(try)` evaluates to nil on all paths.
-- An uncaught throw escaping the AOT user main is detected by the runtime
-  entry shim (`run_user_main_wrapper` in `runtime/src/task.rs`), which
-  prints `Error in main: DLISP_THROW` and exits 1 like the interpreter.
+- The AOT entry returns an uncaught throw from top-level initialization
+  before invoking user `main`. The runtime entry shim (`run_user_main_wrapper`
+  in `runtime/src/task.rs`) reports uncaught throws from initialization or
+  user `main` as `Error in main: DLISP_THROW` and exits with status 1.
 - The JIT gate treats the trailing `(catch var handler...)` clause of `try`
   as structure (not a call); the catch variable is scoped to the handler
   body. `test_jit_gate_compiles_try_catch` pins this.

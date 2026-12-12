@@ -551,6 +551,23 @@ impl CodeGen {
             let local_func = module.declare_func_in_func(func_id, builder.func);
             let call = builder.ins().call(local_func, &[env_param]);
             last_val = builder.inst_results(call)[0];
+
+            if user_main_name.is_some() {
+                let sentinel_id = builtins::declare_builtins(module)?.dlisp_throw_sentinel;
+                let sentinel_func = module.declare_func_in_func(sentinel_id, builder.func);
+                let sentinel_call = builder.ins().call(sentinel_func, &[]);
+                let sentinel = builder.inst_results(sentinel_call)[0];
+                let init_threw = builder.ins().icmp(IntCC::Equal, last_val, sentinel);
+                let return_error = builder.create_block();
+                let run_main = builder.create_block();
+                builder
+                    .ins()
+                    .brif(init_threw, return_error, &[], run_main, &[]);
+
+                builder.switch_to_block(return_error);
+                builder.ins().return_(&[last_val]);
+                builder.switch_to_block(run_main);
+            }
         }
 
         if let Some(user_main_name) = user_main_name {
