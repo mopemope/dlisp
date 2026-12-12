@@ -49,7 +49,9 @@ interpreter boundary, known closure-bearing return expressions run in the
 evaluator. Return analysis follows the arguments that can reach the result
 through named helpers and local lambdas, including `&rest` and calls resolved
 by later definitions. A call through an unknown function value can return
-one of its arguments. Local tasks share the return analysis of compiled functions
+one of its arguments. The analysis follows condition-only `cond` branches,
+loop bindings across `recur`, and thrown values received by `catch`.
+Local tasks share the return analysis of compiled functions
 in their session. Map pattern lookups are lexical initializers so return analysis
 can follow closures bound by `match`. The result bridge reports an unsupported
 value when conversion fails after a compiled function runs. Compiled indirect

@@ -142,9 +142,17 @@ fn closure_arguments_match_cli_and_aot_output() {
            (defun make-indirect () (call-it pass-through (lambda () 13)))
            (defun make-local ()
              (let ((pass (lambda (x) x))) (pass (lambda () 17))))
+           (defun pass-control (x)
+             (loop [a nil b nil n 0]
+               (when (< n 2) (recur x a (+ n 1)))
+               (cond (b))))
+           (defun raise-control (x) (throw x))
+           (defun make-control ()
+             (try (raise-control (pass-control (lambda () 19))) (catch err err)))
            (let ((f (make-probe))) (print (f)))
            (let ((f (make-indirect))) (print (f)))
            (let ((f (make-local))) (print (f)))
+           (let ((f (error-value (make-control)))) (print (f)))
            (let ((ch (chan)))
              (spawn (lambda ()
                (send ch (try (let ((f (make-indirect))) (f))
@@ -157,7 +165,7 @@ fn closure_arguments_match_cli_and_aot_output() {
     let tempdir = tempfile::tempdir().expect("failed to create AOT directory");
     let compiled = run_compiled(&source, &tempdir, name);
     assert_parity(name, &interpreted, &compiled);
-    assert_eq!(compiled.stdout, "once\n7\n13\n17\n13\n23\n");
+    assert_eq!(compiled.stdout, "once\n7\n13\n17\n19\n13\n23\n");
     assert_eq!(compiled.code, 0);
 }
 

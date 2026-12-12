@@ -612,7 +612,13 @@ mod tests {
              (defun local-ignored-closure ()
                (let ((select (lambda (ignored result) result))) (select (lambda () 7) 31)))
              (defun returned-closure () (choose 17 (lambda () 7)))
-             (defun callback-number () (let ((f (lambda () 43))) (f)))",
+             (defun callback-number () (let ((f (lambda () 43))) (f)))
+             (defun condition-number () (cond ((lambda () 7) 37)))
+             (defun loop-number ()
+               (loop [value 0 ignored nil n 0]
+                 (if (< n 2) (recur (+ value 2) (lambda () 7) (+ n 1)) value)))
+             (defun catch-number ()
+               (try (try (throw (lambda () 7)) (catch err 47)) (catch outer outer)))",
         )
         .unwrap()
         {
@@ -624,6 +630,9 @@ mod tests {
             ("local-ignored-closure", Some(31)),
             ("returned-closure", None),
             ("callback-number", Some(43)),
+            ("condition-number", Some(37)),
+            ("loop-number", Some(4)),
+            ("catch-number", Some(47)),
         ] {
             let Some(Value::UserFunc {
                 jit_code: Some(code),
