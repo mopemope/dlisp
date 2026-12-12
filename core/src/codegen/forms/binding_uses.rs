@@ -10,7 +10,7 @@ struct VariableUse {
     captured: bool,
 }
 
-pub(super) fn free_variables(body: &[Value], args: &[String]) -> Vec<String> {
+pub(crate) fn free_variables(body: &[Value], args: &[String]) -> Vec<String> {
     let mut uses = HashMap::new();
     visit_body(body, &args.iter().cloned().collect(), false, &mut uses);
     let mut names: Vec<_> = uses.into_keys().collect();

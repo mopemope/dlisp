@@ -268,3 +268,26 @@ async fn test_channels_flow_through_collections() {
     .await;
     assert_eq!(res, Value::Integer(1));
 }
+
+#[tokio::test]
+async fn recv_without_local_peers_stays_compiled() {
+    let (mut i, mut e) = setup();
+    eval_str("(defun receive-one (ch) (recv ch))", &mut i, &mut e).await;
+    let mut f = e.borrow().get("receive-one").unwrap();
+    let Value::UserFunc { jit_code, body, .. } = &mut f else {
+        panic!("expected receive-one function");
+    };
+    assert!(jit_code.is_some());
+    // Make interpreter fallback visible without relying on the diagnostic.
+    *body = vec![Value::Integer(0)];
+    e.borrow_mut().set("receive-one".into(), f);
+    assert_eq!(
+        eval_str(
+            "(let ((ch (chan))) (send ch 42) (receive-one ch))",
+            &mut i,
+            &mut e
+        )
+        .await,
+        Value::Integer(42)
+    );
+}
