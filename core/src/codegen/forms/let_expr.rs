@@ -2,7 +2,7 @@ use crate::ast::Value;
 use crate::codegen::context::FunctionTranslationContext;
 use cranelift::prelude::{Value as IrValue, *};
 use cranelift_module::Module;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub fn compile_let<M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
@@ -29,9 +29,10 @@ pub fn compile_let<M: Module>(
             });
         }
     };
+    let shared_bindings = super::binding_uses::mutable_captures(bindings, &list[2..], sequential);
 
     if sequential {
-        for binding in bindings {
+        for (binding, shared) in bindings.iter().zip(&shared_bindings) {
             if let Value::List(pair) = binding {
                 if pair.len() != 2 {
                     return Err("let* binding invalid".to_string());
@@ -39,7 +40,7 @@ pub fn compile_let<M: Module>(
                 let val = ctx.compile_expr(&pair[1])?;
                 crate::codegen::forms::control::ensure_open_block(ctx);
                 ctx.push_scope(HashMap::new());
-                bind_pattern(ctx, &pair[0], val)?;
+                bind_pattern(ctx, &pair[0], val, shared)?;
             } else {
                 return Err("let* binding must be a list".to_string());
             }
@@ -60,8 +61,8 @@ pub fn compile_let<M: Module>(
         }
 
         ctx.push_scope(HashMap::new());
-        for (pattern, val) in evaluated_bindings {
-            bind_pattern(ctx, pattern, val)?;
+        for ((pattern, val), shared) in evaluated_bindings.into_iter().zip(&shared_bindings) {
+            bind_pattern(ctx, pattern, val, shared)?;
         }
     }
 
@@ -82,15 +83,11 @@ fn bind_pattern<M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
     pattern: &Value,
     val: IrValue,
+    shared: &HashSet<String>,
 ) -> Result<(), String> {
     match pattern {
         Value::Symbol(name) => {
-            let var = ctx.builder.declare_var(ctx.ptr_type);
-            ctx.builder.def_var(var, val);
-            ctx.scopes
-                .last_mut()
-                .expect("let scope exists")
-                .insert(name.clone(), var);
+            ctx.bind_let_variable(name, val, shared.contains(name));
             Ok(())
         }
         Value::List(items) => {
@@ -108,7 +105,7 @@ fn bind_pattern<M: Module>(
                             "&rest must be the last element in destructuring pattern".to_string()
                         );
                     }
-                    return bind_pattern(ctx, rest_pat, current);
+                    return bind_pattern(ctx, rest_pat, current, shared);
                 }
 
                 let car_func = ctx
@@ -116,7 +113,7 @@ fn bind_pattern<M: Module>(
                     .declare_func_in_func(ctx.builtins.funcs.dlisp_car, ctx.builder.func);
                 let car_call = ctx.builder.ins().call(car_func, &[current]);
                 let car_val = ctx.builder.inst_results(car_call)[0];
-                bind_pattern(ctx, item, car_val)?;
+                bind_pattern(ctx, item, car_val, shared)?;
 
                 let cdr_func = ctx
                     .module

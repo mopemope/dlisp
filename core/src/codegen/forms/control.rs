@@ -355,7 +355,7 @@ pub fn compile_dotimes<M: Module>(
     ctx.scopes
         .last_mut()
         .expect("dotimes scope exists")
-        .insert(var_name.clone(), counter);
+        .insert(var_name.clone(), counter.into());
 
     let header_block = ctx.builder.create_block();
     let body_block = ctx.builder.create_block();
@@ -460,7 +460,7 @@ pub fn compile_dolist<M: Module>(
     ctx.scopes
         .last_mut()
         .expect("dolist scope exists")
-        .insert(var_name.clone(), elem);
+        .insert(var_name.clone(), elem.into());
 
     let header_block = ctx.builder.create_block();
     let body_block = ctx.builder.create_block();
@@ -537,7 +537,7 @@ pub fn compile_loop<M: Module>(
         ctx.scopes
             .last_mut()
             .expect("loop scope exists")
-            .insert(name.clone(), var);
+            .insert(name.clone(), var.into());
         vars.push(var);
     }
 
