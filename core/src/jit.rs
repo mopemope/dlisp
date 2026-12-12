@@ -1,17 +1,29 @@
 use crate::ast::Value;
 use crate::codegen::CodeGen;
+use crate::environment::Environment;
 use cranelift_jit::{JITBuilder, JITModule};
 use std::collections::HashSet;
+
+mod script_io;
+use script_io::ScriptIoBindings;
+pub(crate) use script_io::ScriptIoRegistry;
 
 #[allow(dead_code)]
 pub struct JIT {
     codegen: CodeGen,
     module: JITModule,
     pub(crate) interpreted_returns: HashSet<usize>,
+    script_io_bindings: ScriptIoBindings,
 }
 
 impl Default for JIT {
     fn default() -> Self {
+        Self::with_script_io_registry(ScriptIoRegistry::default())
+    }
+}
+
+impl JIT {
+    pub(crate) fn with_script_io_registry(registry: ScriptIoRegistry) -> Self {
         #[allow(unused_mut)]
         let mut builder = JITBuilder::new(cranelift_module::default_libcall_names()).unwrap();
 
@@ -291,11 +303,27 @@ impl Default for JIT {
             dlisp_runtime::sys::dlisp_set_cwd as *const u8,
         );
         builder.symbol("dlisp_args", dlisp_runtime::sys::dlisp_args as *const u8);
+        builder.symbol(
+            "dlisp_script_args",
+            dlisp_runtime::dlisp_script_args as *const u8,
+        );
         builder.symbol("dlisp_exit", dlisp_runtime::sys::dlisp_exit as *const u8);
         builder.symbol("dlisp_sh", dlisp_runtime::os::dlisp_sh as *const u8);
         builder.symbol(
             "dlisp_read_file",
             dlisp_runtime::dlisp_read_file as *const u8,
+        );
+        builder.symbol(
+            "dlisp_read_line",
+            dlisp_runtime::dlisp_read_line as *const u8,
+        );
+        builder.symbol(
+            "dlisp_read_stdin",
+            dlisp_runtime::dlisp_read_stdin as *const u8,
+        );
+        builder.symbol(
+            "dlisp_write_file",
+            dlisp_runtime::dlisp_write_file as *const u8,
         );
         builder.symbol(
             "dlisp_chan_new",
@@ -372,6 +400,7 @@ impl Default for JIT {
             codegen: CodeGen::new(),
             module,
             interpreted_returns: HashSet::new(),
+            script_io_bindings: ScriptIoBindings::new(registry),
         }
     }
 }
@@ -409,10 +438,17 @@ impl JIT {
             Ok::<*const u8, String>(self.module.get_finalized_function(id))
         }));
 
-        match result {
-            Ok(res) => res,
-            Err(_) => Err("JIT compilation failed".to_string()),
-        }
+        let code = result.map_err(|_| "JIT compilation failed".to_string())??;
+        self.script_io_bindings.record([(name, body, code)]);
+        Ok(code)
+    }
+
+    pub(crate) fn script_io_bindings_changed(&self, code: usize, env: &Environment) -> bool {
+        self.script_io_bindings.changed(code, env)
+    }
+
+    pub(crate) fn script_io_may_block(&self, code: usize) -> bool {
+        self.script_io_bindings.may_block(code)
     }
 
     pub fn register_signature(&mut self, name: &str, args: &[String], rest_param: Option<String>) {
@@ -448,10 +484,13 @@ impl JIT {
             )
         }));
 
-        match result {
-            Ok(res) => res,
-            Err(_) => Err("JIT batch compilation failed".to_string()),
-        }
+        let compiled = result.map_err(|_| "JIT batch compilation failed".to_string())??;
+        self.script_io_bindings.record(
+            defs.iter()
+                .zip(&compiled)
+                .map(|((name, _, _, body), (_, code))| (name.as_str(), body.as_slice(), *code)),
+        );
+        Ok(compiled)
     }
 
     pub fn compile_hello(&mut self) -> Result<fn() -> i64, String> {

@@ -62,6 +62,95 @@ fn test_main_entry_lisp() {
 }
 
 #[test]
+fn script_arguments_do_not_interfere_with_cli_options_or_raw_args() {
+    let (dir, script, _) = write_temp_script(
+        "script_args",
+        r#"
+(print (= (script-args) (list "input.txt" "" "two words" "--flag" "--help" "compile" "--")))
+(print (= (rest (rest (args))) (script-args)))
+"#,
+    );
+    dlisp_cmd()
+        .current_dir(dir.path())
+        .arg(&script)
+        .args([
+            "input.txt",
+            "",
+            "two words",
+            "--flag",
+            "--help",
+            "compile",
+            "--",
+        ])
+        .assert()
+        .success()
+        .stdout("true\ntrue\n");
+    fs::write(
+        &script,
+        r#"
+(print (= (script-args) (list "--" "-n")))
+(print (= (rest (rest (args))) (list "--" "--" "-n")))
+"#,
+    )
+    .unwrap();
+    dlisp_cmd()
+        .current_dir(dir.path())
+        .arg(&script)
+        .args(["--", "--", "-n"])
+        .assert()
+        .success()
+        .stdout("true\ntrue\n");
+    fs::write(&script, "(print (= (script-args) (list)))").unwrap();
+    dlisp_cmd().arg(&script).assert().success().stdout("true\n");
+    fs::copy(&script, dir.path().join("-script.lisp")).unwrap();
+    dlisp_cmd()
+        .current_dir(dir.path())
+        .args(["--", "-script.lisp"])
+        .assert()
+        .success()
+        .stdout("true\n");
+}
+
+#[test]
+fn repl_has_no_script_arguments() {
+    let state = TempDir::new().unwrap();
+    dlisp_cmd()
+        .env("XDG_STATE_HOME", state.path())
+        .write_stdin("(= (script-args) (list))\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("=> true\n"));
+}
+
+#[test]
+fn write_file_does_not_truncate_nul_in_compiled_string_literals() {
+    let (dir, script, output) = write_temp_script(
+        "nul_string",
+        "(defun write-nul () (write-file \"data\" \"a\0b\")\n\
+         (try (write-file \"data\0suffix\" \"wrong file\") (catch e (print (error? e)))))\n\
+         (defun probe () (print \"ready\"))\n\
+         (defun main () (write-nul) (probe))",
+    );
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("string literal contains NUL"));
+    assert!(!output.exists());
+    dlisp_cmd()
+        .arg(&script)
+        .current_dir(dir.path())
+        .assert()
+        .success()
+        .stdout("true\nready\n")
+        .stderr("");
+    assert_eq!(fs::read(dir.path().join("data")).unwrap(), b"a\0b");
+}
+
+#[test]
 fn test_fib_lisp() {
     let mut cmd = dlisp_cmd();
     let path = get_example_path("fib.lisp");

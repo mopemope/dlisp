@@ -10,15 +10,20 @@ static TEST_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 use clap::{Parser, Subcommand};
 use config::setup_logging;
 use dlisp_core::ast::Value;
+use dlisp_core::builtins::sys::init_script_args;
 use dlisp_core::forms::require::normalize_source_dir;
 use dlisp_core::interpreter::{default_env, Interpreter};
 use dlisp_core::parser::parse;
-use std::fs;
+use std::ffi::OsString;
 use std::path::PathBuf;
+use std::{env, fs};
 use tracing::info;
 
 #[derive(Parser, Debug)]
-#[command(version)]
+#[command(
+    version,
+    override_usage = "dlisp [FILE [[--] ARG...]]\n       dlisp <COMMAND>"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
@@ -46,11 +51,36 @@ enum Commands {
     },
 }
 
+fn parse_cli() -> (Cli, Vec<OsString>) {
+    let mut argv: Vec<_> = env::args_os().collect();
+    // Once a file is selected, even recognized options and subcommands are
+    // script arguments. Only send the CLI prefix through clap.
+    let file_index = match argv.get(1) {
+        Some(arg) if arg == "--" && argv.len() > 2 => Some(2),
+        Some(arg)
+            if arg != "compile"
+                && arg != "help"
+                && (arg == "-" || !arg.as_encoded_bytes().starts_with(b"-")) =>
+        {
+            Some(1)
+        }
+        _ => None,
+    };
+    let mut script_args = Vec::new();
+    if let Some(index) = file_index {
+        script_args = argv.split_off(index + 1);
+        if index == 1 && script_args.first().is_some_and(|arg| arg == "--") {
+            script_args.remove(0);
+        }
+    }
+    (Cli::parse_from(argv), script_args)
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     let _guard = setup_logging();
 
-    let args = Cli::parse();
+    let (args, script_args) = parse_cli();
 
     if let Some(cmd) = args.command {
         match cmd {
@@ -72,6 +102,7 @@ async fn main() -> anyhow::Result<()> {
     local
         .run_until(async move {
             if let Some(file) = args.file {
+                init_script_args(script_args);
                 let content = fs::read_to_string(&file)?;
                 let mut env = default_env();
                 if let Some(parent) = file.parent() {

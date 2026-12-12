@@ -47,6 +47,9 @@ pub struct BuiltinDefinitions {
     pub dlisp_lt: FuncId,
     pub dlisp_eq: FuncId,
     pub dlisp_read_file: FuncId,
+    pub dlisp_read_line: FuncId,
+    pub dlisp_read_stdin: FuncId,
+    pub dlisp_write_file: FuncId,
     pub dlisp_make_vector: FuncId,
     pub dlisp_vector_push: FuncId,
     pub dlisp_vector_get: FuncId,
@@ -86,6 +89,7 @@ pub struct BuiltinDefinitions {
     pub dlisp_cwd: FuncId,
     pub dlisp_set_cwd: FuncId,
     pub dlisp_args: FuncId,
+    pub dlisp_script_args: FuncId,
     pub dlisp_exit: FuncId,
     pub dlisp_sh: FuncId,
     // Compiled list helpers
@@ -522,6 +526,15 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
     let read_file_id = module
         .declare_function("dlisp_read_file", Linkage::Import, &read_file_sig)
         .map_err(|e| e.to_string())?;
+    let read_line_id = module
+        .declare_function("dlisp_read_line", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
+    let read_stdin_id = module
+        .declare_function("dlisp_read_stdin", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
+    let write_file_id = module
+        .declare_function("dlisp_write_file", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
 
     // --- Phase 2 Additions ---
 
@@ -774,6 +787,9 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
     let args_id = module
         .declare_function("dlisp_args", Linkage::Import, &args_sig)
         .map_err(|e| e.to_string())?;
+    let script_args_id = module
+        .declare_function("dlisp_script_args", Linkage::Import, &car_sig)
+        .map_err(|e| e.to_string())?;
 
     // dlisp_exit(DlispValue*) -> DlispValue*
     let exit_id = module
@@ -862,6 +878,9 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_lt: lt_id,
         dlisp_eq: eq_id,
         dlisp_read_file: read_file_id,
+        dlisp_read_line: read_line_id,
+        dlisp_read_stdin: read_stdin_id,
+        dlisp_write_file: write_file_id,
         dlisp_make_vector: make_vector_id,
         dlisp_vector_push: vector_push_id,
         dlisp_vector_get: vector_get_id,
@@ -896,6 +915,7 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_cwd: cwd_id,
         dlisp_set_cwd: set_cwd_id,
         dlisp_args: args_id,
+        dlisp_script_args: script_args_id,
         dlisp_exit: exit_id,
         dlisp_sh: sh_id,
         dlisp_map: map_id,

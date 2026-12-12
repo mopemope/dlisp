@@ -25,6 +25,13 @@ pub mod sys;
 pub mod type_ops;
 pub mod vector;
 
+pub(crate) const SCRIPT_IO_BUILTINS: [(&str, Value); 4] = [
+    ("script-args", Value::NativeFunc(sys::get_script_args)),
+    ("read-line", Value::NativeFunc(io::read_line)),
+    ("read-stdin", Value::NativeFunc(io::read_stdin)),
+    ("write-file", Value::NativeFunc(io::write_file)),
+];
+
 /// Registers every builtin function into `env` under its source-level name.
 ///
 /// The set of names bound here is the authoritative language surface for
@@ -63,6 +70,8 @@ pub fn install(env: &mut Environment) {
     );
     env.set("format".to_string(), Value::NativeFunc(print::format_str));
     env.set("sleep".to_string(), Value::NativeFunc(sleep::sleep_fn));
+    env.set("read-line".to_string(), Value::NativeFunc(io::read_line));
+    env.set("read-stdin".to_string(), Value::NativeFunc(io::read_stdin));
     env.set("read-file".to_string(), Value::NativeFunc(io::read_file));
     env.set("write-file".to_string(), Value::NativeFunc(io::write_file));
     env.set(
@@ -84,6 +93,10 @@ pub fn install(env: &mut Environment) {
     env.set("set-cwd".to_string(), Value::NativeFunc(sys::set_cwd));
     env.set("exit".to_string(), Value::NativeFunc(sys::exit));
     env.set("args".to_string(), Value::NativeFunc(sys::get_args));
+    env.set(
+        "script-args".to_string(),
+        Value::NativeFunc(sys::get_script_args),
+    );
 
     // OS
     env.set("sh".to_string(), Value::NativeFunc(os::sh));

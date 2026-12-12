@@ -104,6 +104,9 @@ pub const COMPILED_BUILTINS: &[&str] = &[
     "char-at",
     // io / sys / os
     "read-file",
+    "read-line",
+    "read-stdin",
+    "write-file",
     "file-exists?",
     "is-dir?",
     "is-file?",
@@ -114,6 +117,7 @@ pub const COMPILED_BUILTINS: &[&str] = &[
     "cwd",
     "set-cwd",
     "args",
+    "script-args",
     "exit",
     "sh",
     "sleep",
@@ -330,7 +334,7 @@ impl CodeGen {
 
         let mut result_val = builder.ins().iconst(int, 0);
 
-        let compile_result = {
+        let compile_result = (|| {
             let mut trans_ctx = FunctionTranslationContext {
                 builder: &mut builder,
                 module,
@@ -352,10 +356,10 @@ impl CodeGen {
                 result_val = trans_ctx.compile_expr(expr)?;
             }
             Ok::<(), String>(())
-        };
+        })();
 
         if let Err(err) = compile_result {
-            builder.finalize(module.target_config());
+            self.builder_context = FunctionBuilderContext::new();
             return Err(err);
         }
 

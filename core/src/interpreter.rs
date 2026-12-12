@@ -4,7 +4,7 @@ use async_recursion::async_recursion;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::jit::JIT;
+use crate::jit::{JIT, ScriptIoRegistry};
 
 pub mod apply;
 
@@ -29,6 +29,11 @@ fn effective_max_eval_depth() -> usize {
         .unwrap_or(DEFAULT_MAX_EVAL_DEPTH)
 }
 
+#[derive(Default)]
+pub(crate) struct LocalSession {
+    script_io: ScriptIoRegistry,
+}
+
 /// Tree-walking evaluator with a special form registry and JIT handle.
 ///
 /// `forms` decides which symbols are special forms; everything else is
@@ -43,6 +48,8 @@ pub struct Interpreter {
     /// macro loops.
     pub max_eval_depth: usize,
     walk_depth: Cell<usize>,
+    // Each pending or running local task keeps one reference to the session.
+    pub(crate) local_session: Rc<LocalSession>,
 }
 
 impl Default for Interpreter {
@@ -53,13 +60,22 @@ impl Default for Interpreter {
 
 impl Interpreter {
     pub fn new() -> Self {
+        Self::with_local_session(Rc::new(LocalSession::default()))
+    }
+
+    pub(crate) fn with_local_session(local_session: Rc<LocalSession>) -> Self {
         Self {
-            jit: JIT::new(),
+            jit: JIT::with_script_io_registry(local_session.script_io.clone()),
             forms: standard_registry(),
             last_error: None,
             max_eval_depth: effective_max_eval_depth(),
             walk_depth: Cell::new(0),
+            local_session,
         }
+    }
+
+    fn has_other_local_tasks(&self) -> bool {
+        Rc::strong_count(&self.local_session) > 1
     }
 
     /// Enters one evaluator/expander nesting level, raising the catchable

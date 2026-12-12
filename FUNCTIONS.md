@@ -44,12 +44,14 @@
 - `print`, `println`, `print-str`, `eprintln`, `format`, `str`
 
 ファイルと OS:
-- `read-file`, `write-file`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh`, `exec`
-- `read-file`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh` は全経路 compile 対応。型・OS エラーは捕捉可能
+- `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh`, `exec`
+- `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh` は全経路で利用でき、型・OS エラーは捕捉可能
+- `read-line` は標準入力の次の行、`read-stdin` は標準入力の残り全文を返す
 - `sh` は status・stdout・stderr を keyword キーとする map を返す。`read-file` の内容と `sh` の出力に NUL が含まれる場合は捕捉可能エラー
 
 環境:
-- `getenv`, `setenv`, `cwd`, `set-cwd`, `args`, `exit`, `sleep`
+- `getenv`, `setenv`, `cwd`, `set-cwd`, `args`, `script-args`, `exit`, `sleep`
+- `args` は実行ファイル名を含むプロセス引数、`script-args` はアプリケーション引数のリストを返す
 
 List:
 - `list`, `not`, `car`, `first`, `cdr`, `rest`, `cons`, `append`, `reverse`, `sort`, `last`, `butlast`, `flatten`, `take`, `drop`, `zip`

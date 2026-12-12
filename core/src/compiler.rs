@@ -1,4 +1,5 @@
 use crate::ast::Value;
+use crate::builtins::SCRIPT_IO_BUILTINS;
 use crate::codegen::CodeGen;
 use crate::environment::Environment;
 use crate::forms::require;
@@ -153,25 +154,7 @@ impl AOTCompiler {
         }
 
         let mut init_exprs = Vec::new();
-        // Names of every function being compiled, so body scans can accept
-        // calls between them.
-        let fn_names: std::collections::HashSet<String> = expanded_ast
-            .iter()
-            .filter_map(|f| match f {
-                Value::List(fl) => match fl.first() {
-                    Some(Value::Symbol(s)) if s == "defun" && fl.len() >= 2 => match &fl[1] {
-                        Value::Symbol(n) => Some(if n == "main" {
-                            "dlisp_user_main".to_string()
-                        } else {
-                            n.clone()
-                        }),
-                        _ => None,
-                    },
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect();
+        let mut functions = Vec::new();
         for expr in expanded_ast {
             if let Value::List(ref l) = expr
                 && let Some(Value::Symbol(s)) = l.first()
@@ -225,38 +208,50 @@ impl AOTCompiler {
                     has_main = true;
                 }
 
-                // AOT output has no embedded interpreter: calls to
-                // interpreter-only builtins would emit unresolvable imports.
-                // Unlike the JIT gate, unknown symbols are allowed here (they
-                // may be parameters or locals invoked indirectly); only
-                // builtin names with no codegen lowering are rejected.
-                for def_expr in body {
-                    if let Some(offender) = find_uncompiled_builtin(
-                        def_expr,
+                // These builtins previously reached forward user definitions
+                // through named calls. Keep that resolution after adding lowering.
+                if SCRIPT_IO_BUILTINS
+                    .iter()
+                    .any(|(builtin, _)| *builtin == name)
+                {
+                    self.codegen.register_function_metadata(
+                        &mut self.module,
                         &name,
                         &arg_names,
-                        rest_param.as_ref(),
-                        &fn_names,
-                        &self.env.borrow(),
-                    ) {
-                        return Err(format!(
-                            "AOT compilation requires codegen support: function '{}' uses '{}', which has no codegen lowering",
-                            name, offender
-                        ));
-                    }
+                        rest_param.clone(),
+                    );
                 }
-
-                self.codegen.compile_with_rest(
-                    &mut self.module,
-                    &name,
-                    &arg_names,
-                    rest_param,
-                    body,
-                )?;
+                functions.push((name, arg_names, rest_param, body.to_vec()));
                 continue;
             }
 
             init_exprs.push(expr);
+        }
+
+        let fn_names = functions.iter().map(|(name, ..)| name.clone()).collect();
+        for (name, arg_names, rest_param, body) in functions {
+            for expr in &body {
+                if let Some(offender) = find_uncompiled_builtin(
+                    expr,
+                    &name,
+                    &arg_names,
+                    rest_param.as_ref(),
+                    &fn_names,
+                    &self.env.borrow(),
+                ) {
+                    return Err(format!(
+                        "AOT compilation requires codegen support: function '{}' uses '{}', which has no codegen lowering",
+                        name, offender
+                    ));
+                }
+            }
+            self.codegen.compile_with_rest(
+                &mut self.module,
+                &name,
+                &arg_names,
+                rest_param,
+                &body,
+            )?;
         }
 
         let has_init = !init_exprs.is_empty();

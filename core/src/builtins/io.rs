@@ -2,6 +2,32 @@ use crate::ast::Value;
 use futures::future::LocalBoxFuture;
 use tokio::fs;
 
+pub fn read_line(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    let no_args = args.is_empty();
+    Box::pin(async move {
+        if !no_args {
+            return Err("read-line requires no arguments".to_string());
+        }
+        let line = tokio::task::spawn_blocking(dlisp_runtime::io::read_line)
+            .await
+            .map_err(|error| format!("read-line error: {error}"))??;
+        Ok(line.map_or(Value::Nil, Value::String))
+    })
+}
+
+pub fn read_stdin(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    let no_args = args.is_empty();
+    Box::pin(async move {
+        if !no_args {
+            return Err("read-stdin requires no arguments".to_string());
+        }
+        let content = tokio::task::spawn_blocking(dlisp_runtime::io::read_stdin)
+            .await
+            .map_err(|error| format!("read-stdin error: {error}"))??;
+        Ok(Value::String(content))
+    })
+}
+
 pub fn read_file(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     let args = args.to_vec();
     Box::pin(async move {

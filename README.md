@@ -63,11 +63,15 @@ cargo test --workspace --quiet
 ## CLI
 
 ```text
-dlisp [FILE] [COMMAND]
-
-Commands:
-  compile  Compile a script to a native executable
+dlisp
+dlisp FILE [--] [ARG...]
+dlisp compile FILE [OPTIONS]
 ```
+
+For example, `dlisp report.lisp input.txt --verbose` passes `input.txt` and
+`--verbose` to `(script-args)`. An optional `--` immediately after `FILE`
+marks the start of the application arguments. A native executable returns
+all arguments following its executable name from `(script-args)`.
 
 Compile options:
 

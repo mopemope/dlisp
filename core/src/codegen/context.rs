@@ -120,44 +120,17 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 Ok(self.builder.inst_results(call)[0])
             }
             Value::String(s) => {
-                // Define string data
-                let mut hasher = DefaultHasher::new();
-                s.hash(&mut hasher);
-                let hash = hasher.finish();
-
+                if s.contains('\0') {
+                    return Err("string literal contains NUL and cannot be compiled".to_string());
+                }
                 let mut data_ctx = cranelift_module::DataDescription::new();
-                let mut bytes = s.clone().into_bytes();
-                bytes.push(0); // Null terminator
+                let mut bytes = s.as_bytes().to_vec();
+                bytes.push(0);
                 data_ctx.define(bytes.into_boxed_slice());
 
-                // define_data might err if already defined.
-                // Check if we need to define it. A workaround is to ignore error if it says duplicate?
-                // Or tracking defined strings.
-                // However, cranelift_module doesn't expose "is_defined".
-                // We'll just try define, and simple map_err.
-                // IF it fails, it might be because it's already defined.
-                // But define_data is supposed to be called once.
-                // To avoid multiple definitions: use a unique name per call site? Or deduplicate?
-                // Deduplication is better. But complex here.
-                // Let's rely on name uniqueness by including a counter?
-                // Or just try define and ignore error? No, define_data overwrites?
-                // Actually, if we use the hash, it's the SAME content. So we can just define it once?
-                // But define_data fails if called twice on same ID.
-                // NOTE: For now, I'll suffix with a random number or similar if I could.
-                // But I can't easily.
-                // Correct approach: Try to define. If error, assume it's because it exists?
-                // Actually, `module.define_data` checks `!self.declarations[data_id].defined`.
-
-                // Let's assume unique strings for now by appending a counter helper?
-                // FunctionTranslationContext doesn't carry a mutable counter that persists across functions.
-                // CodeGen does. But we are inside FunctionTranslationContext.
-
-                // Quick hack: Use a random suffix via pointer address of the Value reference?
-                let ptr_addr = s.as_ptr() as usize;
-                let unique_name = format!("str_{}_{}", hash, ptr_addr);
                 let data_id = self
                     .module
-                    .declare_data(&unique_name, Linkage::Local, false, false)
+                    .declare_anonymous_data(false, false)
                     .map_err(|e| e.to_string())?;
 
                 self.module

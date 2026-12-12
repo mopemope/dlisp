@@ -115,10 +115,13 @@
 - `print-str`
 - `println`
 - `read-file`
+- `read-line`
+- `read-stdin`
 - `recv`
 - `reset!`
 - `rest`
 - `reverse`
+- `script-args`
 - `select-keys`
 - `send`
 - `set-cwd`

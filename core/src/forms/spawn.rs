@@ -23,9 +23,10 @@ pub async fn spawn(
     }
 
     let env_clone = env.clone();
+    let local_session = Rc::clone(&interpreter.local_session);
 
     tokio::task::spawn_local(async move {
-        let mut interpreter = Interpreter::new();
+        let mut interpreter = Interpreter::with_local_session(local_session);
         // apply expects the arguments and env to be passed seamlessly.
         if let Err(err) = interpreter
             .apply(func_val, eval_args, &mut env_clone.clone())

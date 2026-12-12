@@ -1,9 +1,10 @@
 use crate::errors::{gc_string, raise_message};
+use crate::lists::list_to_vec;
 use crate::value::{DlispValue, ValueType};
 use crate::{dlisp_make_bool, dlisp_make_nil};
 use std::ffi::CStr;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, BufRead, ErrorKind, Read};
 
 unsafe fn path_arg(val: *mut DlispValue, message: &str) -> Result<String, *mut DlispValue> {
     unsafe {
@@ -128,5 +129,87 @@ pub unsafe extern "C" fn dlisp_read_file(val: *mut DlispValue) -> *mut DlispValu
         Ok(content) => gc_string(&content),
         Err(error) if error.kind() == ErrorKind::NotFound => dlisp_make_nil(),
         Err(error) => raise_message(&format!("read-file error: {error}")),
+    }
+}
+
+/// Reads one line from the process's shared stdin buffer.
+pub fn read_line() -> Result<Option<String>, String> {
+    let line = io::stdin()
+        .lock()
+        .lines()
+        .next()
+        .transpose()
+        .map_err(|error| format!("read-line error: {error}"))?;
+    if line.as_ref().is_some_and(|line| line.contains('\0')) {
+        return Err("read-line result contains NUL".to_string());
+    }
+    Ok(line)
+}
+
+/// Reads the rest of the same stdin buffer, preserving line endings.
+pub fn read_stdin() -> Result<String, String> {
+    let mut content = String::new();
+    io::stdin()
+        .lock()
+        .read_to_string(&mut content)
+        .map_err(|error| format!("read-stdin error: {error}"))?;
+    if content.contains('\0') {
+        return Err("read-stdin result contains NUL".to_string());
+    }
+    Ok(content)
+}
+
+/// # Safety
+/// `args` must be null or point to a valid argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_read_line(args: *mut DlispValue) -> *mut DlispValue {
+    if !unsafe { list_to_vec(args) }.is_some_and(|args| args.is_empty()) {
+        return raise_message("read-line requires no arguments");
+    }
+    match read_line() {
+        Ok(Some(line)) => gc_string(&line),
+        Ok(None) => dlisp_make_nil(),
+        Err(error) => raise_message(&error),
+    }
+}
+
+/// # Safety
+/// `args` must be null or point to a valid argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_read_stdin(args: *mut DlispValue) -> *mut DlispValue {
+    if !unsafe { list_to_vec(args) }.is_some_and(|args| args.is_empty()) {
+        return raise_message("read-stdin requires no arguments");
+    }
+    match read_stdin() {
+        Ok(content) => gc_string(&content),
+        Err(error) => raise_message(&error),
+    }
+}
+
+/// # Safety
+/// `args` must be null or point to a valid argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_write_file(args: *mut DlispValue) -> *mut DlispValue {
+    let args = unsafe { list_to_vec(args) }.unwrap_or_default();
+    let &[path, content] = args.as_slice() else {
+        return raise_message("write-file requires exactly 2 arguments (path content)");
+    };
+    let path = match unsafe { path_arg(path, "write-file first argument must be a string (path)") }
+    {
+        Ok(path) => path,
+        Err(error) => return error,
+    };
+    let content = match unsafe {
+        path_arg(
+            content,
+            "write-file second argument must be a string (content)",
+        )
+    } {
+        Ok(content) => content,
+        Err(error) => return error,
+    };
+    match fs::write(path, content) {
+        Ok(()) => dlisp_make_bool(true),
+        Err(error) => raise_message(&format!("write-file error: {error}")),
     }
 }
