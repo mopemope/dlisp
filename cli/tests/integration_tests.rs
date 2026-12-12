@@ -174,9 +174,21 @@ fn repl_unquote_splicing_waits_for_its_operand_and_reports_eof() {
         .write_stdin("',@\n(7 8)\n,@\n")
         .assert()
         .success()
-        .stdout("Welcome to dlisp v0.1.0\n=> (unquote-splicing (7 8))\nCTRL-D\n")
+        // Rustyline prints prompts for unsupported terminals even with piped stdin.
+        .stdout(
+            predicate::eq("Welcome to dlisp v0.1.0\n=> (unquote-splicing (7 8))\nCTRL-D\n").or(
+                predicate::eq(concat!(
+                    "Welcome to dlisp v0.1.0\n",
+                    "🐕️> ... => (unquote-splicing (7 8))\n",
+                    "🐕️> ... CTRL-D\n"
+                )),
+            ),
+        )
         .stderr(predicate::str::contains("<repl>:1:3: Parse Error:").count(1))
-        .stderr(predicate::str::contains("end of input"));
+        .stderr(predicate::str::contains(
+            "<repl>:1:3: Parse Error: found end of input",
+        ))
+        .stderr(predicate::str::contains("\n,@\n  ^\n"));
 
     let mut editor = rustyline::DefaultEditor::new().unwrap();
     editor
