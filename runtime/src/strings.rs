@@ -8,38 +8,7 @@ use crate::value::{DlispValue, ValueType};
 /// This function is unsafe because it dereferences raw pointers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_str(val: *mut DlispValue) -> *mut DlispValue {
-    unsafe {
-        if val.is_null() {
-            return gc_string("");
-        }
-
-        let s = match (*val).type_ {
-            ValueType::Int => (*val).payload.int_val.to_string(),
-            ValueType::Float => (*val).payload.float_val.to_string(),
-            ValueType::Bool => (*val).payload.bool_val.to_string(),
-            ValueType::Nil => "nil".to_string(),
-            ValueType::String => {
-                let c_str = CStr::from_ptr((*val).payload.str_val);
-                c_str.to_string_lossy().to_string()
-            }
-            ValueType::Symbol => {
-                let c_str = CStr::from_ptr((*val).payload.str_val);
-                c_str.to_string_lossy().to_string()
-            }
-            ValueType::Keyword => {
-                let c_str = CStr::from_ptr((*val).payload.str_val);
-                format!(":{}", c_str.to_string_lossy())
-            }
-            ValueType::List => {
-                // Simplified representation for now
-                "list".to_string()
-            }
-            ValueType::Vector => "vector".to_string(),
-            ValueType::Map => "map".to_string(),
-            _ => "unknown".to_string(),
-        };
-        gc_string(&s)
-    }
+    gc_string(&unsafe { crate::print::format_lisp_value(val) })
 }
 
 /// # Safety

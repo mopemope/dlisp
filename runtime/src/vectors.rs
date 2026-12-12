@@ -1,5 +1,5 @@
 use crate::errors::raise_message;
-use crate::print::format_error_argument;
+use crate::print::format_lisp_value;
 use crate::value::{DlispValue, ValueType, VectorData};
 use crate::{dlisp_gc_malloc, dlisp_make_int, dlisp_make_nil};
 
@@ -101,7 +101,7 @@ pub unsafe extern "C" fn dlisp_vector_get(
             {
                 "nil".to_string()
             } else {
-                format_error_argument(index_value)
+                format_lisp_value(index_value)
             };
             return raise_message(&format!("nth: index must be integer, got {value}"));
         }
@@ -135,7 +135,7 @@ pub unsafe extern "C" fn dlisp_vector_get(
             }
             ValueType::Nil => dlisp_make_nil(),
             _ => {
-                let value = format_error_argument(collection);
+                let value = format_lisp_value(collection);
                 raise_message(&format!("nth: expected collection, got {value}"))
             }
         }
