@@ -108,7 +108,19 @@ impl fmt::Display for ValueDisplay {
                     }
                     f.write_str("]")
                 }
-                ValueType::Closure => f.write_str(self.closure_label),
+                ValueType::Closure => {
+                    if (*val)
+                        .payload
+                        .closure_val
+                        .as_ref()
+                        .and_then(crate::json::JsonFunction::from_closure)
+                        .is_some()
+                    {
+                        f.write_str("<native-func>")
+                    } else {
+                        f.write_str(self.closure_label)
+                    }
+                }
                 ValueType::Channel => f.write_str("<channel>"),
                 ValueType::Atom => f.write_str("<atom>"),
                 ValueType::NativePtr => f.write_str("<native_ptr>"),

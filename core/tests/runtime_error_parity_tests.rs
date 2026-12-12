@@ -99,6 +99,140 @@ async fn script_io_builtins_really_jit_and_match_pure_interpreter() {
 }
 
 #[tokio::test]
+async fn json_builtins_really_jit_and_match_pure_interpreter() {
+    let body = r#"[(json-parse "null")
+                    (json-parse "[true,false,-9223372036854775808,9223372036854775807,1.0,-0.0,5e-324]")
+                    (json-parse (json-stringify {"日本語" ["雪" nil {"inner" []}]}))
+                    (try (json-parse 1) (catch e (error? e)))
+                    (try (json-parse) (catch e (error? e)))
+                    (try (json-parse "[1,]") (catch e (error? e)))
+                    (try (json-parse "[-9223372036854775809]") (catch e (error? e)))
+                    (try (json-parse "18446744073709551616") (catch e (error? e)))
+                    (try (json-parse "1e309") (catch e (error? e)))
+                    (try (json-stringify 1 2) (catch e (error? e)))
+                    (try (json-stringify {"nested" {:key 1}}) (catch e (error? e)))
+                    (try (json-stringify (list 1)) (catch e (error? e)))
+                    (try (json-stringify (* (json-parse "1e308") 2)) (catch e (error? e)))]"#;
+    let expected = Value::Vector(
+        [
+            Value::Nil,
+            Value::Vector(vec![
+                Value::Bool(true),
+                Value::Bool(false),
+                Value::Integer(i64::MIN),
+                Value::Integer(i64::MAX),
+                Value::Float(1.0),
+                Value::Float(-0.0),
+                Value::Float(f64::from_bits(1)),
+            ]),
+            Value::Map(
+                [(
+                    Value::String("日本語".into()),
+                    Value::Vector(vec![
+                        Value::String("雪".into()),
+                        Value::Nil,
+                        Value::Map([(Value::String("inner".into()), Value::Vector(vec![]))].into()),
+                    ]),
+                )]
+                .into(),
+            ),
+        ]
+        .into_iter()
+        .chain(std::iter::repeat_n(Value::Bool(true), 10))
+        .collect(),
+    );
+    for compiled in [false, true] {
+        assert_eq!(probe(body, compiled).await, expected, "compiled={compiled}");
+    }
+}
+
+#[tokio::test]
+async fn json_functions_are_callable_values_in_real_jit() {
+    let body = r#"[(map json-parse ["1" "2"])
+                   (map json-stringify [nil 1])
+                   (let ((p json-parse)) (p "true"))
+                   (let ((json-parse (lambda (s) :local))) (map json-parse ["0"]))
+                   (try (map json-parse ["bad"]) (catch e (error? e)))
+                   (try (reduce json-parse "0" ["1"]) (catch e (error-value e)))
+                   (reduce json-parse "empty" [])]"#;
+    let expected = Value::Vector(vec![
+        Value::Vector(vec![Value::Integer(1), Value::Integer(2)]),
+        Value::Vector(vec![
+            Value::String("null".into()),
+            Value::String("1".into()),
+        ]),
+        Value::Bool(true),
+        Value::Vector(vec![Value::Keyword("local".into())]),
+        Value::Bool(true),
+        Value::String("json-parse requires exactly 1 argument".into()),
+        Value::String("empty".into()),
+    ]);
+    for compiled in [false, true] {
+        assert_eq!(probe(body, compiled).await, expected, "compiled={compiled}");
+    }
+}
+
+#[tokio::test]
+async fn json_map_validates_inputs_and_preserves_shapes_in_real_jit() {
+    let body = r#"[(try (map json-parse 1) (catch e (error-value e)))
+                   (try (map 1 ["1"]) (catch e (error-value e)))
+                   (map json-parse (list "2" "1"))
+                   (map json-parse ["2" "1"])
+                   (map json-parse nil)
+                   (map nil (list))
+                   (map nil [])]"#;
+    let expected = Value::Vector(vec![
+        Value::String("map expects a list or vector as the second argument, got: 1".into()),
+        Value::String("Value is not a function".into()),
+        Value::List(vec![Value::Integer(2), Value::Integer(1)]),
+        Value::Vector(vec![Value::Integer(2), Value::Integer(1)]),
+        Value::Nil,
+        Value::List(vec![]),
+        Value::Vector(vec![]),
+    ]);
+    for compiled in [false, true] {
+        assert_eq!(probe(body, compiled).await, expected, "compiled={compiled}");
+    }
+}
+
+#[tokio::test]
+async fn json_function_values_cross_the_jit_boundary() {
+    let mut env = default_env();
+    let mut interpreter = Interpreter::new();
+    for form in
+        parse("(defun use-json (callback) (map callback [\"1\"])) (defun get-json () json-parse)")
+            .unwrap()
+    {
+        interpreter.eval(form, &mut env).await.unwrap();
+    }
+    let eval_env = env.borrow();
+    let function_code = |name| match eval_env.get(name) {
+        Some(Value::UserFunc {
+            jit_code: Some(code),
+            ..
+        }) => code as *const u8,
+        _ => panic!("{name} must actually compile"),
+    };
+    let native = eval_env.get("json-parse").unwrap();
+    let run = dlisp_core::jit_runner::run_jit_function;
+    assert_eq!(
+        unsafe {
+            run(
+                function_code("use-json"),
+                1,
+                false,
+                std::slice::from_ref(&native),
+            )
+        },
+        Some(Value::Vector(vec![Value::Integer(1)])),
+    );
+    assert_eq!(
+        unsafe { run(function_code("get-json"), 0, false, &[]) },
+        Some(native)
+    );
+}
+
+#[tokio::test]
 async fn script_io_jit_remains_available_after_local_tasks_and_unrelated_shadowing() {
     let mut env = default_env();
     let mut interpreter = Interpreter::new();

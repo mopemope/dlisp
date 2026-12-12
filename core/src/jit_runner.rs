@@ -1,4 +1,6 @@
 use crate::ast::Value;
+use crate::builtins::json;
+use dlisp_runtime::json::JsonFunction;
 use dlisp_runtime::value::{DlispValue, MapData, ValueType, VectorData};
 use std::ffi::{CStr, CString, c_void};
 
@@ -59,6 +61,12 @@ pub(crate) unsafe fn value_to_runtime(value: &Value) -> Option<*mut DlispValue> 
             let inner_ptr = unsafe { value_to_runtime(inner) }?;
             Some(unsafe { dlisp_runtime::errors::dlisp_make_error(inner_ptr) })
         }
+        Value::NativeFunc(_) if *value == Value::NativeFunc(json::parse) => {
+            Some(dlisp_runtime::dlisp_json_parse_function())
+        }
+        Value::NativeFunc(_) if *value == Value::NativeFunc(json::stringify) => {
+            Some(dlisp_runtime::dlisp_json_stringify_function())
+        }
         _ => None,
     }
 }
@@ -91,6 +99,13 @@ pub(crate) unsafe fn runtime_to_value(ptr: *mut DlispValue) -> Option<Value> {
         ValueType::Map => unsafe { map_to_value(ptr) },
         ValueType::Channel => Some(Value::Channel(ptr as u64)),
         ValueType::Atom => Some(Value::Atom(ptr as u64)),
+        ValueType::Closure => {
+            let closure = unsafe { value.payload.closure_val.as_ref() }?;
+            JsonFunction::from_closure(closure).map(|kind| match kind {
+                JsonFunction::Parse => Value::NativeFunc(json::parse),
+                JsonFunction::Stringify => Value::NativeFunc(json::stringify),
+            })
+        }
         ValueType::Error => {
             let inner = unsafe { value.payload.ptr_val as *mut DlispValue };
             let inner_val = if inner.is_null() {

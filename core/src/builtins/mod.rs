@@ -9,6 +9,7 @@ pub mod eq;
 pub mod error_ops;
 pub mod gt;
 pub mod io;
+pub(crate) mod json;
 pub mod list;
 pub mod list_ops;
 pub mod lt;
@@ -25,11 +26,13 @@ pub mod sys;
 pub mod type_ops;
 pub mod vector;
 
-pub(crate) const SCRIPT_IO_BUILTINS: [(&str, Value); 4] = [
+pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 6] = [
     ("script-args", Value::NativeFunc(sys::get_script_args)),
     ("read-line", Value::NativeFunc(io::read_line)),
     ("read-stdin", Value::NativeFunc(io::read_stdin)),
     ("write-file", Value::NativeFunc(io::write_file)),
+    ("json-parse", Value::NativeFunc(json::parse)),
+    ("json-stringify", Value::NativeFunc(json::stringify)),
 ];
 
 /// Registers every builtin function into `env` under its source-level name.
@@ -85,6 +88,13 @@ pub fn install(env: &mut Environment) {
         Value::NativeFunc(io::delete_file),
     );
     env.set("list-dir".to_string(), Value::NativeFunc(io::list_dir));
+
+    // JSON
+    env.set("json-parse".to_string(), Value::NativeFunc(json::parse));
+    env.set(
+        "json-stringify".to_string(),
+        Value::NativeFunc(json::stringify),
+    );
 
     // Sys
     env.set("getenv".to_string(), Value::NativeFunc(sys::getenv));

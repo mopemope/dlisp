@@ -26,6 +26,7 @@ Currently represented compiled builtins include:
   `nil?`, `list?`, `number?`, `string?`, `symbol?`, `keyword?`, `vector?`, `map?`, `type-of`
 - Higher-order/runtime-backed: `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`
 - IO/sys/os subset: `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `list-dir`, `delete-file`, `getenv`, `setenv`, `cwd`, `set-cwd`, `args`, `script-args`, `exit`, `sh`, `sleep`
+- JSON: `json-parse`, `json-stringify`
 
 Compiled special forms include:
 - Binding/functions: `let`, `let*`, `setq`, `defvar`, `lambda`
@@ -119,9 +120,14 @@ Limitations (compile-time safe, but documented):
   spawned by the evaluator are pending or running in the same session.
   The spawned interpreters share compiled function dependency information.
 - AOT registers user function signatures early for `read-line`, `read-stdin`,
-  `write-file`, and `script-args` so forward definitions of those names
+  `write-file`, `script-args`, `json-parse`, and `json-stringify` so forward definitions of those names
   take precedence over their builtins. When one of these bindings changes,
   JIT callers that depend on the prior binding use the evaluator.
+- JSON conversion preserves signed 64-bit integers and finite floats.
+  Type, syntax, and depth errors escape through the same sentinel on both compiled paths.
+- In value position, `json-parse` and `json-stringify` resolve to callable runtime
+  closures after checking lexical and user-defined bindings. Their argument
+  count errors also propagate through indirect and higher-order calls.
 - `sh` returns the same keyword-keyed map on every path. Arguments evaluate
   left to right. Runtime output/error strings use GC-owned storage.
 - IO errors escape through the sentinel, with no interpreter replay. All paths
@@ -151,6 +157,9 @@ it into later callback calls). They now match the interpreter:
   alike.
 - A caught HOF throw leaves no stale pending flag, so an unrelated later
   throw still surfaces (`test_jit_hof_catch_does_not_poison_later_throws`).
+- `map` reports invalid collections and non-callable callbacks for nonempty
+  inputs as catchable errors. It roots its input and retains callback results
+  in a GC-managed vector while preserving the returned collection type.
 - Regression tests: `runtime/src/verify_tests.rs`
   (`test_higher_order_helpers_propagate_throws`, all seven helpers) and
   `core/tests/jit_parity_tests.rs`

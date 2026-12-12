@@ -94,6 +94,8 @@
 - `hash-map`
 - `is-dir?`
 - `is-file?`
+- `json-parse`
+- `json-stringify`
 - `keys`
 - `keyword?`
 - `last`

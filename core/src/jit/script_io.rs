@@ -1,5 +1,5 @@
 use crate::ast::Value;
-use crate::builtins::SCRIPT_IO_BUILTINS;
+use crate::builtins::TRACKED_COMPILED_BUILTINS;
 use crate::environment::Environment;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -58,7 +58,7 @@ impl ScriptIoBindings {
                         used.extend(callee);
                     } else if let Some(callee) = self.by_name.get(*symbol) {
                         used.extend(callee);
-                    } else if let Some((builtin, _)) = SCRIPT_IO_BUILTINS
+                    } else if let Some((builtin, _)) = TRACKED_COMPILED_BUILTINS
                         .iter()
                         .find(|(builtin, _)| builtin == symbol)
                     {
@@ -86,7 +86,7 @@ impl ScriptIoBindings {
 
     pub(super) fn changed(&self, code: usize, env: &Environment) -> bool {
         self.by_address.lock().get(&code).is_some_and(|used| {
-            SCRIPT_IO_BUILTINS.iter().any(|(name, original)| {
+            TRACKED_COMPILED_BUILTINS.iter().any(|(name, original)| {
                 used.contains(name) && env.get(name).as_ref() != Some(original)
             })
         })

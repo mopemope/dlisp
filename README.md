@@ -75,6 +75,16 @@ For example, `dlisp report.lisp input.txt --verbose` passes `input.txt` and
 marks the start of the application arguments. A native executable returns
 all arguments following its executable name from `(script-args)`.
 
+To read JSON from stdin, put this in `json.lisp` and run
+`printf '%s\n' '{"city":"東京"}' | dlisp json.lisp`. To read a JSON file,
+pass `(read-file "input.json")` to `json-parse`.
+
+```lisp
+(defun main ()
+  (let ((data (json-parse (read-stdin))))
+    (print (json-stringify {"city" (get data "city")}))))
+```
+
 Compile options:
 
 ```text

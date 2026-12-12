@@ -69,6 +69,9 @@ Map:
 String:
 - `string-length`, `substring`, `string-append`, `string-split`, `string-replace`, `string-upper`, `string-lower`, `string-trim`, `string-trim-left`, `string-trim-right`, `string-starts-with?`, `string-ends-with?`, `string-contains?`, `string-index-of`, `string->number`, `number->string`, `char-at`
 
+JSON
+- `json-parse` は JSON 文字列を DLisp の値に変換し、`json-stringify` は対応する値を JSON 文字列に変換する。全経路で利用でき、変換エラーは例外処理で捕捉できる
+
 Macro utils:
 - `gensym`
 
