@@ -108,6 +108,7 @@
 - `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`, `map-indexed`, `update`, `map-keys`, `map-vals` は current evaluator の評価規則に乗る special form として登録されている
 - `(require "core")` の stdlib は Clojure 風のヘルパーを提供する: `member?`, `distinct`, `frequencies`, `group-by`, `merge-with`(2 map), `get-in`, `assoc-in`, `update-in`(unary f、パスは vector), `partition`, `interleave`。これらは Lisp 実装で、interpreter / JIT / AOT 全経路で compile される。`merge-with` は値が `nil` のキーも衝突として扱い、`get-in` はパスが存在すれば格納値をそのまま返す
 - `partition` の幅は正の整数に限る。0、負数、整数以外を渡すと、空のコレクションでも `try` で捕捉できるエラーになる
+- `assoc-in` と `update-in` は空でないキーパスを必要とする。空パスでは再帰や更新関数の呼び出しを行わず、`try` で捕捉できるエラーになる
 
 ## 並行実行
 - `spawn` は別タスクで関数適用を走らせる。`(spawn f arg...)` は zero-arg thunk に lower される

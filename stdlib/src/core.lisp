@@ -156,10 +156,10 @@
 
 ;; Internal: rebuild nested maps along the path, setting leaf to v.
 (defun assoc-in-at (m ks i v)
-  (let ((k (nth ks i)))
-    (if (= (+ i 1) (count ks))
-        (assoc m k v)
-        (assoc m k (assoc-in-at (get m k (hash-map)) ks (+ i 1) v)))))
+  (let ((k (nth ks i)) (size (count ks)))
+    (cond ((>= i size) (throw "assoc-in requires a non-empty path"))
+          ((= (+ i 1) size) (assoc m k v))
+          (true (assoc m k (assoc-in-at (get m k (hash-map)) ks (+ i 1) v))))))
 
 ;; Nested association: (assoc-in cfg [:db :host] "localhost")
 (defun assoc-in (m ks v)
@@ -167,10 +167,10 @@
 
 ;; Internal: apply f to the value at the path and store it back.
 (defun update-in-at (m ks i f)
-  (let ((k (nth ks i)))
-    (if (= (+ i 1) (count ks))
-        (assoc m k (f (get m k)))
-        (assoc m k (update-in-at (get m k (hash-map)) ks (+ i 1) f)))))
+  (let ((k (nth ks i)) (size (count ks)))
+    (cond ((>= i size) (throw "update-in requires a non-empty path"))
+          ((= (+ i 1) size) (assoc m k (f (get m k))))
+          (true (assoc m k (update-in-at (get m k (hash-map)) ks (+ i 1) f))))))
 
 ;; Nested update with a unary function: (update-in cfg [:retries] inc)
 (defun update-in (m ks f)

@@ -146,6 +146,25 @@ fn run_stdlib_case(body: &str, expected: &str) {
 }
 
 #[test]
+fn stdlib_nested_updates_reject_empty_paths_before_calling_the_callback() {
+    run_stdlib_case(
+        r#"(defun check-updates ()
+             (print (try (assoc-in {} [] 1) (catch e (error-value e))))
+             (print (try (update-in {} [] (lambda (x) (print :unexpected) x))
+                         (catch e (error-value e))))
+             (print (try (assoc-in {} :bad 3) (catch e (error-value e))))
+             (print (try (update-in {} :bad inc) (catch e (error-value e))))
+             (print (get-in (assoc-in {} [:a :b] 5) [:a :b]))
+             (print (get-in (update-in {:n 4} [:n] inc) [:n])))
+           (check-updates)"#,
+        concat!(
+            "assoc-in requires a non-empty path\nupdate-in requires a non-empty path\n",
+            "nth: expected collection, got :bad\nnth: expected collection, got :bad\n5\n5\n"
+        ),
+    );
+}
+
+#[test]
 fn stdlib_partition_errors_are_catchable() {
     run_stdlib_case(
         "(print (try (partition 0 []) (catch e (error-value e))))
