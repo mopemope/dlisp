@@ -73,6 +73,7 @@ String:
 - `string-length`, `substring`, `string-append`, `string-split`, `string-replace`, `string-upper`, `string-lower`, `string-trim`, `string-trim-left`, `string-trim-right`, `string-starts-with?`, `string-ends-with?`, `string-contains?`, `string-index-of`, `string->number`, `number->string`, `char-at`
 - `substring` は文字単位で開始位置を含み、終了位置を含まない。引数の個数・型の誤りや範囲外の位置は try で捕捉できる
 - `string-append` は引数がなければ空文字列を返す。引数に文字列以外の値があれば、引数が一つでもエラーになる
+- `str` は各引数を文字列に変換し、区切りを入れず順に連結する。引数がなければ空文字列を返す
 
 JSON
 - `json-parse` は JSON 文字列を DLisp の値に変換し、`json-stringify` は対応する値を JSON 文字列に変換する。全経路で利用でき、変換エラーは例外処理で捕捉できる

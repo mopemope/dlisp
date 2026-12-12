@@ -24,11 +24,11 @@ pub unsafe extern "C" fn dlisp_print(val: *mut DlispValue) {
     let _ = out.flush();
 }
 
-/// Renders an argument in an error message using Lisp value syntax.
+/// Renders a value for `str` and error messages using Lisp syntax.
 ///
 /// # Safety
 /// `value` must be null or point to a valid runtime value.
-pub(crate) unsafe fn format_error_argument(value: *mut DlispValue) -> String {
+pub(crate) unsafe fn format_lisp_value(value: *mut DlispValue) -> String {
     ValueDisplay {
         value,
         closure_label: "<user-func>",

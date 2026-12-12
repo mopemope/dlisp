@@ -296,6 +296,19 @@ fn string_append_checks_every_argument_after_evaluation() {
 }
 
 #[test]
+fn str_converts_and_concatenates_values_in_order() {
+    run_string_case(
+        r#"(print (str [1 2]))
+           (print (str {:k (list :a [true nil])}))
+           (print (= (str) ""))
+           (print (str "n=" 3 ", " :東京 " " nil))
+           (print (str (progn (print "first") "first") (progn (print "second") "second")))
+           (print (try (str "before" (throw :stop) (print :skipped)) (catch e (error-value e))))"#,
+        "[1 2]\n{:k (:a [true nil])}\ntrue\nn=3, :東京 nil\nfirst\nsecond\nfirstsecond\n:stop\n",
+    );
+}
+
+#[test]
 fn string_split_preserves_earlier_elements_across_collections() {
     let input = (0..10_000)
         .map(|i| format!("p{i}"))

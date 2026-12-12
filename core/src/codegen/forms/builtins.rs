@@ -96,12 +96,12 @@ pub fn compile_builtin<M: Module>(
         ">=" => compile_binary_comparison(ctx, op, list, ctx.builtins.funcs.dlisp_gte),
         "<=" => compile_binary_comparison(ctx, op, list, ctx.builtins.funcs.dlisp_lte),
         "/=" => compile_binary_comparison(ctx, op, list, ctx.builtins.funcs.dlisp_neq),
-        "str" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_str, false),
         "string-length" => {
             compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_string_length, false)
         }
         "substring" => compile_substring(ctx, list), // Special case for 3 args
-        "string-append" => compile_string_append(ctx, &list[1..]),
+        "str" => compile_string_concat(ctx, op, &list[1..]),
+        "string-append" => compile_string_concat(ctx, op, &list[1..]),
         // predicates
         "nil?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_nil_p, false),
         "list?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_list_p, false),
@@ -397,8 +397,9 @@ fn compile_numeric_arithmetic<M: Module>(
     Ok(acc)
 }
 
-fn compile_string_append<M: Module>(
+fn compile_string_concat<M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
+    op: &str,
     args: &[Value],
 ) -> Result<IrValue, String> {
     // Evaluate every argument before checking types, as in the interpreter.
@@ -407,8 +408,17 @@ fn compile_string_append<M: Module>(
         values.push(ctx.compile_expr(expr)?);
         ensure_open_block(ctx);
     }
+    if op == "str" {
+        let convert = ctx
+            .module
+            .declare_func_in_func(ctx.builtins.funcs.dlisp_str, ctx.builder.func);
+        for value in &mut values {
+            let call = ctx.builder.ins().call(convert, &[*value]);
+            *value = ctx.builder.inst_results(call)[0];
+        }
+    }
     let mut values = values.into_iter();
-    let mut result = if args.len() < 2 {
+    let mut result = if args.is_empty() || (args.len() == 1 && op == "string-append") {
         // The unary case still needs to validate its operand.
         ctx.compile_expr(&Value::String(String::new()))?
     } else {

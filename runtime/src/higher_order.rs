@@ -1,7 +1,7 @@
 use crate::cmp::dlisp_is_truthy;
 use crate::errors::raise_message;
 use crate::lists::{build_list, list_to_vec, vector_to_vec};
-use crate::print::format_error_argument;
+use crate::print::format_lisp_value;
 use crate::value::{DlispValue, ValueType};
 use crate::vectors::{dlisp_make_vector, dlisp_vector_push};
 use crate::{dlisp_make_empty_list, dlisp_make_nil, dlisp_vector_to_list};
@@ -83,7 +83,7 @@ pub unsafe extern "C" fn dlisp_map(
         let Some(elems) = collection_to_elems(coll) else {
             return raise_message(&format!(
                 "map expects a list or vector as the second argument, got: {}",
-                format_error_argument(coll)
+                format_lisp_value(coll)
             ));
         };
 
