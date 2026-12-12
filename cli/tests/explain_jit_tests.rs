@@ -340,3 +340,48 @@ fn compiled_exit_completes_when_jit_report_stderr_is_blocked() {
     assert_eq!(stdout, b":before\n");
     assert!(!after.exists());
 }
+
+#[test]
+fn jit_recv_yields_to_the_local_sender_through_a_forward_call() {
+    let dir = TempDir::new().unwrap();
+    let program = r#"
+        (defun wait-for-message (ch) (print :before) (receive-one ch))
+        (defun receive-one (ch) (recv ch))
+        (let ((ch (chan)))
+          (spawn (lambda () (send ch 42)))
+          (print (wait-for-message ch)))
+    "#;
+    let output = run(&dir, program, &["--explain-jit"], &[]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b":before\n42\n");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("JIT receive-one: compiled"), "{stderr}");
+    assert!(stderr.contains("JIT wait-for-message: compiled after retry (interpreter boundary: blocking recv with local tasks)"), "{stderr}");
+}
+
+#[test]
+fn jit_recv_distinguishes_local_names_from_calls_in_initializers() {
+    let dir = TempDir::new().unwrap();
+    let program = r#"
+        (defun increment (recv) (+ recv 1))
+        (defun collect (&rest recv) (count recv))
+        (defun through-binding (ch) (let ((quote (recv ch))) quote))
+        (let ((ch (chan)))
+          (spawn (lambda () (send ch 42)))
+          (print (increment 10))
+          (print (collect 1 2 3))
+          (print (through-binding ch)))
+    "#;
+    let output = run(&dir, program, &["--explain-jit"], &[]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"11\n3\n42\n");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("JIT increment: compiled\n"), "{stderr}");
+    assert!(stderr.contains("JIT collect: compiled\n"), "{stderr}");
+    assert!(
+        stderr.contains(
+            "JIT through-binding: compiled (interpreter boundary: blocking recv with local tasks)"
+        ),
+        "{stderr}"
+    );
+}
