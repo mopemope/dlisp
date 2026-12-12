@@ -5,8 +5,11 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 fn run(dir: &TempDir, source: &str, before: &[&str], after: &[&str]) -> Output {
-    let file = dir.path().join("probe.lisp");
-    fs::write(&file, source).unwrap();
+    run_file(dir, "probe.lisp", source, before, after)
+}
+
+fn run_file(dir: &TempDir, file: &str, source: &str, before: &[&str], after: &[&str]) -> Output {
+    fs::write(dir.path().join(file), source).unwrap();
     cargo_bin_cmd!("dlisp")
         .current_dir(dir.path())
         .env("XDG_STATE_HOME", dir.path().join("state"))
@@ -90,6 +93,46 @@ fn reports_script_io_boundary_choices_without_repeating_side_effects() {
         ),
         "{stderr}"
     );
+}
+
+#[test]
+fn preserves_script_argument_separators() {
+    let dir = TempDir::new().unwrap();
+    let source = "(defun main () (dolist (arg (script-args)) (print arg)))";
+    let after = ["--", "--", "arg", "", "two words", "--explain-jit"];
+    for (file, explicit_file) in [
+        ("probe.lisp", false),
+        ("probe.lisp", true),
+        ("-script.lisp", true),
+    ] {
+        let expected_stdout = if explicit_file {
+            "--\n--\narg\n\ntwo words\n--explain-jit\n"
+        } else {
+            "--\narg\n\ntwo words\n--explain-jit\n"
+        };
+        for explain in [false, true] {
+            let mut before = Vec::new();
+            if explain {
+                before.push("--explain-jit");
+            }
+            if explicit_file {
+                before.push("--");
+            }
+            let output = run_file(&dir, file, source, &before, &after);
+            assert!(output.status.success(), "{before:?} {file}: {output:?}");
+            assert_eq!(
+                output.stdout,
+                expected_stdout.as_bytes(),
+                "{before:?} {file}"
+            );
+            let expected_stderr = if explain { "JIT main: compiled\n" } else { "" };
+            assert_eq!(
+                output.stderr,
+                expected_stderr.as_bytes(),
+                "{before:?} {file}"
+            );
+        }
+    }
 }
 
 #[test]
