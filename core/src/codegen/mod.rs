@@ -159,6 +159,7 @@ pub struct CodeGen {
     pub builtins_initialized: bool,
     pub global_functions: HashMap<String, FunctionMetadata>,
     pub global_variables: HashMap<String, DataId>,
+    pub conditional_globals: std::collections::HashSet<String>,
 }
 
 impl Default for CodeGen {
@@ -170,6 +171,7 @@ impl Default for CodeGen {
             builtins_initialized: false,
             global_functions: HashMap::new(),
             global_variables: HashMap::new(),
+            conditional_globals: Default::default(),
         }
     }
 }
@@ -351,6 +353,7 @@ impl CodeGen {
                 ptr_type: int,
                 global_functions: &self.global_functions,
                 global_variables: &self.global_variables,
+                conditional_globals: &self.conditional_globals,
             };
 
             trans_ctx.push_scope(initial_scope);
@@ -443,6 +446,7 @@ impl CodeGen {
             ptr_type: int,
             global_functions: &self.global_functions,
             global_variables: &self.global_variables,
+            conditional_globals: &self.conditional_globals,
         };
 
         trans_ctx.push_scope(HashMap::new());

@@ -35,6 +35,7 @@ impl Default for CompilerOptions {
 pub struct AOTCompiler {
     codegen: CodeGen,
     module: ObjectModule,
+    defined_functions: std::collections::HashSet<String>,
     interpreter: Interpreter,
     env: Rc<RefCell<Environment>>,
 }
@@ -92,6 +93,7 @@ impl AOTCompiler {
         Self {
             codegen: CodeGen::new(),
             module,
+            defined_functions: Default::default(),
             interpreter: Interpreter::new(),
             env: default_env(),
         }
@@ -127,30 +129,6 @@ impl AOTCompiler {
         for expr in ast {
             self.collect_expanded_expr(expr, &mut expanded_ast, CompileTimeMode::None)
                 .await?;
-        }
-
-        for expr in &expanded_ast {
-            if let Value::List(l) = expr
-                && let Some(Value::Symbol(s)) = l.first()
-            {
-                match s.as_str() {
-                    "defvar" => {
-                        if let Some(Value::Symbol(name)) = l.get(1) {
-                            self.codegen
-                                .declare_global_variable(&mut self.module, name)?;
-                        }
-                    }
-                    "setq" => {
-                        for idx in (1..l.len()).step_by(2) {
-                            if let Some(Value::Symbol(name)) = l.get(idx) {
-                                self.codegen
-                                    .declare_global_variable(&mut self.module, name)?;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
         }
 
         let mut init_exprs = Vec::new();
@@ -282,6 +260,62 @@ impl AOTCompiler {
         Ok(bytes)
     }
 
+    // Visit expressions in source order, while the compile-time environment
+    // contains only macros and imports seen before this assignment.
+    fn collect_global_bindings(&mut self, expr: &Value, conditional: bool) -> Result<(), String> {
+        let Value::List(items) = expr else {
+            return Ok(());
+        };
+        let [Value::Symbol(op), args @ ..] = items.as_slice() else {
+            return Ok(());
+        };
+        match (op.as_str(), args) {
+            ("progn" | "do", body) => {
+                for form in body {
+                    self.collect_global_bindings(form, conditional)?;
+                }
+            }
+            ("if" | "when" | "unless", [condition, branches @ ..]) => {
+                self.collect_global_bindings(condition, conditional)?;
+                for branch in branches {
+                    self.collect_global_bindings(branch, true)?;
+                }
+            }
+            ("defvar", [Value::Symbol(name), init, ..]) => {
+                self.collect_global_bindings(init, true)?;
+                if conditional {
+                    self.codegen.conditional_globals.insert(name.clone());
+                }
+                self.codegen
+                    .declare_global_variable(&mut self.module, name)?;
+            }
+            ("defun", [Value::Symbol(name), ..]) => {
+                self.defined_functions.insert(name.clone());
+            }
+            ("setq", args) if args.len().is_multiple_of(2) => {
+                for [target, value] in args.as_chunks::<2>().0 {
+                    self.collect_global_bindings(value, conditional)?;
+                    if conditional {
+                        continue;
+                    }
+                    let Value::Symbol(name) = target else {
+                        return Err("setq even arguments must be symbols".into());
+                    };
+                    if !self.codegen.global_variables.contains_key(name)
+                        && !self.defined_functions.contains(name)
+                        && self.env.borrow().get(name).is_none()
+                    {
+                        return Err(format!("Undefined variable '{name}'"));
+                    }
+                    self.codegen
+                        .declare_global_variable(&mut self.module, name)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     #[async_recursion(?Send)]
     async fn collect_required_module(
         &mut self,
@@ -389,6 +423,7 @@ impl AOTCompiler {
             }
         }
 
+        self.collect_global_bindings(&expanded, false)?;
         expanded_ast.push(expanded);
         Ok(())
     }

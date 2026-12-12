@@ -34,6 +34,5 @@ pub fn compile_spawn<M: Module>(
 
     ctx.builder.ins().call(local_spawn, &[closure_ptr]);
 
-    // spawn returns nil (0)
-    Ok(ctx.builder.ins().iconst(ctx.ptr_type, 0))
+    ctx.make_nil()
 }

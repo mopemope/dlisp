@@ -143,6 +143,7 @@ pub fn compile_lambda<M: Module>(
                 ptr_type: int,
                 global_functions: ctx.global_functions,
                 global_variables: ctx.global_variables,
+                conditional_globals: ctx.conditional_globals,
             };
 
             trans_ctx.push_scope(initial_scope);

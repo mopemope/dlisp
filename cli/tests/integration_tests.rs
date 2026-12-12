@@ -437,6 +437,91 @@ fn test_syntax_error() {
 }
 
 #[test]
+fn top_level_setq_requires_an_existing_binding() {
+    for source in [
+        "(defvar typo) (setq typo 42)",
+        "(setq typo 42) (print typo)",
+        "(setq typo 42) (defmacro typo () 1)",
+        "(setq typo 42) (defvar typo 1)",
+        "(defvar found 0) (setq found 3 typo 4)",
+    ] {
+        let (_dir, script, output) = write_temp_script("unbound", source);
+        for compile in [false, true] {
+            let mut cmd = dlisp_cmd();
+            if compile {
+                cmd.arg("compile").arg("-o").arg(&output);
+            }
+            cmd.arg(&script)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("Undefined variable 'typo'"));
+            assert!(!output.exists());
+        }
+    }
+}
+
+#[test]
+fn top_level_setq_respects_sequential_definitions_and_macros() {
+    for source in [
+        "(setq live (progn (defvar live 1) 2)) (print live)",
+        "(progn (do (defvar live 1))) (setq live 2) (print live)",
+        "(if true (defvar live 1) nil) (setq live 2) (print live)",
+        "(when true (defvar live (if false 1))) (setq live 2) (print live)",
+        "(when true (defvar live (spawn (lambda () 1)))) (setq live 2) (print live)",
+        "(defmacro live () 1) (setq live 2) (print live)",
+    ] {
+        let (_dir, script, output) = write_temp_script("sequential", source);
+        dlisp_cmd().arg(&script).assert().success().stdout("2\n");
+        dlisp_cmd()
+            .arg("compile")
+            .arg(&script)
+            .arg("-o")
+            .arg(&output)
+            .assert()
+            .success();
+        Command::new(&output).assert().success().stdout("2\n");
+    }
+}
+
+#[test]
+fn setq_checks_conditionally_initialized_globals_at_runtime() {
+    let (_dir, script, output) = write_temp_script(
+        "conditional",
+        "(defvar enabled false)
+         (when enabled (defvar live 1))
+         (print (try (setq live 2) (catch e (error-value e))))",
+    );
+    let expected = "Undefined variable 'live'\n";
+    dlisp_cmd().arg(&script).assert().success().stdout(expected);
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+    Command::new(&output).assert().success().stdout(expected);
+}
+
+#[test]
+fn top_level_setq_can_replace_existing_functions() {
+    let (_dir, script, output) = write_temp_script(
+        "rebind",
+        "(defun f () 1) (setq f (lambda () 2))
+         (setq string-length (lambda (x) x)) (print (string-length (f)))",
+    );
+    dlisp_cmd().arg(&script).assert().success().stdout("2\n");
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+    Command::new(&output).assert().success().stdout("2\n");
+}
+
+#[test]
 fn test_compile_executes_top_level_and_global_state() {
     let (_dir, script, output) = write_temp_script(
         "compiled_globals",

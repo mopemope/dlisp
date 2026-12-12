@@ -31,6 +31,7 @@ pub struct FunctionTranslationContext<'a, 'func, M: Module> {
     pub ptr_type: Type,
     pub global_functions: &'a HashMap<String, crate::codegen::FunctionMetadata>,
     pub global_variables: &'a HashMap<String, DataId>,
+    pub conditional_globals: &'a std::collections::HashSet<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -851,6 +852,24 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 _ => return Err("setq even arguments must be symbols".to_string()),
             };
             let val = self.compile_expr(&args[i + 1])?;
+            if self.conditional_globals.contains(symbol)
+                && self.local_variable(symbol).is_none()
+                && !self.captured_vars.contains_key(symbol)
+            {
+                // A skipped defvar leaves a null slot. Lisp nil is a real value.
+                let current = self.resolve_variable(symbol)?;
+                let absent = self.builder.ins().icmp_imm_u(IntCC::Equal, current, 0);
+                let error = self.builder.create_block();
+                let bound = self.builder.create_block();
+                self.builder.ins().brif(absent, error, &[], bound, &[]);
+                self.builder.switch_to_block(error);
+                self.builder.seal_block(error);
+                let message =
+                    self.compile_expr(&Value::String(format!("Undefined variable '{symbol}'")))?;
+                crate::codegen::forms::try_catch::throw_value(self, message);
+                self.builder.switch_to_block(bound);
+                self.builder.seal_block(bound);
+            }
             self.assign_symbol(symbol, val)?;
             last_val = val;
         }

@@ -134,7 +134,7 @@ pub fn compile_throw<M: Module>(
 }
 
 /// Raises an already evaluated value and terminates the current block.
-pub(super) fn throw_value<M: Module>(
+pub(in crate::codegen) fn throw_value<M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
     val: IrValue,
 ) -> IrValue {
