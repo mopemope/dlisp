@@ -130,6 +130,38 @@ fn assert_parity(name: &str, interpreted: &RunResult, compiled: &RunResult) {
 }
 
 #[test]
+fn closure_arguments_match_cli_and_aot_output() {
+    let source_dir = tempfile::tempdir().expect("failed to create source directory");
+    let name = "closure_argument.lisp";
+    let source = source_dir.path().join(name);
+    fs::write(
+        &source,
+        r#"(defun pass-through (x) x)
+           (defun make-probe () (print "once") (pass-through (lambda () 7)))
+           (defun call-it (f x) (f x))
+           (defun make-indirect () (call-it pass-through (lambda () 13)))
+           (defun make-local ()
+             (let ((pass (lambda (x) x))) (pass (lambda () 17))))
+           (let ((f (make-probe))) (print (f)))
+           (let ((f (make-indirect))) (print (f)))
+           (let ((f (make-local))) (print (f)))
+           (let ((ch (chan)))
+             (spawn (lambda ()
+               (send ch (try (let ((f (make-indirect))) (f))
+                             (catch e (error-value e))))))
+             (print (recv ch)))
+           (print (try (throw (pass-through 23)) (catch e (error-value e))))"#,
+    )
+    .unwrap();
+    let interpreted = run_interpreted(&source);
+    let tempdir = tempfile::tempdir().expect("failed to create AOT directory");
+    let compiled = run_compiled(&source, &tempdir, name);
+    assert_parity(name, &interpreted, &compiled);
+    assert_eq!(compiled.stdout, "once\n7\n13\n17\n13\n23\n");
+    assert_eq!(compiled.code, 0);
+}
+
+#[test]
 fn examples_match_interpreter_and_aot_output() {
     let dir = example_dir();
     assert!(

@@ -49,7 +49,7 @@ pub async fn apply(
             if let Some(code_ptr) = jit_code
                 && !(interpreter.has_other_local_tasks()
                     && interpreter.jit.script_io_may_block(code_ptr))
-                && !interpreter.jit.interpreted_returns.contains(&code_ptr)
+                && !interpreter.jit.returns_closure(code_ptr)
                 && !interpreter.jit.script_io_bindings_changed(
                     code_ptr,
                     &captured_env.as_ref().unwrap_or(env).borrow(),

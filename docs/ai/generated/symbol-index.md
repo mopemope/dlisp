@@ -12,7 +12,7 @@ Registered in the evaluator registry.
 - `and` — core/src/forms/registry.rs:595
 - `apply` — core/src/forms/registry.rs:609
 - `cond` — core/src/forms/registry.rs:594
-- `defmacro` — core/src/interpreter.rs:130
+- `defmacro` — core/src/interpreter.rs:135
 - `defun` — core/src/forms/registry.rs:583
 - `defvar` — core/src/forms/registry.rs:589
 - `do` — core/src/forms/registry.rs:593
