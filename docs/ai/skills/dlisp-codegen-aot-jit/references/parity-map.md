@@ -45,9 +45,10 @@ across compiled collection operations.
 
 Compiled function identities remain available as Map keys. At the
 interpreter boundary, known closure-bearing return expressions run in the
-evaluator. The result bridge reports an unsupported value when conversion
-fails after a compiled function runs. Compiled indirect calls validate Lisp
-arity and pass remaining arguments as the `&rest` list.
+evaluator. Map pattern lookups are lexical initializers so return analysis
+can follow closures bound by `match`. The result bridge reports an unsupported
+value when conversion fails after a compiled function runs. Compiled indirect
+calls validate Lisp arity and pass remaining arguments as the `&rest` list.
 
 ## Interpreter-only by default
 Builtins absent from `COMPILED_BUILTINS` are interpreter-only. The JIT gate

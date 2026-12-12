@@ -99,10 +99,25 @@
         ([1 {(progn (setq n (+ n 1)) :a) _}] :bad)
         (_ :ok))
       n])
+   (let ((order 0))
+     [(match [{:a 1} {:b 2}]
+        ([{(progn (setq order (+ (* order 10) 1)) :a) a}
+          {(progn (setq order (+ (* order 10) 2)) :b) b}]
+         (+ a b)))
+      order])
    (try (match {:a 1}
           ({(throw :key-error) _} :bad)
           (_ :bad))
         (catch e (error-value e)))])
+
+(defun map-pattern-pick ()
+  (match {:v (lambda () 42)}
+    ({:v f} f)))
+
+(defun map-pattern-pick-nested ()
+  (let ((n 40))
+    (match {:v [(lambda () (+ n 3))]}
+      (({:v [f]} :when true) f))))
 
 (defun main ()
   ;; literals + wildcard
@@ -130,6 +145,9 @@
   (print (map-pattern-probe))
   (print (map-pattern-key-probe))
   (print (match-binding-probe))
+  (let ((f (map-pattern-pick))
+        (g (map-pattern-pick-nested)))
+    (print [(f) (g)]))
   ;; nested patterns
   (print (nested [{:kind :add} 5]))
   ;; no matching clause yields nil

@@ -22,9 +22,28 @@ async fn test_match_map_pattern_parity() {
             ),
             (
                 "map-pattern-key-probe",
-                "[[:ok 1] [7 1] [:ok :ok :ok 0] :key-error]",
+                "[[:ok 1] [7 1] [:ok :ok :ok 0] [3 12] :key-error]",
             ),
         ] {
+            let mut function = env.borrow().get(name).unwrap();
+            let Value::UserFunc { jit_code, body, .. } = &mut function else {
+                panic!("{name} must be a user function");
+            };
+            assert!(jit_code.is_some(), "{name} must compile");
+            if compiled {
+                // An interpreter fallback would return nil, even if a JIT
+                // pointer exists for the function.
+                body.clear();
+            } else {
+                *jit_code = None;
+            }
+            env.borrow_mut().set(name.into(), function);
+            let expected = parse(expected).unwrap().remove(0);
+            let call = Value::List(vec![Value::Symbol(name.into())]);
+            let result = interpreter.eval(call, &mut env).await.unwrap();
+            assert_eq!(result, expected, "{name}, compiled={compiled}");
+        }
+        for name in ["map-pattern-pick", "map-pattern-pick-nested"] {
             let mut function = env.borrow().get(name).unwrap();
             let Value::UserFunc { jit_code, .. } = &mut function else {
                 panic!("{name} must be a user function");
@@ -34,10 +53,15 @@ async fn test_match_map_pattern_parity() {
                 *jit_code = None;
                 env.borrow_mut().set(name.into(), function);
             }
-            let expected = parse(expected).unwrap().remove(0);
-            let call = Value::List(vec![Value::Symbol(name.into())]);
-            let result = interpreter.eval(call, &mut env).await.unwrap();
-            assert_eq!(result, expected, "{name}, compiled={compiled}");
         }
+        let call = parse("(let ((f (map-pattern-pick)) (g (map-pattern-pick-nested))) [(f) (g)])")
+            .unwrap()
+            .remove(0);
+        let result = interpreter.eval(call, &mut env).await.unwrap();
+        assert_eq!(
+            result,
+            Value::Vector(vec![Value::Integer(42), Value::Integer(43)]),
+            "compiled={compiled}",
+        );
     }
 }

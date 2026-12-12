@@ -242,22 +242,23 @@
   ;; environment, so the eager JIT compilation set stays free of them and
   ;; every execution path sees identical behaviour.
   (let ((build nil)
+        (expand-checks nil)
         (expand-clause nil)
-        (expand-all nil)
-        (value-slots nil))
-    ;; Return the predicate expression and the binding pairs for pat.
-    ;; The unchecked &rest tail only collects bindings.
+        (expand-all nil))
+    ;; Return the ordered checks and the final user bindings for pat.
+    ;; A vector [name expr] in the checks introduces a private lexical binding
+    ;; for later checks and bindings. The unchecked &rest tail only binds.
     (setq build
           (lambda (pat var checked?)
             (cond
               ((symbol? pat)
-               (list true (if (= pat '_) nil (list (list pat var)))))
+               (list nil (if (= pat '_) nil (list (list pat var)))))
               ((vector? pat)
                (let* ((ri (match-rest-index pat 0))
                       (fixed-end (if ri ri (count pat)))
                       (count-test (if ri `(>= (count ,var) ,fixed-end)
                                        `(= (count ,var) ,fixed-end)))
-                      (preds true)
+                      (checks nil)
                       (bs (if ri
                               (second (build (nth pat (+ ri 1))
                                              `(drop ,fixed-end ,var) false))
@@ -266,9 +267,11 @@
                  (while (> i 0)
                    (setq i (- i 1))
                    (let ((child (build (nth pat i) `(nth ,var ,i) checked?)))
-                     (setq preds `(and ,(car child) ,preds))
+                     (setq checks (append (car child) checks))
                      (setq bs (append (second child) bs))))
-                 (list `(and (or (list? ,var) (vector? ,var)) ,count-test ,preds)
+                 (list (if checked?
+                           (cons `(or (list? ,var) (vector? ,var)) (cons count-test checks))
+                           nil)
                        bs)))
               ((map? pat)
                (let* ((ks (keys pat))
@@ -282,57 +285,63 @@
                           (lookup `(get ,var ,key-name))
                           (value (if checked? (gensym "#match-value-") lookup))
                           (child (build (get pat key) value checked?))
-                          (test (car child))
+                          (child-checks (car child))
                           (bindings (second child)))
                      (when checked?
-                       ;; Cache the lookup only after the key exists. Both the
-                       ;; recursive predicate and the bindings use that value.
-                       (when (or (not (= test true)) (not (empty-list? bindings)))
-                         (setq value-slots (cons (list value nil) value-slots))
-                         (setq test `(progn (setq ,value ,lookup) ,test)))
                        (setq checks
-                             (cons `(let ((,key-name ,key))
-                                      (and (contains? ,var ,key-name) ,test))
-                                   checks)))
+                             (if (and (empty-list? child-checks) (empty-list? bindings))
+                                 (cons `(let ((,key-name ,key))
+                                          (contains? ,var ,key-name))
+                                       checks)
+                                 ;; Bind the lookup after confirming presence.
+                                 ;; Tests and destructuring share that value.
+                                 (cons [key-name key]
+                                       (cons `(contains? ,var ,key-name)
+                                             (cons [value lookup]
+                                                   (append child-checks checks)))))))
                      (setq bs (append bindings bs))))
-                 (list (cons 'and (cons `(map? ,var) checks)) bs)))
+                 (list (if checked? (cons `(map? ,var) checks) nil) bs)))
               ;; Literal patterns compare structurally.
-              (true (list `(= ,var ,pat) nil)))))
-    ;; Keep each clause's cache in a private scope. The reader does not
-    ;; accept '#' in names, so these temporaries cannot shadow source names.
+              (true (list (if checked? (list `(= ,var ,pat)) nil) nil)))))
+    ;; Bind each lookup in the scope where its key is known to exist.
+    ;; Lexical initializers also let JIT return analysis follow closures
+    ;; extracted from the subject.
+    (setq expand-checks
+          (lambda (checks success)
+            (let ((i (count checks)))
+              (while (> i 0)
+                (setq i (- i 1))
+                (let ((step (nth checks i)))
+                  (setq success
+                        (if (vector? step)
+                            `(let ((,(nth step 0) ,(nth step 1))) ,success)
+                            `(if ,step ,success nil)))))
+              success)))
+    ;; The reader does not accept '#' in names, so generated lexical
+    ;; bindings cannot shadow source names.
     (setq expand-clause
           (lambda (g clause next)
-            (setq value-slots nil)
             (let* ((split (match-guard-split (car clause)))
                    (core (if split (car split) (car clause)))
                    (guard (second split))
-                   (body (cdr clause))
+                   (body `(progn ,@(cdr clause)))
                    (built (build core g true))
-                   (pred (car built))
-                   (bs (second built))
-                   (expanded
-                    (cond
-                      ((empty-list? bs)
-                       `(if ,(if split `(and ,pred ,guard) pred) (progn ,@body) ,next))
-                      ((not split)
-                       `(if ,pred (let ,bs (progn ,@body)) ,next))
-                      (true
-                       ;; The guard and body share bindings. The next clause
-                       ;; runs outside those bindings, even if the body yields nil.
-                       (let ((matched (gensym "#match-matched-"))
-                             (result (gensym "#match-result-")))
-                         `(let ((,matched false))
-                            (let ((,result
-                                   (if ,pred
-                                       (let ,bs
-                                         (when ,guard
-                                           (setq ,matched true)
-                                           (progn ,@body)))
-                                       nil)))
-                              (if ,matched ,result ,next))))))))
-              (if (empty-list? value-slots)
-                  expanded
-                  `(let ,value-slots ,expanded)))))
+                   (checks (car built))
+                   (bs (second built)))
+              (if (or (some vector? checks) (and split (not (empty-list? bs))))
+                  ;; Keep the guard and body together. The next clause runs
+                  ;; outside their bindings, including when the body yields nil.
+                  (let* ((matched (gensym "#match-matched-"))
+                         (result (gensym "#match-result-"))
+                         (success `(progn (setq ,matched true) ,body))
+                         (guarded (if split `(when ,guard ,success) success))
+                         (bound (if (empty-list? bs) guarded `(let ,bs ,guarded))))
+                    `(let ((,matched false))
+                       (let ((,result ,(expand-checks checks bound)))
+                         (if ,matched ,result ,next))))
+                  (let ((pred (cons 'and (if split (append checks (list guard)) checks)))
+                        (bound (if (empty-list? bs) body `(let ,bs ,body))))
+                    `(if ,pred ,bound ,next))))))
     ;; Expand all clauses into nested ifs ending in nil when nothing
     ;; matches.
     (setq expand-all
