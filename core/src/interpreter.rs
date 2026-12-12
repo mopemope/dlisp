@@ -9,6 +9,7 @@ use crate::jit::{JIT, ScriptIoRegistry};
 pub mod apply;
 
 use crate::eval_failure::EvalFailure;
+use crate::forms::defun::ClosureReturnRegistry;
 use crate::forms::registry::{FormRegistry, standard_registry};
 
 /// Default maximum concurrent `eval`/`expand`/backquote nesting before evaluation
@@ -32,6 +33,7 @@ fn effective_max_eval_depth() -> usize {
 #[derive(Default)]
 pub(crate) struct LocalSession {
     script_io: ScriptIoRegistry,
+    closure_returns: ClosureReturnRegistry,
 }
 
 /// Tree-walking evaluator with a special form registry and JIT handle.
@@ -65,7 +67,10 @@ impl Interpreter {
 
     pub(crate) fn with_local_session(local_session: Rc<LocalSession>) -> Self {
         Self {
-            jit: JIT::with_script_io_registry(local_session.script_io.clone()),
+            jit: JIT::with_registries(
+                local_session.script_io.clone(),
+                local_session.closure_returns.clone(),
+            ),
             forms: standard_registry(),
             last_error: None,
             max_eval_depth: effective_max_eval_depth(),

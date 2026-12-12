@@ -999,6 +999,199 @@ async fn test_local_call_returning_closure_runs_side_effects_once() {
 }
 
 #[tokio::test]
+async fn test_closure_argument_returns_through_compiled_helpers() {
+    let definitions = r#"
+        (defun make-probe (counter)
+          (reset! counter (+ (deref counter) 1))
+          (forward (lambda () 7)))
+        (defun forward (x) (collect 0 {:f [x]}))
+        (defun collect (ignored &rest xs) (first xs))
+        (defun identity-probe (x) x)
+        (defun make-direct (counter)
+          (reset! counter (+ (deref counter) 1))
+          (identity-probe (lambda () 11)))
+        (defun call-it (f x) (f x))
+        (defun make-indirect () (call-it identity-probe (lambda () 13)))
+        (defun make-local ()
+          (let ((pass (lambda (x) x))) (pass (lambda () 17))))
+        (defun numeric-probe () (identity-probe 23))
+    "#;
+    for compiled in [false, true] {
+        let mut env = default_env();
+        let mut interpreter = Interpreter::new();
+        for form in parse(definitions).unwrap() {
+            interpreter.eval(form, &mut env).await.unwrap();
+        }
+        for name in [
+            "make-probe",
+            "forward",
+            "collect",
+            "identity-probe",
+            "make-direct",
+            "call-it",
+            "make-indirect",
+            "make-local",
+            "numeric-probe",
+        ] {
+            let mut function = env.borrow().get(name).unwrap();
+            let Value::UserFunc { jit_code, .. } = &mut function else {
+                panic!("{name} must be a user function");
+            };
+            assert!(jit_code.is_some(), "{name} must compile");
+            if !compiled {
+                *jit_code = None;
+                env.borrow_mut().set(name.into(), function);
+            }
+        }
+        let probe = parse(
+            "(let ((counter (atom 0)))
+               (let* ((f (make-direct counter))
+                      (m (make-probe counter))
+                      (g (get (get m :f) 0))
+                      (h (make-indirect))
+                      (i (make-local)))
+                 [(deref counter) (f) (g) (h) (i) (numeric-probe)]))",
+        )
+        .unwrap()
+        .remove(0);
+        let result = interpreter.eval(probe, &mut env).await.unwrap();
+        assert_eq!(result, parse("[2 11 7 13 17 23]").unwrap().remove(0));
+    }
+}
+
+#[tokio::test]
+async fn test_closure_return_dependencies_in_control_flow() {
+    let cases = [
+        ("cond", "(cond (x))", "(make-probe counter)"),
+        (
+            "branch-assignment",
+            "(let ((v nil)) (if true (setq v x) nil) v)",
+            "(make-probe counter)",
+        ),
+        (
+            "captured-assignment",
+            "(let* ((v nil) (read-v (lambda () v))) (setq v x) (read-v))",
+            "(make-probe counter)",
+        ),
+        (
+            "captured-else-assignment",
+            "(let* ((v nil) (read-v (lambda () v)))
+               (if false (setq v nil) (let ((spare nil)) (setq v x)))
+               (let ((v nil)) (read-v)))",
+            "(make-probe counter)",
+        ),
+        ("loop-empty", "(loop () x)", "(make-probe counter)"),
+        ("loop-init", "(loop (z x) z)", "(make-probe counter)"),
+        (
+            "loop-recur",
+            "(loop [z nil] (if z z (recur x)))",
+            "(make-probe counter)",
+        ),
+        (
+            "loop-prefix",
+            "(loop [a nil b nil tick 0]
+               (when (< tick 2) (let ((next x)) (recur next a (+ tick 1))))
+               b)",
+            "(make-probe counter)",
+        ),
+        (
+            "catch-implicit",
+            "(let ((err (lambda () 9))) (try (throw x) (catch err err)))",
+            "(error-value (make-probe counter))",
+        ),
+        (
+            "catch-unwrap",
+            "(try (if x (throw x)) 0 (catch err (error-value err)))",
+            "(make-probe counter)",
+        ),
+        (
+            "catch-helper",
+            "(try (raise-probe x) (catch err (error-value err)))",
+            "(make-probe counter)",
+        ),
+    ];
+    let expected = parse("[1 7]").unwrap().remove(0);
+    let mut results = Vec::new();
+    for (name, body, binding) in cases {
+        let program = format!(
+            "(defun raise-probe (x) (throw x))
+             (defun pass-probe (x) {body})
+             (defun make-probe (counter)
+               (reset! counter (+ (deref counter) 1))
+               (pass-probe (lambda () 7)))
+             (let ((counter (atom 0)))
+               (let ((f {binding})) [(deref counter) (f)]))"
+        );
+        for compiled in [false, true] {
+            let mut env = default_env();
+            let mut interpreter = Interpreter::new();
+            let mut forms = parse(&program).unwrap();
+            let probe = forms.pop().unwrap();
+            for form in forms {
+                interpreter.eval(form, &mut env).await.unwrap();
+            }
+            for name in ["raise-probe", "pass-probe", "make-probe"] {
+                let mut function = env.borrow().get(name).unwrap();
+                let Value::UserFunc { jit_code, .. } = &mut function else {
+                    panic!("{name} must be a user function");
+                };
+                assert!(jit_code.is_some(), "{name} must compile");
+                if !compiled {
+                    *jit_code = None;
+                    env.borrow_mut().set(name.into(), function);
+                }
+            }
+            let result = interpreter.eval(probe, &mut env).await;
+            if result.as_ref().ok() != Some(&expected) {
+                results.push((name, compiled, result));
+            }
+        }
+    }
+    assert!(
+        results.is_empty(),
+        "expected [1 7] in each case, got {results:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_spawned_task_uses_closure_return_information() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut env = default_env();
+            let mut interpreter = Interpreter::new();
+            for form in parse(
+                "(defun pass (x) x)
+                 (defun make-probe (counter)
+                   (reset! counter (+ (deref counter) 1))
+                   (pass (lambda () 42)))",
+            )
+            .unwrap()
+            {
+                interpreter.eval(form, &mut env).await.unwrap();
+            }
+            assert!(matches!(
+                env.borrow().get("make-probe"),
+                Some(Value::UserFunc {
+                    jit_code: Some(_),
+                    ..
+                })
+            ));
+            let form = parse(
+                "(let ((ch (chan)) (counter (atom 0)))
+                   (spawn (lambda ()
+                     (send ch (try (let ((f (make-probe counter))) (f))
+                                   (catch e (error-value e))))))
+                   (let ((value (recv ch))) [(deref counter) value]))",
+            )
+            .unwrap()
+            .remove(0);
+            let value = interpreter.eval(form, &mut env).await.unwrap();
+            assert_eq!(value, parse("[1 42]").unwrap().remove(0));
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn test_distinct_named_closure_factories_remain_distinct_map_keys() {
     let result = eval_code(
         r#"(defun make-first () (lambda () 7))

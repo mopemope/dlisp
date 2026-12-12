@@ -1,8 +1,8 @@
 use crate::ast::Value;
 use crate::codegen::CodeGen;
 use crate::environment::Environment;
+use crate::forms::defun::ClosureReturnRegistry;
 use cranelift_jit::{JITBuilder, JITModule};
-use std::collections::HashSet;
 
 mod script_io;
 use script_io::ScriptIoBindings;
@@ -12,18 +12,24 @@ pub(crate) use script_io::ScriptIoRegistry;
 pub struct JIT {
     codegen: CodeGen,
     module: JITModule,
-    pub(crate) interpreted_returns: HashSet<usize>,
+    pub(crate) closure_returns: ClosureReturnRegistry,
     script_io_bindings: ScriptIoBindings,
 }
 
 impl Default for JIT {
     fn default() -> Self {
-        Self::with_script_io_registry(ScriptIoRegistry::default())
+        Self::with_registries(
+            ScriptIoRegistry::default(),
+            ClosureReturnRegistry::default(),
+        )
     }
 }
 
 impl JIT {
-    pub(crate) fn with_script_io_registry(registry: ScriptIoRegistry) -> Self {
+    pub(crate) fn with_registries(
+        script_io: ScriptIoRegistry,
+        closure_returns: ClosureReturnRegistry,
+    ) -> Self {
         #[allow(unused_mut)]
         let mut builder = JITBuilder::new(cranelift_module::default_libcall_names()).unwrap();
 
@@ -415,8 +421,8 @@ impl JIT {
         Self {
             codegen: CodeGen::new(),
             module,
-            interpreted_returns: HashSet::new(),
-            script_io_bindings: ScriptIoBindings::new(registry),
+            closure_returns,
+            script_io_bindings: ScriptIoBindings::new(script_io),
         }
     }
 }
@@ -461,6 +467,10 @@ impl JIT {
 
     pub(crate) fn script_io_bindings_changed(&self, code: usize, env: &Environment) -> bool {
         self.script_io_bindings.changed(code, env)
+    }
+
+    pub(crate) fn returns_closure(&self, code: usize) -> bool {
+        self.closure_returns.returns_closure(code)
     }
 
     pub(crate) fn script_io_may_block(&self, code: usize) -> bool {

@@ -52,6 +52,7 @@
 - 関数本体は最後の式の値を返す。
 - 固定引数、`&rest`、自己再帰、後続定義で解決される相互再帰、`spawn` を含む関数は JIT compile path に乗り得る。
 - `spawn f arg...` は zero-arg thunk に lower して実行する。JIT 時点で未解決の呼び出しを含む関数は interpreter path にフォールバックする。
+- JIT と interpreter の境界では、関数値が戻り値に含まれると判定した呼び出しを interpreter で実行する。判定は本体の実行前に行い、ヘルパーに渡した引数から戻り値への伝播も調べる。
 
 ### `lambda`
 - 現在の environment をキャプチャした関数値を作る。

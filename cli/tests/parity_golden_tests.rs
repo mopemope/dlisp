@@ -130,6 +130,120 @@ fn assert_parity(name: &str, interpreted: &RunResult, compiled: &RunResult) {
 }
 
 #[test]
+fn closure_arguments_match_cli_and_aot_output() {
+    let source_dir = tempfile::tempdir().expect("failed to create source directory");
+    let name = "closure_argument.lisp";
+    let source = source_dir.path().join(name);
+    fs::write(
+        &source,
+        r#"(defun pass-through (x) x)
+           (defun pass-branch (x) (let ((v nil)) (if true (setq v x) nil) v))
+           (defun make-probe () (print "once") (pass-branch (lambda () 7)))
+           (defun call-it (f x) (f x))
+           (defun make-indirect () (call-it pass-through (lambda () 13)))
+           (defun make-local ()
+             (let ((pass (lambda (x) x))) (pass (lambda () 17))))
+           (defun pass-control (x)
+             (loop [a nil b nil n 0]
+               (when (< n 2) (recur x a (+ n 1)))
+               (cond (b))))
+           (defun raise-control (x) (throw x))
+           (defun make-control ()
+             (try (raise-control (pass-control (lambda () 19))) (catch err err)))
+           (let ((f (make-probe))) (print (f)))
+           (let ((f (make-indirect))) (print (f)))
+           (let ((f (make-local))) (print (f)))
+           (let ((f (error-value (make-control)))) (print (f)))
+           (let ((ch (chan)))
+             (spawn (lambda ()
+               (send ch (try (let ((f (make-indirect))) (f))
+                             (catch e (error-value e))))))
+             (print (recv ch)))
+           (print (try (throw (pass-through 23)) (catch e (error-value e))))"#,
+    )
+    .unwrap();
+    let interpreted = run_interpreted(&source);
+    let tempdir = tempfile::tempdir().expect("failed to create AOT directory");
+    let compiled = run_compiled(&source, &tempdir, name);
+    assert_parity(name, &interpreted, &compiled);
+    assert_eq!(compiled.stdout, "once\n7\n13\n17\n19\n13\n23\n");
+    assert_eq!(compiled.code, 0);
+}
+
+#[test]
+fn cli_returns_closure_from_updated_capture() {
+    let dir = tempfile::tempdir().expect("failed to create source directory");
+    let source = dir.path().join("updated_capture.lisp");
+    fs::write(
+        &source,
+        r#"(defun make ()
+             (print "once")
+             (let* ((x nil) (read-x (lambda () x)))
+               (setq x (lambda () 7))
+               (read-x)))
+           (let ((f (make))) (print (f)))"#,
+    )
+    .unwrap();
+    cargo_bin_cmd!("dlisp")
+        .arg(&source)
+        .assert()
+        .success()
+        .stdout("once\n7\n");
+}
+
+#[test]
+fn map_uses_callback_before_evaluating_input() {
+    let dir = tempfile::tempdir().expect("failed to create source directory");
+    let name = "map_callback_order.lisp";
+    let source = dir.path().join(name);
+    fs::write(
+        &source,
+        r#"(defun make ()
+             (let ((f (lambda (x) (lambda () 7))))
+               (map f (progn (print "once") (setq f (lambda (x) x)) [1]))))
+           (let ((g (nth (make) 0))) (print (g)))"#,
+    )
+    .unwrap();
+    let aot_dir = tempfile::tempdir().expect("failed to create AOT directory");
+    let compiled = run_compiled(&source, &aot_dir, name);
+    assert_eq!(compiled.stdout, "once\n7\n");
+    assert_eq!(compiled.code, 0);
+    cargo_bin_cmd!("dlisp")
+        .arg(&source)
+        .assert()
+        .success()
+        .stdout("once\n7\n");
+}
+
+#[test]
+fn merge_with_uses_call_arguments_once() {
+    let dir = tempfile::tempdir().expect("failed to create source directory");
+    let name = "merge_with_argument_order.lisp";
+    let source = dir.path().join(name);
+    fs::write(
+        &source,
+        r#"(require "core")
+           (defun make ()
+             (let ((f 0) (tmp (lambda () 7)) (src (lambda () 7)))
+               (merge-with (progn (print "callback") (setq f tmp src 0) (lambda (a b) a))
+                           (progn (print "input") (setq tmp src) {:k 1})
+                           {:k 2})
+               f))
+           (let ((g (make))) (print (g)))"#,
+    )
+    .unwrap();
+    let aot_dir = tempfile::tempdir().expect("failed to create AOT directory");
+    let compiled = run_compiled(&source, &aot_dir, name);
+    assert_eq!(compiled.stdout, "callback\ninput\n7\n");
+    assert_eq!(compiled.code, 0);
+    cargo_bin_cmd!("dlisp")
+        .arg(&source)
+        .assert()
+        .success()
+        .stdout("callback\ninput\n7\n");
+}
+
+#[test]
 fn examples_match_interpreter_and_aot_output() {
     let dir = example_dir();
     assert!(

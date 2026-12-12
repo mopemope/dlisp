@@ -30,6 +30,7 @@
 
 補足:
 - `defmacro` は registry ではなく evaluator 側で特別扱いされる
+- `defun` の JIT は、ヘルパーの引数を経由して関数値を返すと判定した呼び出しを本体の実行前に interpreter へ切り替える。詳細は spec.md の `defun` の節。
 
 ## Builtins
 
