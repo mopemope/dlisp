@@ -236,8 +236,11 @@ interpreter. Fixed false positives, pinned by
 
 Compiled lambdas scan `let*` initializers with the preceding bindings in scope
 and `let` initializers in the enclosing scope. This keeps the Map `match`
-expansion's temporary bindings local to the lambda. Both cases are covered
-by `lambda_binding_parity_tests` in the core and CLI crates.
+expansion's temporary bindings local to the lambda. Captured `let` and `let*`
+bindings targeted by `setq` share a GC-managed slot with the defining scope and
+other closures. Slot reads and writes are atomic when compiled code runs on
+worker threads. `lambda_binding_parity_tests` covers these cases in the core
+and CLI crates.
 
 ## Known limitation: builtin name shadowing
 In compiled code (JIT/AOT), names in `COMPILED_BUILTINS` always lower to the

@@ -76,7 +76,7 @@ pub fn compile_try<M: Module>(
         ctx.scopes
             .last_mut()
             .expect("catch scope exists")
-            .insert(var, var_reg);
+            .insert(var, var_reg.into());
 
         let mut handler_result = ctx.make_nil()?;
         for expr in catch_body {

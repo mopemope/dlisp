@@ -1,3 +1,4 @@
+mod binding_uses;
 pub mod builtins;
 pub mod control;
 pub mod if_expr;

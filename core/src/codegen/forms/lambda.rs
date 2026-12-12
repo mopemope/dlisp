@@ -1,11 +1,11 @@
 use crate::ast::Value;
 use crate::codegen::LAMBDA_COUNTER;
-use crate::codegen::context::{Builtins, FunctionTranslationContext};
+use crate::codegen::context::{Builtins, CapturedVariable, FunctionTranslationContext};
 use cranelift::prelude::{Value as IrValue, *};
 
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{Linkage, Module};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 pub fn compile_lambda<M: Module>(
@@ -51,36 +51,31 @@ pub fn compile_lambda<M: Module>(
     // 1. Analyze Free Variables
     let mut bound = arg_names.clone();
     bound.extend(rest_param.iter().cloned());
-    let mut free_vars = analyze_free_variables(body, &bound);
+    let mut free_vars = super::binding_uses::free_variables(body, &bound);
     free_vars.retain(|name| {
         ctx.is_variable_bound(name) || !crate::codegen::COMPILED_BUILTINS.contains(&name.as_str())
     });
 
     // 2. Allocate Environment
-    let ptr_size = 8;
+    let ptr_size = ctx.ptr_type.bytes() as usize;
     let env_size = (free_vars.len() * ptr_size) as i64;
 
     // Malloc env if size > 0
     let env_ptr_val = if env_size > 0 {
-        let size_val = ctx.builder.ins().iconst(ctx.ptr_type, env_size);
-        let local_malloc = ctx
-            .module
-            .declare_func_in_func(ctx.builtins.funcs.gc_malloc, ctx.builder.func);
-        let call = ctx.builder.ins().call(local_malloc, &[size_val]);
-        ctx.builder.inst_results(call)[0]
+        ctx.gc_alloc(env_size)
     } else {
         ctx.builder.ins().iconst(ctx.ptr_type, 0) // NULL
     };
 
     // 3. Populate Environment
-    let mut captured_offsets = HashMap::new();
+    let mut captures = HashMap::new();
     for (i, var_name) in free_vars.iter().enumerate() {
-        let val = ctx.resolve_variable(var_name)?;
+        let (value, shared) = ctx.capture_variable(var_name)?;
         let offset = (i * ptr_size) as i32;
         ctx.builder
             .ins()
-            .store(MemFlagsData::new(), val, env_ptr_val, offset);
-        captured_offsets.insert(var_name.clone(), offset as u32);
+            .store(MemFlagsData::new(), value, env_ptr_val, offset);
+        captures.insert(var_name.clone(), CapturedVariable { offset, shared });
     }
 
     // 4. Compile Lambda Function
@@ -143,7 +138,7 @@ pub fn compile_lambda<M: Module>(
                 closure_scope_ids: Vec::new(),
                 loop_frames: Vec::new(),
                 try_frames: Vec::new(),
-                captured_vars: captured_offsets,
+                captured_vars: captures,
                 env_param: Some(env_param),
                 ptr_type: int,
                 global_functions: ctx.global_functions,
@@ -188,115 +183,4 @@ pub fn compile_lambda<M: Module>(
         key_form,
         key_scope,
     )
-}
-
-fn analyze_free_variables(body: &[Value], args: &[String]) -> Vec<String> {
-    let mut free_vars = Vec::new();
-    let bound_vars = args.iter().cloned().collect();
-
-    for expr in body {
-        find_free_vars(expr, &bound_vars, &mut free_vars);
-    }
-
-    // Dedup
-    free_vars.sort();
-    free_vars.dedup();
-    free_vars
-}
-
-fn find_free_vars(expr: &Value, bound: &HashSet<String>, free: &mut Vec<String>) {
-    match expr {
-        Value::Symbol(s) if !bound.contains(s) => {
-            // Special forms never resolve through the environment. Builtins
-            // are filtered after checking whether a lexical binding shadows them.
-            if !crate::forms::defun::is_codegen_special_form(s)
-                && !crate::forms::defun::is_interpreter_only_special_form(s)
-                && s != "defmacro"
-            {
-                free.push(s.clone());
-            }
-        }
-        Value::List(list) => {
-            if list.is_empty() {
-                return;
-            }
-            match &list[0] {
-                Value::Symbol(op) if op == "let" || op == "let*" => {
-                    if let [_, bindings, body @ ..] = list.as_slice() {
-                        let mut inner_bound = bound.clone();
-                        if let Value::List(bindings) = bindings {
-                            for binding in bindings {
-                                if let Value::List(pair) = binding
-                                    && let [pattern, init] = pair.as_slice()
-                                {
-                                    // Only let* initializers see earlier bindings.
-                                    let init_bound =
-                                        if op == "let*" { &inner_bound } else { bound };
-                                    find_free_vars(init, init_bound, free);
-                                    if let Value::Symbol(name) = pattern {
-                                        inner_bound.insert(name.clone());
-                                    } else {
-                                        crate::forms::defun::collect_pattern_names(
-                                            pattern,
-                                            &mut inner_bound,
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                        for sub in body {
-                            find_free_vars(sub, &inner_bound, free);
-                        }
-                    }
-                }
-                Value::Symbol(op) if op == "lambda" => {
-                    // (lambda (args) body)
-                    if list.len() >= 3 {
-                        let mut new_bound = bound.clone();
-                        if let Value::List(args) = &list[1] {
-                            for arg in args {
-                                if let Value::Symbol(name) = arg {
-                                    new_bound.insert(name.clone());
-                                }
-                            }
-                        }
-                        for sub in &list[2..] {
-                            find_free_vars(sub, &new_bound, free);
-                        }
-                    }
-                }
-                Value::Symbol(op) if op == "try" => {
-                    // (try body... (catch var handler...)): the catch clause
-                    // is structure, not a call. `catch` and the catch
-                    // variable bind in the handler body; the try body is
-                    // scanned normally. Mirrors find_uncompiled_call_inner.
-                    if list.len() >= 2 {
-                        let mut body_items: &[Value] = &list[1..];
-                        if let Some(Value::List(last_list)) = body_items.last()
-                            && !last_list.is_empty()
-                            && matches!(&last_list[0], Value::Symbol(s) if s == "catch")
-                        {
-                            let mut new_bound = bound.clone();
-                            if let Some(Value::Symbol(var)) = last_list.get(1) {
-                                new_bound.insert(var.clone());
-                            }
-                            for sub in last_list.iter().skip(2) {
-                                find_free_vars(sub, &new_bound, free);
-                            }
-                            body_items = &body_items[..body_items.len() - 1];
-                        }
-                        for sub in body_items {
-                            find_free_vars(sub, bound, free);
-                        }
-                    }
-                }
-                _ => {
-                    for sub in list {
-                        find_free_vars(sub, bound, free);
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
 }
