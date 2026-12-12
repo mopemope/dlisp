@@ -170,6 +170,19 @@ fn stdlib_nested_updates_reject_empty_paths_before_calling_the_callback() {
 }
 
 #[test]
+fn stdlib_match_binds_the_entire_sequence_for_a_leading_rest() {
+    run_stdlib_case(
+        r#"(print (match [1 2 3] ([&rest xs] xs) (_ :miss)))
+           (print (match '(1 2) ([&rest xs] xs) (_ :miss)))
+           (print (match [] ([&rest xs] xs) (_ :miss)))
+           (print (match '() ([&rest xs] xs) (_ :miss)))
+           (print (match 7 ([&rest xs] xs) (_ :miss)))
+           (print (match [1 2] ([h &rest xs] xs) (_ :miss)))"#,
+        "[1 2 3]\n(1 2)\n[]\n()\n:miss\n[2]\n",
+    );
+}
+
+#[test]
 fn stdlib_partition_errors_are_catchable() {
     run_stdlib_case(
         "(print (try (partition 0 []) (catch e (error-value e))))
