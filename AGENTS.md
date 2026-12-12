@@ -38,6 +38,14 @@
 - 文書・Skill のみなら `bash scripts/agent-check.sh --focused` で文書・配置チェックを行う。補助スクリプトの変更は `python3 -m unittest discover -s scripts/tests -q` も実行する。
 - 実行した検証と未検証事項を区別して報告する。無関係な既存エラーがあれば根拠と影響を残す。
 
+## コードレビューと指摘対応
+- コード変更後は検証を行い、実装に参加していない独立したサブエージェントによるコードレビューを必須とする。
+- レビューでは正確性、仕様との整合性、回帰リスク、実行経路間の互換性、テストの十分性を確認する。
+- すべての指摘の妥当性を検討し、妥当な指摘は修正する。対応を見送る場合は理由と根拠を明示する。
+- 指摘対応後は関連テストを再実行し、サブエージェントによる再レビューを受ける。
+- 重大な指摘が未解決のまま作業を完了としない。
+- 最終報告にはレビュー結果、指摘への対応内容、未対応事項、検証結果を含める。
+
 ## 生成物と Skills
 - `docs/ai/generated/` は直接編集せず `bash scripts/check.sh --regenerate` で再生成する。
 - Skill の canonical source は `docs/ai/skills/`。`.agents/skills/` と `.claude/skills/` はそこへの相対 symlink とし、`bash scripts/install-runtime-skills.sh repo-links` で再作成する。

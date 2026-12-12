@@ -107,20 +107,13 @@ pub fn recv(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
             return Err("recv requires exactly 1 argument (channel)".to_string());
         }
         let addr = require_channel(&args[0], "recv")?;
-        // Every interpreter task runs on one thread, so recv cannot block
-        // the executor on the condvar. `dlisp_chan_poll` observes value and
-        // closed state under a single lock (no lost-wakeup race with OS
-        // threads) and parks up to 1ms per call; the yield in between lets
-        // cooperative tasks run. OS-thread producers wake the condvar
-        // immediately.
-        let mut closed: i64 = 0;
+        // Yield only on timeout so a queued nil is delivered exactly once.
         loop {
-            let got = unsafe { dlisp_runtime::dlisp_chan_poll(handle_ptr(addr), 1, &mut closed) };
-            match unsafe { from_runtime(got) }? {
-                Value::Nil if closed != 0 => return Ok(Value::Nil),
-                Value::Nil => tokio::task::yield_now().await,
-                value => return Ok(value),
+            let received = unsafe { dlisp_runtime::concurrency::poll_channel(handle_ptr(addr), 1) };
+            if let Some((value, _)) = received {
+                return unsafe { from_runtime(value) };
             }
+            tokio::task::yield_now().await;
         }
     })
 }

@@ -72,6 +72,39 @@ async fn test_recv_preserves_fifo_order() {
 }
 
 #[tokio::test]
+async fn recv_delivers_nil_without_consuming_the_next_message() {
+    for compiled in [false, true] {
+        let (mut i, mut e) = setup();
+        eval_str(
+            "(defun probe (ch)
+               [(send ch nil) (send ch 42) (recv ch) (try-recv ch)])",
+            &mut i,
+            &mut e,
+        )
+        .await;
+        let mut probe = e.borrow().get("probe").unwrap();
+        let Value::UserFunc { jit_code, .. } = &mut probe else {
+            panic!("expected probe function");
+        };
+        assert!(jit_code.is_some());
+        if !compiled {
+            *jit_code = None;
+            e.borrow_mut().set("probe".into(), probe);
+        }
+        assert_eq!(
+            eval_str("(probe (chan))", &mut i, &mut e).await,
+            Value::Vector(vec![
+                Value::Bool(true),
+                Value::Bool(true),
+                Value::Nil,
+                Value::Integer(42),
+            ]),
+            "compiled={compiled}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn test_close_makes_send_return_false() {
     let (mut i, mut e) = setup();
     let res = eval_str("(let ((ch (chan))) (close ch) (send ch 1))", &mut i, &mut e).await;

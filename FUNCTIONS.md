@@ -42,7 +42,7 @@
 - `+`, `-`, `*`, `/`, `%`, `mod` の型エラー・ゼロ除算・整数オーバーフローは全経路で try により捕捉できる。(+) は 0、(*) は 1
 
 比較:
-- `>`, `<`, `=`, `>=`, `<=`, `/=` — すべて Bool を返す(interpreter / JIT / AOT で同一)
+- `>`, `<`, `=`, `>=`, `<=`, `/=` — すべて Bool を返す(interpreter / JIT / AOT で同一) `/=` は同じ引数に対する `=` の結果を反転する。
 
 表示と文字列化:
 - `print`, `println`, `print-str`, `eprintln`, `format`, `str`
@@ -101,5 +101,6 @@ Concurrency:
 - `match` — パターンマッチングマクロ。`(match expr (pattern body...)+)`。リテラル / 束縛 / `_` / `[p...]` (+ `&rest`) / `{:k p}` (キー式を一度評価し、キーの存在と値のパターンを検査) / `(pat :when guard)` をサポートし、一致する節がなければ `nil`。詳細は `spec.md` の制御セクション
 - `range` — `(range end)` / `(range start end)` / `(range start end step)`。非整数引数や step 0 は `nil`。内部 helper として `range-build`, `range-iter` も定義される
 - コレクション: `member?`, `distinct`, `frequencies`, `group-by`, `merge-with`(2 map), `get-in`, `assoc-in`, `update-in`(unary f、パスは vector), `partition`, `interleave` — 全経路 compile 対応
+- `partition` の幅は正の整数に限る。0、負数、整数以外を渡すと、空のコレクションでも `try` で捕捉できるエラーになる
 - `thread-first-step`, `thread-last-step`
 - Threading macros: `->`, `->>`, `as->`, `some->`

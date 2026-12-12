@@ -16,6 +16,7 @@ async fn lambda_bindings_match_in_the_interpreter_and_jit() {
             ("lambda-binding-probe", "[7 nil 7 8 41 9 40]"),
             ("mutable-binding-probe", "[41 2 [3 21 4 true 4] [1 5 5]]"),
             ("binding-syntax-probe", "[7 2]"),
+            ("parameter-binding-probe", "[2 2 7 7 [9 5] 10]"),
         ] {
             let mut function = env.borrow().get(name).unwrap();
             let Value::UserFunc { jit_code, body, .. } = &mut function else {
@@ -29,7 +30,11 @@ async fn lambda_bindings_match_in_the_interpreter_and_jit() {
             }
             env.borrow_mut().set(name.into(), function);
 
-            let call = Value::List(vec![Value::Symbol(name.into())]);
+            let call = if name == "parameter-binding-probe" {
+                parse("(parameter-binding-probe 1 6 7)").unwrap().remove(0)
+            } else {
+                Value::List(vec![Value::Symbol(name.into())])
+            };
             let result = interpreter.eval(call, &mut env).await.unwrap();
             let expected = parse(expected).unwrap().remove(0);
             assert_eq!(result, expected, "{name}, compiled={compiled}");

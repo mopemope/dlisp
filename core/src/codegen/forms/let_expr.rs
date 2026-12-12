@@ -87,7 +87,7 @@ fn bind_pattern<M: Module>(
 ) -> Result<(), String> {
     match pattern {
         Value::Symbol(name) => {
-            ctx.bind_let_variable(name, val, shared.contains(name));
+            ctx.bind_local(name, val, shared.contains(name));
             Ok(())
         }
         Value::List(items) => {

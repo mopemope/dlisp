@@ -41,7 +41,7 @@ pub fn neq(args: &[Value]) -> futures::future::LocalBoxFuture<'static, Result<Va
         if args.len() != 2 {
             return Err("/= requires exactly 2 arguments".to_string());
         }
-        let is_equal = args[0] == args[1];
+        let is_equal = super::eq::is_equal(&args[0], &args[1]);
         Ok(Value::Bool(!is_equal))
     })
 }

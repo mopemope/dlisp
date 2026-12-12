@@ -62,6 +62,54 @@ fn test_main_entry_lisp() {
 }
 
 #[test]
+fn main_receives_an_empty_rest_list_even_with_script_arguments() {
+    let (dir, script, output) = write_temp_script(
+        "main_rest",
+        "(defun main (&rest xs) (print xs) (print (script-args)))",
+    );
+    dlisp_cmd()
+        .current_dir(dir.path())
+        .arg(&script)
+        .arg("example")
+        .assert()
+        .success()
+        .stdout("nil\n(example)\n");
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success()
+        .stderr("");
+    Command::new(&output)
+        .arg("example")
+        .assert()
+        .success()
+        .stdout("nil\n(example)\n")
+        .stderr("");
+}
+
+#[test]
+fn aot_rejects_required_main_parameters() {
+    for params in ["x", "x &rest xs"] {
+        let (_dir, script, output) = write_temp_script(
+            "required_main",
+            &format!("(defun main ({params}) (print x))"),
+        );
+        dlisp_cmd()
+            .arg("compile")
+            .arg(&script)
+            .arg("-o")
+            .arg(&output)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("main must accept zero arguments"));
+        assert!(!output.exists());
+    }
+}
+
+#[test]
 fn script_arguments_do_not_interfere_with_cli_options_or_raw_args() {
     let (dir, script, _) = write_temp_script(
         "script_args",
@@ -437,6 +485,67 @@ fn test_syntax_error() {
 }
 
 #[test]
+fn compile_preserves_adjacent_objects_and_handles_parallel_builds() {
+    let (dir, script, _) = write_temp_script("program", "(print 42)");
+    let object = script.with_extension("o");
+    fs::write(&object, b"existing object").unwrap();
+    let builds: Vec<_> = ["first", "second"]
+        .into_iter()
+        .map(|name| {
+            let output = dir.path().join(name);
+            let child = std::process::Command::new(env!("CARGO_BIN_EXE_dlisp"))
+                .arg("compile")
+                .arg(&script)
+                .arg("-o")
+                .arg(&output)
+                .spawn()
+                .unwrap();
+            (child, output)
+        })
+        .collect();
+    for (mut child, output) in builds {
+        assert!(child.wait().unwrap().success());
+        Command::new(output).assert().success().stdout("42\n");
+    }
+    assert_eq!(fs::read(object).unwrap(), b"existing object");
+}
+
+#[test]
+fn compile_preserves_source_when_output_aliases_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("script");
+    let alias = dir.path().join("alias");
+    fs::write(&source, "(print 42)").unwrap();
+    fs::hard_link(&source, &alias).unwrap();
+    for output in [None, Some(&source), Some(&alias)] {
+        let mut cmd = dlisp_cmd();
+        cmd.current_dir(dir.path()).args(["compile", "script"]);
+        if let Some(path) = output {
+            cmd.arg("-o").arg(path);
+        }
+        cmd.assert()
+            .code(1)
+            .stderr(predicate::str::contains("same file"));
+        assert_eq!(fs::read(&source).unwrap(), b"(print 42)");
+    }
+}
+
+#[test]
+fn compile_preserves_existing_files_if_link_fails() {
+    let (dir, script, _) = write_temp_script("broken", "(print 42)");
+    let object = script.with_extension("o");
+    fs::write(&object, b"existing object").unwrap();
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(dir.path())
+        .assert()
+        .failure();
+    assert_eq!(fs::read(object).unwrap(), b"existing object");
+}
+
+#[test]
 fn top_level_setq_requires_an_existing_binding() {
     for source in [
         "(defvar typo) (setq typo 42)",
@@ -492,6 +601,29 @@ fn setq_checks_conditionally_initialized_globals_at_runtime() {
          (print (try (setq live 2) (catch e (error-value e))))",
     );
     let expected = "Undefined variable 'live'\n";
+    dlisp_cmd().arg(&script).assert().success().stdout(expected);
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+    Command::new(&output).assert().success().stdout(expected);
+}
+
+#[test]
+fn captured_assignments_cannot_initialize_skipped_globals() {
+    let (_dir, script, output) = write_temp_script(
+        "conditional_closure",
+        "(when false (defvar live 1))
+         (defvar change (lambda () (setq live 2)))
+         (print (try (change) (catch e (error-value e))))
+         (let* ((live 4) (set-local (lambda () (setq live 5))))
+           (set-local) (print live))
+         (print (try (setq live 3) (catch e (error-value e))))",
+    );
+    let expected = "Undefined variable 'live'\n5\nUndefined variable 'live'\n";
     dlisp_cmd().arg(&script).assert().success().stdout(expected);
     dlisp_cmd()
         .arg("compile")
