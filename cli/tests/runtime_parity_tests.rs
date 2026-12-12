@@ -983,3 +983,57 @@ fn map_lookup_compares_shared_key_subtrees_once() {
         &["jit", "aot", "aot-release"],
     );
 }
+
+#[test]
+fn forward_calls_use_the_declared_rest_signature() {
+    for mode in ["jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("probe.lisp");
+        fs::write(
+            &source,
+            r#"(defun caller () (list (pack 1) (pack 1 2) (pack 1 2 3)))
+               (defun pack (h &rest xs) xs)
+               (print (caller))"#,
+        )
+        .unwrap();
+        let (mut command, diagnostics) = if mode == "jit" {
+            let mut cmd = cargo_bin_cmd!("dlisp");
+            cmd.arg("--explain-jit").arg(&source);
+            (
+                cmd,
+                "JIT caller: compiled after retry\nJIT pack: compiled\n",
+            )
+        } else {
+            (source_command(&source, mode, &dir), "")
+        };
+        command
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .timeout(Duration::from_secs(5))
+            .assert()
+            .success()
+            .stdout("(nil (2) (2 3))\n")
+            .stderr(diagnostics);
+    }
+}
+
+#[test]
+fn aot_forward_function_values_use_the_declared_signature() {
+    for mode in ["aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("probe.lisp");
+        fs::write(
+            &source,
+            r#"(defun caller () (map inc [1 2]))
+               (defun inc (x) (+ x 1))
+               (print (caller))"#,
+        )
+        .unwrap();
+        source_command(&source, mode, &dir)
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .timeout(Duration::from_secs(5))
+            .assert()
+            .success()
+            .stdout("[2 3]\n")
+            .stderr("");
+    }
+}
