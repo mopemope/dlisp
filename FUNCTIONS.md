@@ -17,6 +17,7 @@
 
 反復:
 - `dotimes`, `dolist`, `loop` / `recur`(任意位置の recur で束縛を再束縛して反復)
+- `dolist` は List、Vector、nil を受け付ける。それ以外の値は `try` で捕捉できるエラーになる
 
 評価と適用:
 - `eval`, `apply`, `quote`, `macroexpand`, `load`, `require`

@@ -126,6 +126,18 @@ pub fn compile_throw<M: Module>(
     let val = ctx.compile_expr(&list[1])?;
     ensure_open_block(ctx);
 
+    let sentinel = throw_value(ctx, val);
+    if ctx.try_frames.is_empty() {
+        ensure_open_block(ctx);
+    }
+    Ok(sentinel)
+}
+
+/// Raises an already evaluated value and terminates the current block.
+pub(super) fn throw_value<M: Module>(
+    ctx: &mut FunctionTranslationContext<M>,
+    val: IrValue,
+) -> IrValue {
     let func = ctx
         .module
         .declare_func_in_func(ctx.builtins.funcs.dlisp_throw, ctx.builder.func);
@@ -135,16 +147,12 @@ pub fn compile_throw<M: Module>(
     match ctx.try_frames.last().copied() {
         Some(catch_block) => {
             ctx.builder.ins().jump(catch_block, &[]);
-            // The current block is terminated; the caller reopens a dead
-            // block for any remaining expressions (they never run).
-            Ok(sentinel)
         }
         None => {
             ctx.builder.ins().return_(&[sentinel]);
-            ensure_open_block(ctx);
-            Ok(sentinel)
         }
     }
+    sentinel
 }
 
 fn call_take_thrown<M: Module>(ctx: &mut FunctionTranslationContext<M>) -> Result<IrValue, String> {

@@ -1,5 +1,6 @@
 use crate::ast::Value;
 use crate::codegen::context::{FunctionTranslationContext, LoopFrame};
+use crate::forms::dolist::INVALID_COLLECTION_ERROR;
 use cranelift::codegen::ir::StackSlot;
 use cranelift::prelude::{Value as IrValue, *};
 use cranelift_module::Module;
@@ -408,32 +409,47 @@ pub fn compile_dolist<M: Module>(
     // The collection is evaluated once; vectors are normalized to lists
     // so a single cons walk handles lists, vectors, and nil.
     let coll_val = ctx.compile_expr(&binding[1])?;
+    ensure_open_block(ctx);
     let vec_check = call_unary(ctx, ctx.builtins.funcs.dlisp_vector_p, coll_val)?;
     let is_vector = compile_truthy(ctx, vec_check)?;
 
     let conv_block = ctx.builder.create_block();
-    let keep_block = ctx.builder.create_block();
+    let list_block = ctx.builder.create_block();
+    let error_block = ctx.builder.create_block();
     let merge_block = ctx.builder.create_block();
-    let norm_slot = result_slot(ctx);
+    let iter_val = ctx.builder.append_block_param(merge_block, ctx.ptr_type);
 
     ctx.builder
         .ins()
-        .brif(is_vector, conv_block, &[], keep_block, &[]);
+        .brif(is_vector, conv_block, &[], list_block, &[]);
 
     ctx.builder.switch_to_block(conv_block);
     ctx.builder.seal_block(conv_block);
     let as_list = call_unary(ctx, ctx.builtins.funcs.dlisp_vector_to_list, coll_val)?;
-    ctx.store_stack_ptr(norm_slot, as_list);
-    ctx.builder.ins().jump(merge_block, &[]);
+    ctx.builder.ins().jump(merge_block, &[as_list.into()]);
 
-    ctx.builder.switch_to_block(keep_block);
-    ctx.builder.seal_block(keep_block);
-    ctx.store_stack_ptr(norm_slot, coll_val);
-    ctx.builder.ins().jump(merge_block, &[]);
+    ctx.builder.switch_to_block(list_block);
+    ctx.builder.seal_block(list_block);
+    let list_check = call_unary(ctx, ctx.builtins.funcs.dlisp_list_p, coll_val)?;
+    let list_or_nil = compile_truthy(ctx, list_check)?;
+    let list_or_nil = ctx
+        .builder
+        .ins()
+        .icmp_imm_u(IntCC::NotEqual, list_or_nil, 0);
+    // Some compiled expressions (including `if` without an else) represent nil as null.
+    let is_null = ctx.builder.ins().icmp_imm_u(IntCC::Equal, coll_val, 0);
+    let valid = ctx.builder.ins().bor(list_or_nil, is_null);
+    ctx.builder
+        .ins()
+        .brif(valid, merge_block, &[coll_val.into()], error_block, &[]);
+
+    ctx.builder.switch_to_block(error_block);
+    ctx.builder.seal_block(error_block);
+    let message = ctx.compile_expr(&Value::String(INVALID_COLLECTION_ERROR.into()))?;
+    super::try_catch::throw_value(ctx, message);
 
     ctx.builder.switch_to_block(merge_block);
     ctx.builder.seal_block(merge_block);
-    let iter_val = ctx.load_stack_ptr(norm_slot);
 
     let current = ctx.builder.declare_var(ctx.ptr_type);
     ctx.builder.def_var(current, iter_val);

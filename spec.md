@@ -74,7 +74,8 @@
 - `and` / `or`: 短絡評価
 - `progn` / `do`: 順次評価して最後の値を返す
 - `when` / `unless`: 条件付きブロック
-- `while`, `dotimes`, `dolist`: 反復
+- `while`, `dotimes`: 反復
+- `(dolist (var coll) body...)` はコレクション式を一度だけ評価し、List または Vector の各要素を変数に束縛して本体を実行する。空の List、空の Vector、`nil` では反復せず、正常終了時は `nil` を返す。それ以外の型は本体に進む前に `dolist requires a list or vector to iterate over` として `try` で捕捉できる。コレクション式の評価中に発生した例外はそのまま伝播する。interpreter / JIT / AOT で共通
 - `loop` / `recur`: スタック安全な反復。`(loop [name init ...] body...)` は束縛を持ち、body 中の任意位置の `(recur expr ...)` が全束縛を再束縛して次の反復へ進む。recur 引数の個数は束縛数と一致が必要。loop を囲まずに recur が評価器の外層へ到達した場合はエラー。interpreter / JIT / AOT の全経路で同一意味論
 - `match` は stdlib のパターンマッチングマクロ。`(match expr (pattern body...)+)` では対象式を一度だけ評価する。リテラル (`=` の構造的等値)、シンボル束縛、`_` ワイルドカード、list/vector 分解 `[p0 p1]` / `[p0 p1 &rest r]`、Map 分解 `{:k p}` を組み合わせて使える。Map パターンは、パターン内の全キーが存在し、各キーの値が対応するパターンと再帰的に一致したときにマッチする。各項目の検査に進んだときにキー式を一度だけ評価し、対応する値をパターンの検査と束縛に使う。`nil` もキーに格納できる値として扱い、パターンにないキーも許容する。
   節のパターンに `(pat :when guard)` を指定すると、パターンにマッチしたときにその束縛内でガードを一度評価する。真なら同じ束縛内で本体を一度評価する。偽なら節の束縛を抜けて後続の節を試す。一致する節がなければ `nil` を返す。この動作は interpreter / JIT / AOT で共通。

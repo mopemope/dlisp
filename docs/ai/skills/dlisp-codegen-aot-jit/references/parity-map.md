@@ -177,8 +177,6 @@ still differ from the interpreter in their failure mode:
 - `(dotimes (k n))` with a negative `n`: interpreter errors; compiled code
   runs zero iterations. A non-integer count aborts via the comparison FFI
   (interpreter raises a catchable error).
-- `(dolist (x coll))` with a non-collection: interpreter errors; compiled
-  code runs zero iterations.
 - `(some/every/find/for-each f coll)` with a non-collection: interpreter
   errors; compiled code returns the neutral value (nil, or true for every).
 - Concurrent `spawn` output: compiled tasks run on OS threads, so stdout
@@ -216,6 +214,8 @@ live in `core/tests/jit_parity_tests.rs`,
 - Vector and map literals propagate exceptions from their elements or entries.
   `list` evaluates arguments left to right and stops at the first exception
 - `dlisp_vector_to_list`: vector→list normalization used by `dolist`
+- `dolist`: evaluates its collection once, accepts lists, vectors, and nil,
+  and raises a catchable error for other input types before entering the body.
 - Vector literal lowering no longer reads a result from the void-returning
   `dlisp_vector_push`
 - `while` / `dotimes` / `dolist`: Cranelift loop lowering in
