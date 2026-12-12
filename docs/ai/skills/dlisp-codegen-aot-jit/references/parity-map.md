@@ -275,11 +275,11 @@ when it returns `None`. A queued Lisp nil is a delivered message. Compiled
 and closed state under a single lock. The C entry point `dlisp_chan_poll`
 retains its nil-on-timeout behavior.
 
-Keep spawn/recv pairs
-in the same function anyway: an interpreted `(spawn ...)` (LocalSet task)
-combined with a blocking `recv` inside a separately compiled function can stall
-the local executor (see
-`example-lisp/concurrency.lisp`, byte-exact golden).
+When another task is running or pending on the same local executor, the
+JIT boundary selects cooperative evaluation for functions that may call
+`recv`, including through helpers. It does this before the body runs, so
+side effects occur once. With no local peers the compiled path remains
+available. See `cli/tests/explain_jit_tests.rs` and `core/tests/concurrency_tests.rs`.
 
 ## Adding a compiled builtin (checklist)
 1. runtime FFI export in `runtime/src/<feature>.rs` (+ `lib.rs` re-export)

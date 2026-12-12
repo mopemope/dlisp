@@ -96,6 +96,13 @@
 - `require` は module を一度だけ読み込む。`(require "core")` は同梱 stdlib module を読み込み、`./`、`../`、absolute path、または `.lisp` を含む文字列は file module として読み込む
 - file `require` の相対 path は、呼び出し元ファイルのディレクトリを基準に解決する。AOT compile では required file の式を呼び出し元へ include したものとして扱う
 
+## 文字列
+- `substring` は文字単位で開始位置を含み、終了位置を含まない。引数の個数・型の誤りや範囲外の位置は `try` で捕捉できる
+- `string-append` は引数がなければ空文字列を返す。引数に文字列以外の値があれば、引数が一つでもエラーになる
+- `str` は各引数を文字列に変換し、区切りを入れず順に連結する。引数がなければ空文字列を返す
+- `print` は引数を左から順に評価し、空白で区切って出力した後に改行し、`nil` を返す。引数がなければ改行のみを出力する。
+- 文字列操作の引数の型エラーと `char-at` の負の添字は、インタプリタ、JIT、AOT のいずれでも try / catch で処理できる。
+
 ## コレクションと高階操作
 - List、Vector、Map を扱う builtins がある
 - `(get collection key [default])` は Map のキーや Vector の 0 始まりの整数インデックスを参照する。キーがなければ既定値を返す。Vector の負数、整数以外、範囲外のキーと、コレクションが `nil` または空リストの場合にも既定値を返す。既定値の省略時は `nil`。取得した要素が `nil` ならそのまま返す。空でない List など、対応外の型のコレクションには `nil` を返す
@@ -108,12 +115,13 @@
 - `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`, `map-indexed`, `update`, `map-keys`, `map-vals` は current evaluator の評価規則に乗る special form として登録されている
 - `(require "core")` の stdlib は Clojure 風のヘルパーを提供する: `member?`, `distinct`, `frequencies`, `group-by`, `merge-with`(2 map), `get-in`, `assoc-in`, `update-in`(unary f、パスは vector), `partition`, `interleave`。これらは Lisp 実装で、interpreter / JIT / AOT 全経路で compile される。`merge-with` は値が `nil` のキーも衝突として扱い、`get-in` はパスが存在すれば格納値をそのまま返す
 - `partition` の幅は正の整数に限る。0、負数、整数以外を渡すと、空のコレクションでも `try` で捕捉できるエラーになる
+- `assoc-in` と `update-in` は空でないキーパスを必要とする。空パスでは再帰や更新関数の呼び出しを行わず、`try` で捕捉できるエラーになる
 
 ## 並行実行
 - `spawn` は別タスクで関数適用を走らせる。`(spawn f arg...)` は zero-arg thunk に lower される
-- channel: `(chan)` で作る unbounded FIFO。`(send ch v)` は`nil` を含む値を配送できれば `true`、closed なら `false` を返す(例外は投げない)。`(recv ch)` は値が来るまで待ち、closed + drained なら `nil`。`(try-recv ch)` は非ブロック。`(close ch)` は冪等
+- channel: `(chan)` で作る unbounded FIFO。`(send ch v)` は `nil` を含む値を配送できれば `true`、closed なら `false` を返す(例外は投げない)。`(recv ch)` は値が来るまで待ち、closed + drained なら `nil`。`(try-recv ch)` は非ブロック。`(close ch)` は冪等
 - atom: `(atom v)` で作る可変参照セル。`(deref a)` で読み、`(reset! a v)` で書き換える(新しい値を返す)。同一ハンドルの `=` 比較は identity
-- channel / atom は interpreter、JIT、AOT の全経路で同一の意味論を持つ。`send` が `true` を返した値は必ずいずれかの `recv` で受け取れる。待機方法のみ経路差があり、interpreted コードは最大 1ms の timeout poll + yield、compiled コードは OS thread 上で block する。spawn と対応する recv は同じ compilation unit(function)に置くこと
+- channel / atom は interpreter、JIT、AOT の全経路で同一の意味論を持つ。`send` が `true` を返した値は必ずいずれかの `recv` で受け取れる。待機方法のみ経路差があり、interpreted コードは最大 1ms の timeout poll + yield、compiled コードは OS thread 上で block する。評価器のローカルタスクが並行しているとき、`recv` に到達し得る JIT 関数は本体の実行前に協調実行へ切り替える。別の関数にある送信側のタスクも実行できる
 - channel / atom オブジェクトは GC に対して process lifetime で pin される(大量生成は避けること)
 - compiled (AOT) `spawn` は、closure wrapper とその record も同様に process lifetime で pin する。
   spawn した closure を無限ループで大量生成すると registry が伸び続ける点は channel / atom と同じ
@@ -148,9 +156,9 @@
 - JIT 実行では boxed runtime value ABI を使って interpreter の `Value` と相互変換する
 - `dlisp compile` は Cranelift backend を使って object を作り、`cc` で `runtime` と link する
 - JIT 境界で throw が pending の場合、interpreter は body を再実行せず catchable error として扱う
-- `dlisp --explain-jit FILE` はスクリプトが完了するときや組み込みの `exit` を呼んだときに、定義の最終コンパイル結果を関数名順で標準エラー出力に表示する。評価エラーで終了するときは、その時点までの結果をエラーに続けて表示する。再試行での成功、未解決の呼び出し、非対応の呼び出し、未コンパイルの依存先、コンパイル失敗を区別する
+- `dlisp --explain-jit FILE` はスクリプトが完了するときや組み込みの `exit` を呼んだときに、定義の最終コンパイル結果を関数名順で標準エラー出力に表示する。評価エラーで終了するときは、その時点までの結果をエラーに続けて表示する。再試行での成功、未解決または非対応の呼び出しや値、未コンパイルの依存先、コンパイル失敗を区別する
 - 組み込みの `exit` による診断出力の待ち時間は最大 50 ms。標準エラー出力の読み取りが遅い場合などは、集計の一部のみが届くか、出力されずに指定された終了コードで終了する
-- 「compiled」はコード生成が成功したことを表す。関数値を含む戻り値の境界判定や、呼び出し時にローカルタスクとの並行実行、組み込みの再束縛、引数の変換によって interpreter を選択した理由も、該当する関数に併記する。`FILE` より後ろに指定した `--explain-jit` はスクリプトの引数になる
+- 「compiled」はコード生成が成功したことを表す。関数値を含む戻り値の境界判定や、呼び出し時にローカルタスクとの並行実行、組み込みや依存するユーザー定義関数の再束縛、引数の変換によって interpreter を選択した理由も、該当する関数に併記する。`FILE` より後ろに指定した `--explain-jit` はスクリプトの引数になる
 - 変更後は interpreter 系テストと JIT / compile 系テストの両方で確認する
 
 ## 深さ制限と終了コード

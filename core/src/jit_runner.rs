@@ -1,8 +1,9 @@
 use crate::ast::Value;
 use crate::builtins::json;
+use dlisp_runtime::gc::gc_c_string;
 use dlisp_runtime::json::JsonFunction;
 use dlisp_runtime::value::{DlispValue, MapData, ValueType, VectorData};
-use std::ffi::{CStr, CString, c_void};
+use std::ffi::{CStr, c_void};
 
 pub(crate) unsafe fn value_to_runtime(value: &Value) -> Option<*mut DlispValue> {
     match value {
@@ -11,16 +12,16 @@ pub(crate) unsafe fn value_to_runtime(value: &Value) -> Option<*mut DlispValue> 
         Value::Bool(v) => Some(dlisp_runtime::dlisp_make_bool(*v)),
         Value::Nil => Some(dlisp_runtime::dlisp_make_nil()),
         Value::String(v) => {
-            let c = CString::new(v.as_str()).ok()?;
-            Some(unsafe { dlisp_runtime::dlisp_make_string(c.into_raw()) })
+            let c = gc_c_string(v)?;
+            Some(unsafe { dlisp_runtime::dlisp_make_string(c) })
         }
         Value::Symbol(v) => {
-            let c = CString::new(v.as_str()).ok()?;
-            Some(unsafe { dlisp_runtime::dlisp_make_symbol(c.into_raw()) })
+            let c = gc_c_string(v)?;
+            Some(unsafe { dlisp_runtime::dlisp_make_symbol(c) })
         }
         Value::Keyword(v) => {
-            let c = CString::new(v.as_str()).ok()?;
-            Some(unsafe { dlisp_runtime::dlisp_make_keyword(c.into_raw()) })
+            let c = gc_c_string(v)?;
+            Some(unsafe { dlisp_runtime::dlisp_make_keyword(c) })
         }
         Value::List(items) if items.is_empty() => Some(dlisp_runtime::dlisp_make_empty_list()),
         Value::List(items) => {
@@ -334,12 +335,18 @@ pub(crate) unsafe fn invoke_jit_function(
 ) -> JitCall {
     dlisp_runtime::dlisp_gc_init();
 
-    let mut runtime_args = Vec::with_capacity(fixed_arity + usize::from(has_rest));
-    for arg in &args[..fixed_arity] {
+    // Boehm scans the stack, but not the backing storage of a Rust Vec.
+    // Root each converted argument while later arguments can trigger a GC.
+    let mut slots = [std::ptr::null_mut(); 8];
+    if fixed_arity > args.len() || fixed_arity > slots.len() - usize::from(has_rest) {
+        return JitCall::NotExecuted;
+    }
+    let runtime_args = &mut slots[..fixed_arity + usize::from(has_rest)];
+    for (slot, arg) in runtime_args.iter_mut().zip(&args[..fixed_arity]) {
         let Some(arg) = (unsafe { value_to_runtime(arg) }) else {
             return JitCall::NotExecuted;
         };
-        runtime_args.push(arg);
+        *slot = arg;
     }
     if has_rest {
         let rest = &args[fixed_arity..];
@@ -351,14 +358,57 @@ pub(crate) unsafe fn invoke_jit_function(
         let Some(value) = (unsafe { value_to_runtime(&value) }) else {
             return JitCall::NotExecuted;
         };
-        runtime_args.push(value);
+        runtime_args[fixed_arity] = value;
     }
 
-    let Some(result) = (unsafe { call_compiled_function(code_ptr, &runtime_args) }) else {
+    let Some(result) = (unsafe { call_compiled_function(code_ptr, runtime_args) }) else {
         return JitCall::NotExecuted;
     };
     if result == dlisp_runtime::errors::dlisp_throw_sentinel() {
         return JitCall::Threw;
     }
     unsafe { runtime_to_value(result) }.map_or(JitCall::UnsupportedReturn, JitCall::Returned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe extern "C" {
+        fn GC_base(ptr: *mut c_void) -> *mut c_void;
+    }
+
+    fn assert_traced_text(value: *mut DlispValue, expected: &str) {
+        unsafe {
+            let bytes = (*value).payload.str_val;
+            assert_eq!(CStr::from_ptr(bytes).to_bytes(), expected.as_bytes());
+            assert_eq!(GC_base(bytes.cast()), bytes.cast(), "{expected:?}");
+        }
+    }
+
+    #[test]
+    fn jit_text_arguments_use_traced_storage() {
+        for value in [
+            Value::String("東京".into()),
+            Value::Symbol("東京".into()),
+            Value::Keyword("東京".into()),
+        ] {
+            assert_traced_text(unsafe { value_to_runtime(&value) }.unwrap(), "東京");
+        }
+        assert!(unsafe { value_to_runtime(&Value::String("a\0b".into())) }.is_none());
+    }
+
+    #[test]
+    fn generated_text_uses_traced_storage() {
+        unsafe {
+            let a = dlisp_runtime::dlisp_make_string(c"ab".as_ptr().cast_mut());
+            let zero = dlisp_runtime::dlisp_make_int(0);
+            let one = dlisp_runtime::dlisp_make_int(1);
+            assert_traced_text(dlisp_runtime::dlisp_string_append(a, a), "abab");
+            assert_traced_text(dlisp_runtime::dlisp_substring(a, zero, one), "a");
+            assert_traced_text(dlisp_runtime::dlisp_substring(a, one, one), "");
+            assert_traced_text(dlisp_runtime::dlisp_str(one), "1");
+            assert_traced_text(dlisp_runtime::dlisp_type_of(one), "integer");
+        }
+    }
 }

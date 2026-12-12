@@ -13,43 +13,23 @@ pub unsafe extern "C" fn dlisp_print(val: *mut DlispValue) {
     // tasks on OS threads cannot interleave mid-line.
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
-    print!(
-        "{}",
-        ValueDisplay {
-            value: val,
-            closure_label: "<closure>",
-        }
-    );
-    let _ = writeln!(out);
+    let _ = writeln!(out, "{}", ValueDisplay(val));
     let _ = out.flush();
 }
 
-/// Renders an argument in an error message using Lisp value syntax.
+/// Renders a value for `str` and error messages using Lisp syntax.
 ///
 /// # Safety
 /// `value` must be null or point to a valid runtime value.
-pub(crate) unsafe fn format_error_argument(value: *mut DlispValue) -> String {
-    ValueDisplay {
-        value,
-        closure_label: "<user-func>",
-    }
-    .to_string()
+pub(crate) unsafe fn format_lisp_value(value: *mut DlispValue) -> String {
+    ValueDisplay(value).to_string()
 }
 
-struct ValueDisplay {
-    value: *mut DlispValue,
-    closure_label: &'static str,
-}
-
-impl ValueDisplay {
-    fn nested(&self, value: *mut DlispValue) -> Self {
-        Self { value, ..*self }
-    }
-}
+struct ValueDisplay(*mut DlispValue);
 
 impl fmt::Display for ValueDisplay {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let val = self.value;
+        let val = self.0;
         if val.is_null() {
             return f.write_str("nil");
         }
@@ -77,7 +57,7 @@ impl fmt::Display for ValueDisplay {
                     let mut first = true;
                     while !curr.is_null() && (*curr).type_ != ValueType::Nil {
                         if (*curr).type_ != ValueType::List {
-                            write!(f, " . {}", self.nested(curr))?;
+                            write!(f, " . {}", ValueDisplay(curr))?;
                             break;
                         }
 
@@ -89,7 +69,7 @@ impl fmt::Display for ValueDisplay {
                         if !first {
                             f.write_str(" ")?;
                         }
-                        write!(f, "{}", self.nested((*list_data).car))?;
+                        write!(f, "{}", ValueDisplay((*list_data).car))?;
                         curr = (*list_data).cdr;
                         first = false;
                     }
@@ -103,7 +83,7 @@ impl fmt::Display for ValueDisplay {
                             if i > 0 {
                                 f.write_str(" ")?;
                             }
-                            write!(f, "{}", self.nested(*(*vec_data).data.add(i)))?;
+                            write!(f, "{}", ValueDisplay(*(*vec_data).data.add(i)))?;
                         }
                     }
                     f.write_str("]")
@@ -118,7 +98,7 @@ impl fmt::Display for ValueDisplay {
                     {
                         f.write_str("<native-func>")
                     } else {
-                        f.write_str(self.closure_label)
+                        f.write_str("<user-func>")
                     }
                 }
                 ValueType::Channel => f.write_str("<channel>"),
@@ -127,7 +107,7 @@ impl fmt::Display for ValueDisplay {
                 ValueType::Error => write!(
                     f,
                     "<error {}>",
-                    self.nested((*val).payload.ptr_val as *mut DlispValue)
+                    ValueDisplay((*val).payload.ptr_val as *mut DlispValue)
                 ),
                 ValueType::Map => {
                     f.write_str("{")?;
@@ -140,7 +120,7 @@ impl fmt::Display for ValueDisplay {
                                 if !first {
                                     f.write_str(" ")?;
                                 }
-                                write!(f, "{} {}", self.nested(key), self.nested(value))?;
+                                write!(f, "{} {}", ValueDisplay(key), ValueDisplay(value))?;
                                 first = false;
                             }
                         }

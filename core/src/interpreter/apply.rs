@@ -45,20 +45,20 @@ pub async fn apply(
                 }
             }
 
-            // Use the evaluator for blocking script I/O when local peers need
+            // Use the evaluator for blocking I/O and channel receives when local peers need
             // the same thread. Choose before executing any of the body.
             if let Some(code_ptr) = jit_code {
                 let fallback = if interpreter.has_other_local_tasks()
-                    && interpreter.jit.script_io_may_block(code_ptr)
+                    && let Some(reason) = interpreter.jit.local_task_fallback(code_ptr)
                 {
-                    Some(Fallback::LocalTasks)
+                    Some(reason)
                 } else if interpreter.jit.returns_closure(code_ptr) {
                     Some(Fallback::ClosureReturn)
-                } else if interpreter.jit.script_io_bindings_changed(
-                    code_ptr,
-                    &captured_env.as_ref().unwrap_or(env).borrow(),
-                ) {
-                    Some(Fallback::ChangedBindings)
+                } else if let Some(reason) = interpreter
+                    .jit
+                    .binding_fallback(code_ptr, &captured_env.as_ref().unwrap_or(env).borrow())
+                {
+                    Some(reason)
                 } else {
                     let call = unsafe {
                         invoke_jit_function(

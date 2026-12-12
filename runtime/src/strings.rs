@@ -1,46 +1,14 @@
 use std::ffi::CStr;
 
-use crate::constructors::{dlisp_make_int, dlisp_make_string};
+use crate::constructors::dlisp_make_int;
+use crate::errors::{gc_string, raise_message};
 use crate::value::{DlispValue, ValueType};
 
 /// # Safety
 /// This function is unsafe because it dereferences raw pointers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_str(val: *mut DlispValue) -> *mut DlispValue {
-    unsafe {
-        if val.is_null() {
-            let c_str = std::ffi::CString::new("").unwrap();
-            return dlisp_make_string(c_str.into_raw());
-        }
-
-        let s = match (*val).type_ {
-            ValueType::Int => (*val).payload.int_val.to_string(),
-            ValueType::Float => (*val).payload.float_val.to_string(),
-            ValueType::Bool => (*val).payload.bool_val.to_string(),
-            ValueType::Nil => "nil".to_string(),
-            ValueType::String => {
-                let c_str = CStr::from_ptr((*val).payload.str_val);
-                c_str.to_string_lossy().to_string()
-            }
-            ValueType::Symbol => {
-                let c_str = CStr::from_ptr((*val).payload.str_val);
-                c_str.to_string_lossy().to_string()
-            }
-            ValueType::Keyword => {
-                let c_str = CStr::from_ptr((*val).payload.str_val);
-                format!(":{}", c_str.to_string_lossy())
-            }
-            ValueType::List => {
-                // Simplified representation for now
-                "list".to_string()
-            }
-            ValueType::Vector => "vector".to_string(),
-            ValueType::Map => "map".to_string(),
-            _ => "unknown".to_string(),
-        };
-        let c_str = std::ffi::CString::new(s).unwrap();
-        dlisp_make_string(c_str.into_raw())
-    }
+    gc_string(&unsafe { crate::print::format_lisp_value(val) })
 }
 
 /// # Safety
@@ -48,9 +16,8 @@ pub unsafe extern "C" fn dlisp_str(val: *mut DlispValue) -> *mut DlispValue {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_string_length(val: *mut DlispValue) -> *mut DlispValue {
     unsafe {
-        if (*val).type_ != ValueType::String {
-            eprintln!("Type Error: string-length requires string");
-            std::process::abort();
+        if val.is_null() || (*val).type_ != ValueType::String {
+            return raise_message("string-length requires a string argument");
         }
         let c_str = CStr::from_ptr((*val).payload.str_val);
         let s = c_str.to_string_lossy();
@@ -68,27 +35,32 @@ pub unsafe extern "C" fn dlisp_substring(
     end_val: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
-        if (*s_val).type_ != ValueType::String
-            || (*start_val).type_ != ValueType::Int
-            || (*end_val).type_ != ValueType::Int
-        {
-            eprintln!("Type Error: substring requires string, int, int");
-            std::process::abort();
+        if s_val.is_null() || (*s_val).type_ != ValueType::String {
+            return raise_message("substring first argument must be a string");
         }
-        let c_str = CStr::from_ptr((*s_val).payload.str_val);
-        let s = c_str.to_string_lossy();
-        let start = (*start_val).payload.int_val as usize;
-        let end = (*end_val).payload.int_val as usize;
-
+        if start_val.is_null() || (*start_val).type_ != ValueType::Int {
+            return raise_message("substring start must be an integer");
+        }
+        let Ok(start) = usize::try_from((*start_val).payload.int_val) else {
+            return raise_message("substring start must be non-negative");
+        };
+        if end_val.is_null() || (*end_val).type_ != ValueType::Int {
+            return raise_message("substring end must be an integer");
+        }
+        let Ok(end) = usize::try_from((*end_val).payload.int_val) else {
+            return raise_message("substring end must be non-negative");
+        };
+        let s = CStr::from_ptr((*s_val).payload.str_val).to_string_lossy();
         let chars: Vec<char> = s.chars().collect();
-        if start > chars.len() || end > chars.len() || start > end {
-            let empty = std::ffi::CString::new("").unwrap();
-            return dlisp_make_string(empty.into_raw());
+        if start > end || end > chars.len() {
+            return raise_message(&format!(
+                "substring index out of bounds: start={start}, end={end}, length={}",
+                chars.len()
+            ));
         }
 
         let sub: String = chars[start..end].iter().collect();
-        let c_sub = std::ffi::CString::new(sub).unwrap();
-        dlisp_make_string(c_sub.into_raw())
+        gc_string(&sub)
     }
 }
 
@@ -100,15 +72,17 @@ pub unsafe extern "C" fn dlisp_string_append(
     b: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
-        if (*a).type_ != ValueType::String || (*b).type_ != ValueType::String {
-            eprintln!("Type Error: string-append requires strings");
-            std::process::abort();
+        if a.is_null()
+            || b.is_null()
+            || (*a).type_ != ValueType::String
+            || (*b).type_ != ValueType::String
+        {
+            return raise_message("string-append requires string arguments");
         }
         let s1 = CStr::from_ptr((*a).payload.str_val).to_string_lossy();
         let s2 = CStr::from_ptr((*b).payload.str_val).to_string_lossy();
         let combined = format!("{}{}", s1, s2);
-        let c_combined = std::ffi::CString::new(combined).unwrap();
-        dlisp_make_string(c_combined.into_raw())
+        gc_string(&combined)
     }
 }
 
@@ -116,26 +90,16 @@ pub unsafe extern "C" fn dlisp_string_append(
 
 use crate::constructors::{dlisp_make_bool, dlisp_make_float, dlisp_make_nil};
 
-unsafe fn require_string(val: *mut DlispValue, op: &str, arg_desc: &str) -> String {
+unsafe fn string_arg(val: *mut DlispValue) -> Option<String> {
     unsafe {
         if val.is_null() || (*val).type_ != ValueType::String {
-            eprintln!("Type Error: {} {} must be a string", op, arg_desc);
-            std::process::abort();
+            return None;
         }
-        CStr::from_ptr((*val).payload.str_val)
-            .to_string_lossy()
-            .into_owned()
-    }
-}
-
-unsafe fn alloc_string(s: &str) -> *mut DlispValue {
-    unsafe {
-        let bytes = s.as_bytes();
-        let len = bytes.len();
-        let ptr = crate::gc::dlisp_gc_malloc(len + 1) as *mut u8;
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, len);
-        *ptr.add(len) = 0;
-        dlisp_make_string(ptr as *mut i8)
+        Some(
+            CStr::from_ptr((*val).payload.str_val)
+                .to_string_lossy()
+                .into_owned(),
+        )
     }
 }
 
@@ -147,10 +111,21 @@ pub unsafe extern "C" fn dlisp_string_split(
     sep_val: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
-        let s = require_string(s_val, "string-split", "first arg");
-        let sep = require_string(sep_val, "string-split", "second arg");
-        let parts: Vec<*mut DlispValue> = s.split(&sep).map(|part| alloc_string(part)).collect();
-        crate::lists::build_list(&parts)
+        let Some(s) = string_arg(s_val) else {
+            return raise_message("string-split first arg must be a string");
+        };
+        let Some(sep) = string_arg(sep_val) else {
+            return raise_message("string-split second arg must be a string");
+        };
+        // A Rust Vec cannot root GC values. Keep only borrowed slices there
+        // and link each new string into the traced list before allocating more.
+        // Split left-to-right to preserve overlapping delimiter semantics.
+        let parts: Vec<_> = s.split(&sep).collect();
+        let mut list = crate::dlisp_make_nil();
+        for part in parts.into_iter().rev() {
+            list = crate::dlisp_make_cons(gc_string(part), list);
+        }
+        list
     }
 }
 
@@ -163,24 +138,25 @@ pub unsafe extern "C" fn dlisp_string_replace(
     to_val: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
-        let s = require_string(s_val, "string-replace", "first arg");
-        let from = require_string(from_val, "string-replace", "second arg");
-        let to = require_string(to_val, "string-replace", "third arg");
-        alloc_string(&s.replace(&from, &to))
+        let Some(s) = string_arg(s_val) else {
+            return raise_message("string-replace first arg must be a string");
+        };
+        let Some(from) = string_arg(from_val) else {
+            return raise_message("string-replace second arg must be a string");
+        };
+        let Some(to) = string_arg(to_val) else {
+            return raise_message("string-replace third arg must be a string");
+        };
+        gc_string(&s.replace(&from, &to))
     }
 }
 
 unsafe fn case_string(val: *mut DlispValue, op: &str, upper: bool) -> *mut DlispValue {
     unsafe {
-        let s = if val.is_null() || (*val).type_ != ValueType::String {
-            eprintln!("Type Error: {} requires a string argument", op);
-            std::process::abort();
-        } else {
-            CStr::from_ptr((*val).payload.str_val)
-                .to_string_lossy()
-                .into_owned()
+        let Some(s) = string_arg(val) else {
+            return raise_message(&format!("{op} requires a string argument"));
         };
-        alloc_string(&if upper {
+        gc_string(&if upper {
             s.to_uppercase()
         } else {
             s.to_lowercase()
@@ -204,19 +180,15 @@ pub unsafe extern "C" fn dlisp_string_lower(val: *mut DlispValue) -> *mut DlispV
 
 unsafe fn trim_impl(val: *mut DlispValue, op: &str, side: u8) -> *mut DlispValue {
     unsafe {
-        if val.is_null() || (*val).type_ != ValueType::String {
-            eprintln!("Type Error: {} requires a string argument", op);
-            std::process::abort();
-        }
-        let s = CStr::from_ptr((*val).payload.str_val)
-            .to_string_lossy()
-            .into_owned();
+        let Some(s) = string_arg(val) else {
+            return raise_message(&format!("{op} requires a string argument"));
+        };
         let trimmed = match side {
             0 => s.trim().to_string(),
             1 => s.trim_start().to_string(),
             _ => s.trim_end().to_string(),
         };
-        alloc_string(&trimmed)
+        gc_string(&trimmed)
     }
 }
 
@@ -248,8 +220,12 @@ unsafe fn binary_string_pred(
     f: impl Fn(&str, &str) -> bool,
 ) -> *mut DlispValue {
     unsafe {
-        let s1 = require_string(a, op, "first arg");
-        let s2 = require_string(b, op, "second arg");
+        let Some(s1) = string_arg(a) else {
+            return raise_message(&format!("{op} first arg must be a string"));
+        };
+        let Some(s2) = string_arg(b) else {
+            return raise_message(&format!("{op} second arg must be a string"));
+        };
         dlisp_make_bool(f(&s1, &s2))
     }
 }
@@ -292,8 +268,12 @@ pub unsafe extern "C" fn dlisp_string_index_of(
     b: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
-        let s = require_string(a, "string-index-of", "first arg");
-        let sub = require_string(b, "string-index-of", "second arg");
+        let Some(s) = string_arg(a) else {
+            return raise_message("string-index-of first arg must be a string");
+        };
+        let Some(sub) = string_arg(b) else {
+            return raise_message("string-index-of second arg must be a string");
+        };
         match s.find(&sub) {
             Some(idx) => dlisp_make_int(idx as i64),
             None => dlisp_make_nil(),
@@ -306,13 +286,9 @@ pub unsafe extern "C" fn dlisp_string_index_of(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_string_to_number(val: *mut DlispValue) -> *mut DlispValue {
     unsafe {
-        if val.is_null() || (*val).type_ != ValueType::String {
-            eprintln!("Type Error: string->number requires a string argument");
-            std::process::abort();
-        }
-        let s = CStr::from_ptr((*val).payload.str_val)
-            .to_string_lossy()
-            .into_owned();
+        let Some(s) = string_arg(val) else {
+            return raise_message("string->number requires a string argument");
+        };
         if let Ok(i) = s.parse::<i64>() {
             dlisp_make_int(i)
         } else if let Ok(f) = s.parse::<f64>() {
@@ -329,16 +305,12 @@ pub unsafe extern "C" fn dlisp_string_to_number(val: *mut DlispValue) -> *mut Dl
 pub unsafe extern "C" fn dlisp_number_to_string(val: *mut DlispValue) -> *mut DlispValue {
     unsafe {
         if val.is_null() {
-            eprintln!("Type Error: number->string requires a number argument");
-            std::process::abort();
+            return raise_message("number->string requires a number argument");
         }
         match (*val).type_ {
-            ValueType::Int => alloc_string(&(*val).payload.int_val.to_string()),
-            ValueType::Float => alloc_string(&(*val).payload.float_val.to_string()),
-            _ => {
-                eprintln!("Type Error: number->string requires a number argument");
-                std::process::abort();
-            }
+            ValueType::Int => gc_string(&(*val).payload.int_val.to_string()),
+            ValueType::Float => gc_string(&(*val).payload.float_val.to_string()),
+            _ => raise_message("number->string requires a number argument"),
         }
     }
 }
@@ -351,20 +323,20 @@ pub unsafe extern "C" fn dlisp_char_at(
     idx_val: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
-        let s = require_string(s_val, "char-at", "first arg");
+        let Some(s) = string_arg(s_val) else {
+            return raise_message("char-at first arg must be a string");
+        };
         if idx_val.is_null() || (*idx_val).type_ != ValueType::Int {
-            eprintln!("Type Error: char-at second arg must be an integer");
-            std::process::abort();
+            return raise_message("char-at second arg must be an integer");
         }
         let i = (*idx_val).payload.int_val;
         if i < 0 {
-            eprintln!("Type Error: char-at index must be non-negative");
-            std::process::abort();
+            return raise_message("char-at index must be non-negative");
         }
         let chars: Vec<char> = s.chars().collect();
         let idx = i as usize;
         if idx < chars.len() {
-            alloc_string(&chars[idx].to_string())
+            gc_string(&chars[idx].to_string())
         } else {
             dlisp_make_nil()
         }

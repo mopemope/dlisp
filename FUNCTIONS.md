@@ -71,6 +71,11 @@ Map:
 
 String:
 - `string-length`, `substring`, `string-append`, `string-split`, `string-replace`, `string-upper`, `string-lower`, `string-trim`, `string-trim-left`, `string-trim-right`, `string-starts-with?`, `string-ends-with?`, `string-contains?`, `string-index-of`, `string->number`, `number->string`, `char-at`
+- `substring` は文字単位で開始位置を含み、終了位置を含まない。引数の個数・型の誤りや範囲外の位置は try で捕捉できる
+- `string-append` は引数がなければ空文字列を返す。引数に文字列以外の値があれば、引数が一つでもエラーになる
+- `str` は各引数を文字列に変換し、区切りを入れず順に連結する。引数がなければ空文字列を返す
+- `print` は引数を左から順に評価し、空白で区切って出力した後に改行し、nil を返す。引数がなければ改行のみを出力する。
+- 文字列操作の引数の型エラーと `char-at` の負の添字は、インタプリタ、JIT、AOT のいずれでも try / catch で処理できる。
 
 JSON
 - `json-parse` は JSON 文字列を DLisp の値に変換し、`json-stringify` は対応する値を JSON 文字列に変換する。全経路で利用でき、変換エラーは例外処理で捕捉できる
@@ -102,5 +107,6 @@ Concurrency:
 - `range` — `(range end)` / `(range start end)` / `(range start end step)`。非整数引数や step 0 は `nil`。内部 helper として `range-build`, `range-iter` も定義される
 - コレクション: `member?`, `distinct`, `frequencies`, `group-by`, `merge-with`(2 map), `get-in`, `assoc-in`, `update-in`(unary f、パスは vector), `partition`, `interleave` — 全経路 compile 対応
 - `partition` の幅は正の整数に限る。0、負数、整数以外を渡すと、空のコレクションでも `try` で捕捉できるエラーになる
+- `assoc-in` と `update-in` は空でないキーパスを必要とする。空パスでは再帰や更新関数の呼び出しを行わず、`try` で捕捉できるエラーになる
 - `thread-first-step`, `thread-last-step`
 - Threading macros: `->`, `->>`, `as->`, `some->`

@@ -55,6 +55,9 @@ fn source_command(source: &Path, mode: &str, dir: &TempDir) -> Command {
         Command::new(binary)
     } else {
         let mut cmd = cargo_bin_cmd!("dlisp");
+        if mode == "checked-jit" {
+            cmd.arg("--explain-jit");
+        }
         cmd.arg(source);
         cmd
     }
@@ -85,7 +88,9 @@ fn run_case_in_modes(body: &str, expected: &str, status: i32, modes: &[&str]) {
             "{mode}: {body}"
         );
         let stderr = String::from_utf8_lossy(&output.stderr);
-        if status == 0 {
+        if mode == "checked-jit" {
+            assert_eq!(stderr, "JIT main: compiled\n", "{body}");
+        } else if status == 0 {
             assert_eq!(stderr, "", "{mode}: {body}");
         } else {
             assert!(stderr.contains("Error"), "{mode}: {stderr}");
@@ -143,6 +148,25 @@ fn run_stdlib_case(body: &str, expected: &str) {
             .stdout(expected.to_owned())
             .stderr("");
     }
+}
+
+#[test]
+fn stdlib_nested_updates_reject_empty_paths_before_calling_the_callback() {
+    run_stdlib_case(
+        r#"(defun check-updates ()
+             (print (try (assoc-in {} [] 1) (catch e (error-value e))))
+             (print (try (update-in {} [] (lambda (x) (print :unexpected) x))
+                         (catch e (error-value e))))
+             (print (try (assoc-in {} :bad 3) (catch e (error-value e))))
+             (print (try (update-in {} :bad inc) (catch e (error-value e))))
+             (print (get-in (assoc-in {} [:a :b] 5) [:a :b]))
+             (print (get-in (update-in {:n 4} [:n] inc) [:n])))
+           (check-updates)"#,
+        concat!(
+            "assoc-in requires a non-empty path\nupdate-in requires a non-empty path\n",
+            "nth: expected collection, got :bad\nnth: expected collection, got :bad\n5\n5\n"
+        ),
+    );
 }
 
 #[test]
@@ -243,6 +267,124 @@ fn collection_lookup_list_arguments_evaluate_left_to_right() {
                 (catch e (print (error-value e))))"#,
         "list\n",
     );
+}
+
+fn run_string_case(body: &str, expected: &str) {
+    run_case_in_modes(
+        body,
+        expected,
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn substring_rejects_bad_indices_and_types_without_losing_side_effects() {
+    run_string_case(
+        r#"(print (substring "a東京" 1 3))
+           (print (= (substring "abc" 3 3) ""))
+           (print (try (substring "abc" 2 4) (catch e (error-value e))))
+           (print (try (substring "abc" 2 1) (catch e :range)))
+           (print (try (substring "a" -1 0) (catch e (error-value e))))
+           (print (try (substring "a" 0 -1) (catch e (error-value e))))
+           (print (try (substring 7 0 1) (catch e (error-value e))))
+           (print (try (substring "a" nil 1) (catch e (error-value e))))
+           (print (try (substring "a" 0 1.0) (catch e (error-value e))))
+           (print (try (substring "a" (print 0)) (catch e :arity)))
+           (print (try (substring "a" (throw :stop) (print :skipped)) (catch e (error-value e))))"#,
+        concat!(
+            "東京\ntrue\nsubstring index out of bounds: start=2, end=4, length=3\n:range\n",
+            "substring start must be non-negative\nsubstring end must be non-negative\n",
+            "substring first argument must be a string\nsubstring start must be an integer\n",
+            "substring end must be an integer\n0\n:arity\n:stop\n"
+        ),
+    );
+}
+
+#[test]
+fn string_append_checks_every_argument_after_evaluation() {
+    run_string_case(
+        r#"(print (try (string-append 42) (catch e (error-value e))))
+           (print (try (string-append "a" 2 (print "once")) (catch e :type)))
+           (print (try (string-append nil (throw :stop) (print :skipped)) (catch e (error-value e))))
+           (print (= (string-append) ""))
+           (print (string-append "東京"))
+           (print (string-append "a" "b" "c"))"#,
+        "string-append requires string arguments\nonce\n:type\n:stop\ntrue\n東京\nabc\n",
+    );
+}
+
+#[test]
+fn str_converts_and_concatenates_values_in_order() {
+    run_string_case(
+        r#"(print (str [1 2]))
+           (print (str {:k (list :a [true nil])}))
+           (print (= (str) ""))
+           (print (str "n=" 3 ", " :東京 " " nil))
+           (print (str (progn (print "first") "first") (progn (print "second") "second")))
+           (print (try (str "before" (throw :stop) (print :skipped)) (catch e (error-value e))))"#,
+        "[1 2]\n{:k (:a [true nil])}\ntrue\nn=3, :東京 nil\nfirst\nsecond\nfirstsecond\n:stop\n",
+    );
+}
+
+#[test]
+fn string_type_errors_are_catchable_without_replaying_arguments() {
+    run_string_case(
+        r#"(print (try (string-length 2) (catch e (error-value e))))
+           (print (try (string-split 7 ",") (catch e (error-value e))))
+           (print (try (string-replace "x" "x" nil) (catch e (error-value e))))
+           (print (try (char-at "a" -1) (catch e (error-value e))))
+           (print (try (char-at "a" 0.1) (catch e (error-value e))))
+           (print [(try (string-upper nil) (catch e :upper))
+                   (try (string-lower 2) (catch e :lower))
+                   (try (string-trim 2) (catch e :trim))
+                   (try (string-trim-left 2) (catch e :left))
+                   (try (string-trim-right 2) (catch e :right))
+                   (try (string->number false) (catch e :parse))
+                   (try (number->string true) (catch e :number))])
+           (print [(try (string-starts-with? "" nil) (catch e :prefix))
+                   (try (string-ends-with? nil "") (catch e :suffix))
+                   (try (string-contains? "" nil) (catch e :contains))
+                   (try (string-index-of nil "") (catch e :index))])
+           (print (try (string-replace nil (print :once) (throw :stop)) (catch e (error-value e))))
+           (print [(string-length "東京") (char-at "東京" 2) (string->number "abc")])"#,
+        concat!(
+            "string-length requires a string argument\nstring-split first arg must be a string\n",
+            "string-replace third arg must be a string\nchar-at index must be non-negative\n",
+            "char-at second arg must be an integer\n[:upper :lower :trim :left :right :parse :number]\n",
+            "[:prefix :suffix :contains :index]\n:once\n:stop\n[2 nil nil]\n"
+        ),
+    );
+}
+
+#[test]
+fn print_accepts_any_arity_and_returns_nil() {
+    run_string_case(
+        r#"(print (print 1))
+           (print (print))
+           (print (print "text" [1 2] :done nil))
+           (print (lambda () 1))
+           (print (print :first) (print :second))
+           (print (try (print :skip (throw :stop)) (catch e (error-value e))))"#,
+        "1\nnil\n\nnil\ntext [1 2] :done nil\nnil\n<user-func>\n:first\n:second\nnil nil\n:stop\n",
+    );
+}
+
+#[test]
+fn string_split_preserves_earlier_elements_across_collections() {
+    let input = (0..10_000)
+        .map(|i| format!("p{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let body = format!(
+        r#"(let ((parts (string-split "{input}" ",")))
+             (print (count parts))
+             (print (= (first parts) "p0"))
+             (print (= (nth parts 5000) "p5000"))
+             (print (= (last parts) "p9999")))
+           (print (= (string-split "aaa" "aa") (list "" "a")))"#
+    );
+    run_case(&body, "10000\ntrue\ntrue\ntrue\ntrue\n");
 }
 
 #[test]
