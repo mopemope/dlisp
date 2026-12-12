@@ -96,6 +96,9 @@
 - `require` は module を一度だけ読み込む。`(require "core")` は同梱 stdlib module を読み込み、`./`、`../`、absolute path、または `.lisp` を含む文字列は file module として読み込む
 - file `require` の相対 path は、呼び出し元ファイルのディレクトリを基準に解決する。AOT compile では required file の式を呼び出し元へ include したものとして扱う
 
+## 文字列
+- `substring` は文字単位で開始位置を含み、終了位置を含まない。引数の個数・型の誤りや範囲外の位置は `try` で捕捉できる
+
 ## コレクションと高階操作
 - List、Vector、Map を扱う builtins がある
 - `(get collection key [default])` は Map のキーや Vector の 0 始まりの整数インデックスを参照する。キーがなければ既定値を返す。Vector の負数、整数以外、範囲外のキーと、コレクションが `nil` または空リストの場合にも既定値を返す。既定値の省略時は `nil`。取得した要素が `nil` ならそのまま返す。空でない List など、対応外の型のコレクションには `nil` を返す
