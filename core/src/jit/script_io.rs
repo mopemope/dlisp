@@ -2,10 +2,27 @@ use crate::ast::Value;
 use crate::builtins::TRACKED_COMPILED_BUILTINS;
 use crate::environment::Environment;
 use crate::interpreter::explanation::Fallback;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-type FunctionBindings = HashMap<usize, HashSet<&'static str>>;
+#[derive(Clone, Default)]
+struct Dependencies {
+    builtins: HashSet<&'static str>,
+    functions: HashSet<(String, usize)>,
+}
+
+impl Dependencies {
+    fn include(&mut self, name: &str, code: usize, nested: &Self) {
+        self.functions.insert((name.to_owned(), code));
+        // Only blocking effects are transitive. Function names must be
+        // resolved in the lexical environment of each direct caller.
+        self.builtins.extend(&nested.builtins);
+    }
+}
+
+type FunctionBindings = HashMap<usize, Dependencies>;
 
 /// Code identities are shared by all interpreters in the same local session.
 #[derive(Clone, Default)]
@@ -17,9 +34,9 @@ impl ScriptIoRegistry {
     }
 }
 
-/// Builtin bindings that compiled calls rely on, including through callees.
+/// Function and builtin bindings that compiled calls rely on, including through callees.
 pub(super) struct ScriptIoBindings {
-    by_name: HashMap<String, HashSet<&'static str>>,
+    by_name: HashMap<String, (usize, Dependencies)>,
     by_address: ScriptIoRegistry,
 }
 
@@ -36,32 +53,35 @@ impl ScriptIoBindings {
         functions: impl IntoIterator<Item = (&'a str, Vec<String>, *const u8)>,
     ) {
         let functions: Vec<_> = functions.into_iter().collect();
-        let mut dependencies: HashMap<_, HashSet<_>> = functions
+        let mut dependencies: HashMap<_, _> = functions
             .iter()
-            .map(|(name, ..)| (*name, HashSet::new()))
+            .map(|(name, _, code)| (*name, (*code as usize, Dependencies::default())))
             .collect();
 
         loop {
             let mut changed = false;
             for (name, symbols, _) in &functions {
-                let mut used = HashSet::new();
+                let mut used = Dependencies::default();
                 for name in symbols {
                     let symbol = name.as_str();
-                    if let Some(callee) = dependencies.get(symbol) {
-                        used.extend(callee);
-                    } else if let Some(callee) = self.by_name.get(symbol) {
-                        used.extend(callee);
+                    if let Some((code, callee)) = dependencies
+                        .get(symbol)
+                        .or_else(|| self.by_name.get(symbol))
+                    {
+                        used.include(symbol, *code, callee);
                     } else if symbol == "recv" {
-                        used.insert("recv");
+                        used.builtins.insert("recv");
                     } else if let Some((builtin, _)) = TRACKED_COMPILED_BUILTINS
                         .iter()
                         .find(|(builtin, _)| *builtin == symbol)
                     {
-                        used.insert(*builtin);
+                        used.builtins.insert(*builtin);
                     }
                 }
-                let previous = dependencies.get_mut(name).unwrap();
-                if used.len() > previous.len() {
+                let (_, previous) = dependencies.get_mut(name).unwrap();
+                if used.builtins.len() > previous.builtins.len()
+                    || used.functions.len() > previous.functions.len()
+                {
                     *previous = used;
                     changed = true;
                 }
@@ -73,18 +93,51 @@ impl ScriptIoBindings {
 
         let mut by_address = self.by_address.lock();
         for (name, _, code) in functions {
-            let used = dependencies.remove(name).unwrap();
-            self.by_name.insert(name.to_string(), used.clone());
+            let (_, used) = dependencies.remove(name).unwrap();
+            self.by_name
+                .insert(name.to_string(), (code as usize, used.clone()));
             by_address.insert(code as usize, used);
         }
     }
 
-    pub(super) fn changed(&self, code: usize, env: &Environment) -> bool {
-        self.by_address.lock().get(&code).is_some_and(|used| {
-            TRACKED_COMPILED_BUILTINS.iter().any(|(name, original)| {
-                used.contains(name) && env.get(name).as_ref() != Some(original)
-            })
-        })
+    pub(super) fn binding_fallback(&self, code: usize, env: &Environment) -> Option<Fallback> {
+        let registry = self.by_address.lock();
+        let used = registry.get(&code)?;
+        if TRACKED_COMPILED_BUILTINS.iter().any(|(name, original)| {
+            used.builtins.contains(name) && env.get(name).as_ref() != Some(original)
+        }) {
+            return Some(Fallback::ChangedBindings);
+        }
+        if used.functions.is_empty() {
+            return None;
+        }
+
+        // Check each edge in the environment where the call was compiled.
+        // Visit each callee body once, including mutually recursive groups.
+        let mut seen = HashSet::from([code]);
+        let mut pending = Vec::new();
+        let mut enqueue = |used: &Dependencies, env: &Environment, pending: &mut Vec<_>| {
+            for (name, expected) in &used.functions {
+                let Some(captured) = callee_env(env, name, *expected) else {
+                    return Some(Fallback::ChangedFunctions);
+                };
+                if seen.insert(*expected) {
+                    pending.push((*expected, captured));
+                }
+            }
+            None
+        };
+        if let Some(reason) = enqueue(used, env, &mut pending) {
+            return Some(reason);
+        }
+        while let Some((code, captured)) = pending.pop() {
+            if let Some(callee) = registry.get(&code)
+                && let Some(reason) = enqueue(callee, &captured.borrow(), &mut pending)
+            {
+                return Some(reason);
+            }
+        }
+        None
     }
 
     pub(super) fn local_task_fallback(&self, code: usize) -> Option<Fallback> {
@@ -93,9 +146,10 @@ impl ScriptIoBindings {
         let Some(used) = registry.get(&code) else {
             return Some(Fallback::LocalTasks);
         };
-        if used.contains("recv") {
+        if used.builtins.contains("recv") {
             Some(Fallback::LocalReceive)
         } else if used
+            .builtins
             .iter()
             .any(|&name| matches!(name, "read-line" | "read-stdin" | "write-file"))
         {
@@ -114,4 +168,17 @@ pub(super) fn dependencies(args: &[String], rest: Option<&String>, body: &[Value
         names.retain(|name| name != rest);
     }
     names
+}
+
+/// Compare code identities without cloning the callee's body on every call.
+fn callee_env(env: &Environment, name: &str, expected: usize) -> Option<Rc<RefCell<Environment>>> {
+    match env.values.get(name) {
+        Some(Value::UserFunc {
+            jit_code: Some(code),
+            env,
+            ..
+        }) if *code == expected => env.clone(),
+        Some(_) => None,
+        None => callee_env(&env.parent.as_ref()?.borrow(), name, expected),
+    }
 }

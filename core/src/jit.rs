@@ -470,8 +470,12 @@ impl JIT {
         Ok(code)
     }
 
-    pub(crate) fn script_io_bindings_changed(&self, code: usize, env: &Environment) -> bool {
-        self.script_io_bindings.changed(code, env)
+    pub(crate) fn binding_fallback(
+        &self,
+        code: usize,
+        env: &Environment,
+    ) -> Option<crate::interpreter::explanation::Fallback> {
+        self.script_io_bindings.binding_fallback(code, env)
     }
 
     pub(crate) fn returns_closure(&self, code: usize) -> bool {

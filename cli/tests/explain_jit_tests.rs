@@ -114,6 +114,54 @@ fn reports_script_io_boundary_choices_without_repeating_side_effects() {
 }
 
 #[test]
+fn changed_user_functions_invalidate_direct_and_transitive_jit_calls() {
+    let dir = TempDir::new().unwrap();
+    for replacement in ["(setq answer (lambda () 2))", "(defun answer () 2)"] {
+        let source = format!(
+            "(defun outer () (print :once) (middle))
+             (defun middle () (answer))
+             (defun answer () 1)
+             (defun local (answer) (+ answer 1))
+             (print (outer))
+             {replacement}
+             (print [(answer) (middle) (outer) (local 5)])"
+        );
+        let output = run(&dir, &source, &["--explain-jit"], &[]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b":once\n1\n:once\n[2 2 2 6]\n");
+        let log = String::from_utf8(output.stderr).unwrap();
+        for name in ["outer", "middle"] {
+            assert!(
+                log.contains(&format!(
+                    "JIT {name}: compiled after retry (interpreter boundary: changed function bindings)"
+                )),
+                "{log}"
+            );
+        }
+        assert!(log.contains("JIT local: compiled\n"), "{log}");
+        assert!(!log.contains("panicked"), "{log}");
+    }
+}
+
+#[test]
+fn transitive_dependencies_follow_the_callees_lexical_scope() {
+    let dir = TempDir::new().unwrap();
+    let source = "(defun answer () 1)
+                  (defun middle () (answer))
+                  (defvar saved answer)
+                  (setq answer (lambda () 2))
+                  (let ((answer saved))
+                    (defun outer () (middle))
+                    (print [(middle) (outer)]))";
+    let output = run(&dir, source, &["--explain-jit"], &[]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"[2 2]\n");
+    assert!(String::from_utf8(output.stderr)
+        .unwrap()
+        .contains("JIT outer: compiled (interpreter boundary: changed function bindings)"));
+}
+
+#[test]
 fn preserves_script_argument_separators() {
     let dir = TempDir::new().unwrap();
     let source = "(defun main () (dolist (arg (script-args)) (print arg)))";
