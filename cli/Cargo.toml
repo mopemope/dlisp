@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 dlisp-core = { path = "../core" }
+serde_json = { workspace = true }
 rustyline = { workspace = true }
 chumsky = { workspace = true }
 anyhow = { workspace = true }

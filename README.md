@@ -70,8 +70,21 @@ cargo test --workspace --quiet
 dlisp
 dlisp [--explain-jit] FILE [--] [ARG...]
 dlisp [--explain-jit] -- FILE [ARG...]
+dlisp --check FILE [--format text|json]
 dlisp compile FILE [OPTIONS]
 ```
+
+Run `dlisp --check report.lisp` to check the syntax of one UTF-8 file. It
+skips macro expansion, module loading, evaluation and compilation. It creates
+no logs, history or output files. Unresolved names and type errors can pass.
+Text mode is silent on success and prints errors to stderr. Exit codes are
+`0` for valid syntax, `1` for read or parse errors and `2` for usage errors.
+
+For machine-readable output, `dlisp --check report.lisp --format json` writes
+one JSON document to stdout. A successful check produces
+`{"version":1,"file":"report.lisp","diagnostics":[]}`.
+See the [diagnostic fields](spec.md#構文検査) for errors.
+Use `dlisp --check ./-script.lisp` for a filename starting with a dash.
 
 For example, `dlisp report.lisp input.txt --verbose` passes `input.txt` and
 `--verbose` to `(script-args)`. In this form, `dlisp` consumes one optional
