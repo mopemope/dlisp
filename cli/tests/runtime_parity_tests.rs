@@ -1246,3 +1246,61 @@ fn aot_forward_function_values_use_the_declared_signature() {
             .stderr("");
     }
 }
+
+#[test]
+fn higher_order_invalid_collections_reach_catch() {
+    run_case_in_modes(
+        "(try (every (lambda (x) x) 42) (catch e (print (error-value e))))
+         (try (some (lambda (x) x) 42) (catch e (print (error-value e))))
+         (try (find (lambda (x) x) 42) (catch e (print (error-value e))))
+         (try (for-each (lambda (x) x) 42) (catch e (print (error-value e))))
+         (try (filter (lambda (x) x) 42) (catch e (print (error-value e))))
+         (try (reduce (lambda (a x) a) 7 42) (catch e (print (error-value e))))",
+        "every expects a list or vector as the second argument, got: 42\n\
+         some expects a list or vector as the second argument, got: 42\n\
+         find expects a list or vector as the second argument, got: 42\n\
+         for-each expects a list or vector as the second argument, got: 42\n\
+         filter expects a list or vector as the second argument, got: 42\n\
+         reduce expects a list or vector as the third argument, got: 42\n",
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn higher_order_empty_inputs_preserve_results_without_callbacks() {
+    let mut body = String::new();
+    for input in ["nil", "(list)", "[]"] {
+        body.push_str(&format!(
+            "(let ((xs {input}) (f (lambda (x) (throw 1))))
+               (print [(every f xs) (some f xs) (find f xs) (for-each f xs)
+                       (filter f xs) (reduce (lambda (a x) (throw 2)) 7 xs)]))\n"
+        ));
+    }
+    run_case_in_modes(
+        &body,
+        "[true nil nil nil nil 7]\n[true nil nil nil () 7]\n[true nil nil nil [] 7]\n",
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn higher_order_evaluation_order_and_callback_effects() {
+    run_case_in_modes(
+        r#"(try (reduce (progn (print "fn") (lambda (a x) (print "never")))
+                        (progn (print "init") 0)
+                        (progn (print "input") false))
+                (print "never")
+                (catch e (print (error-value e))))
+           (print (every (lambda (x) (progn (print x) (< x 2))) [1 2 3]))
+           (print (some (lambda (x) (progn (print x) (if (= x 2) 9 nil))) '(1 2 3)))
+           (print (find (lambda (x) (progn (print x) (= x 2))) [1 2 3]))
+           (try (for-each (lambda (x) (progn (print x) (if (= x 2) (throw 8) nil))) [1 2 3])
+                (catch e (print (error-value e))))"#,
+        "fn\ninit\ninput\nreduce expects a list or vector as the third argument, got: false\n\
+         1\n2\nfalse\n1\n2\n9\n1\n2\n2\n1\n2\n8\n",
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}

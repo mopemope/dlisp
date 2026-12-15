@@ -388,3 +388,26 @@ async fn addition_uses_the_same_zero_identity_on_each_path() {
         }
     }
 }
+
+#[tokio::test]
+async fn higher_order_invalid_collections_reach_catch() {
+    let body = "[(try (every (lambda (x) x) 42) (catch e (error-value e)))
+                 (try (some (lambda (x) x) 42) (catch e (error-value e)))
+                 (try (find (lambda (x) x) 42) (catch e (error-value e)))
+                 (try (for-each (lambda (x) x) 42) (catch e (error-value e)))
+                 (try (filter (lambda (x) x) 42) (catch e (error-value e)))
+                 (try (reduce (lambda (a x) a) 7 42) (catch e (error-value e)))]";
+    let expected = ["every", "some", "find", "for-each", "filter", "reduce"]
+        .into_iter()
+        .map(|name| {
+            let position = if name == "reduce" { "third" } else { "second" };
+            Value::String(format!(
+                "{name} expects a list or vector as the {position} argument, got: 42"
+            ))
+        })
+        .collect();
+    let expected = Value::Vector(expected);
+    for compiled in [false, true] {
+        assert_eq!(probe(body, compiled).await, expected, "compiled={compiled}");
+    }
+}

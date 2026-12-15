@@ -164,8 +164,15 @@ it into later callback calls). They now match the interpreter:
   alike.
 - A caught HOF throw leaves no stale pending flag, so an unrelated later
   throw still surfaces (`test_jit_hof_catch_does_not_poison_later_throws`).
-- `map` reports invalid collections and non-callable callbacks for nonempty
-  inputs as catchable errors. It roots its input and retains callback results
+- All seven helpers raise a catchable error for a non-collection after
+  evaluating arguments in order and before invoking the callback. The
+  collection is the third argument of `reduce` and the second of the others.
+  Nil, empty lists and empty vectors skip callbacks. `every` returns true
+  for all three. See `higher_order_invalid_collections_reach_catch` in
+  `core/tests/runtime_error_parity_tests.rs` (pure interpreter and verified
+  JIT) and `cli/tests/runtime_parity_tests.rs` (also runs both AOT builds).
+- `map` reports non-callable callbacks for nonempty inputs as catchable
+  errors. It roots its input and retains callback results
   in a GC-managed vector while preserving the returned collection type.
 - Regression tests: `runtime/src/verify_tests.rs`
   (`test_higher_order_helpers_propagate_throws`, all seven helpers) and
@@ -184,8 +191,6 @@ still differ from the interpreter in their failure mode:
 - `(dotimes (k n))` with a negative `n`: interpreter errors; compiled code
   runs zero iterations. A non-integer count aborts via the comparison FFI
   (interpreter raises a catchable error).
-- `(some/every/find/for-each f coll)` with a non-collection: interpreter
-  errors; compiled code returns the neutral value (nil, or true for every).
 - Concurrent `spawn` output: compiled tasks run on OS threads, so stdout
   writes can interleave between the text and its newline. The interpreter's
   cooperative scheduler keeps each `(print ...)` atomic. Line content is

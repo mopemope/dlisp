@@ -47,6 +47,16 @@ unsafe fn collection_to_elems(val: *mut DlispValue) -> Option<Vec<*mut DlispValu
     }
 }
 
+/// # Safety
+/// `coll` must point to a valid runtime value.
+unsafe fn invalid_collection(name: &str, coll: *mut DlispValue) -> *mut DlispValue {
+    let position = if name == "reduce" { "third" } else { "second" };
+    raise_message(&format!(
+        "{name} expects a list or vector as the {position} argument, got: {}",
+        unsafe { format_lisp_value(coll) }
+    ))
+}
+
 /// Builds the result container matching the input shape:
 /// vectors stay vectors and lists stay lists.
 ///
@@ -81,10 +91,7 @@ pub unsafe extern "C" fn dlisp_map(
         }
 
         let Some(elems) = collection_to_elems(coll) else {
-            return raise_message(&format!(
-                "map expects a list or vector as the second argument, got: {}",
-                format_lisp_value(coll)
-            ));
+            return invalid_collection("map", coll);
         };
 
         let is_vector = (*coll).type_ == ValueType::Vector;
@@ -133,13 +140,17 @@ pub unsafe extern "C" fn dlisp_map(
 /// # Safety
 /// This function is unsafe because it dereferences raw pointers.
 /// The caller must ensure that `func` is a valid `DlispValue` pointing to a closure,
-/// and `coll` is a valid `DlispValue` pointing to a list, vector, or nil.
+/// and `coll` is null or points to a valid `DlispValue`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_filter(
     func: *mut DlispValue,
     coll: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
+        let Some(elems) = collection_to_elems(coll) else {
+            return invalid_collection("filter", coll);
+        };
+
         if func.is_null() || (*func).type_ != ValueType::Closure {
             return dlisp_make_nil();
         }
@@ -152,12 +163,7 @@ pub unsafe extern "C" fn dlisp_filter(
         let func_ptr: ClosureFunc1 = std::mem::transmute((*closure).func_ptr);
         let env_ptr = (*closure).env;
 
-        let is_vector = !coll.is_null() && (*coll).type_ == ValueType::Vector;
-
-        let elems = match collection_to_elems(coll) {
-            Some(elems) => elems,
-            None => return dlisp_make_nil(),
-        };
+        let is_vector = (*coll).type_ == ValueType::Vector;
 
         let mut kept: Vec<*mut DlispValue> = Vec::with_capacity(elems.len());
         for item in elems {
@@ -177,7 +183,7 @@ pub unsafe extern "C" fn dlisp_filter(
 /// # Safety
 /// This function is unsafe because it dereferences raw pointers.
 /// The caller must ensure that `func` is a valid `DlispValue` pointing to a closure,
-/// `init` is a valid `DlispValue`, and `coll` is a list, vector, or nil.
+/// `init` is a valid `DlispValue`, and `coll` is null or points to a valid `DlispValue`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_reduce(
     func: *mut DlispValue,
@@ -185,14 +191,13 @@ pub unsafe extern "C" fn dlisp_reduce(
     coll: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
+        let Some(elems) = collection_to_elems(coll) else {
+            return invalid_collection("reduce", coll);
+        };
+
         if func.is_null() || (*func).type_ != ValueType::Closure {
             return init; // Better than nil if func is invalid
         }
-
-        let elems = match collection_to_elems(coll) {
-            Some(elems) => elems,
-            None => return init,
-        };
 
         let closure = &*(*func).payload.closure_val;
         // JSON's callback entry accepts one argument. Use its checked list
@@ -229,6 +234,10 @@ pub unsafe extern "C" fn dlisp_some(
     coll: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
+        let Some(elems) = collection_to_elems(coll) else {
+            return invalid_collection("some", coll);
+        };
+
         if func.is_null() || (*func).type_ != ValueType::Closure {
             return dlisp_make_nil();
         }
@@ -236,11 +245,6 @@ pub unsafe extern "C" fn dlisp_some(
         let closure = (*func).payload.closure_val;
         let func_ptr: ClosureFunc1 = std::mem::transmute((*closure).func_ptr);
         let env_ptr = (*closure).env;
-
-        let elems = match collection_to_elems(coll) {
-            Some(elems) => elems,
-            None => return dlisp_make_nil(),
-        };
 
         for item in elems {
             let val = func_ptr(env_ptr, item);
@@ -269,6 +273,10 @@ pub unsafe extern "C" fn dlisp_every(
     unsafe {
         use crate::constructors::dlisp_make_bool;
 
+        let Some(elems) = collection_to_elems(coll) else {
+            return invalid_collection("every", coll);
+        };
+
         if func.is_null() || (*func).type_ != ValueType::Closure {
             return dlisp_make_bool(true);
         }
@@ -276,11 +284,6 @@ pub unsafe extern "C" fn dlisp_every(
         let closure = (*func).payload.closure_val;
         let func_ptr: ClosureFunc1 = std::mem::transmute((*closure).func_ptr);
         let env_ptr = (*closure).env;
-
-        let elems = match collection_to_elems(coll) {
-            Some(elems) => elems,
-            None => return dlisp_make_bool(true),
-        };
 
         for item in elems {
             let val = func_ptr(env_ptr, item);
@@ -307,6 +310,10 @@ pub unsafe extern "C" fn dlisp_find(
     coll: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
+        let Some(elems) = collection_to_elems(coll) else {
+            return invalid_collection("find", coll);
+        };
+
         if func.is_null() || (*func).type_ != ValueType::Closure {
             return dlisp_make_nil();
         }
@@ -314,11 +321,6 @@ pub unsafe extern "C" fn dlisp_find(
         let closure = (*func).payload.closure_val;
         let func_ptr: ClosureFunc1 = std::mem::transmute((*closure).func_ptr);
         let env_ptr = (*closure).env;
-
-        let elems = match collection_to_elems(coll) {
-            Some(elems) => elems,
-            None => return dlisp_make_nil(),
-        };
 
         for item in elems {
             let val = func_ptr(env_ptr, item);
@@ -345,6 +347,10 @@ pub unsafe extern "C" fn dlisp_for_each(
     coll: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
+        let Some(elems) = collection_to_elems(coll) else {
+            return invalid_collection("for-each", coll);
+        };
+
         if func.is_null() || (*func).type_ != ValueType::Closure {
             return dlisp_make_nil();
         }
@@ -352,11 +358,6 @@ pub unsafe extern "C" fn dlisp_for_each(
         let closure = (*func).payload.closure_val;
         let func_ptr: ClosureFunc1 = std::mem::transmute((*closure).func_ptr);
         let env_ptr = (*closure).env;
-
-        let elems = match collection_to_elems(coll) {
-            Some(elems) => elems,
-            None => return dlisp_make_nil(),
-        };
 
         for item in elems {
             let out = func_ptr(env_ptr, item);
