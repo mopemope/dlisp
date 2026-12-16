@@ -1,6 +1,7 @@
 mod check;
 mod compile;
 mod config;
+mod format;
 mod repl;
 mod test_runner;
 
@@ -24,7 +25,10 @@ use tracing::info;
 #[command(
     version,
     args_conflicts_with_subcommands = true,
-    override_usage = "dlisp [--explain-jit] [FILE [[--] ARG...]]\n       dlisp --check FILE [--format text|json]\n       dlisp --test FILE\n       dlisp <COMMAND>"
+    group(clap::ArgGroup::new("formatting")
+        .args(["fmt", "fmt_check"])
+        .conflicts_with_all(["file", "check", "format", "test", "explain_jit"])),
+    override_usage = "dlisp [--explain-jit] [FILE [[--] ARG...]]\n       dlisp --check FILE [--format text|json]\n       dlisp --fmt FILE\n       dlisp --fmt-check FILE\n       dlisp --test FILE\n       dlisp <COMMAND>"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -37,6 +41,14 @@ struct Cli {
     /// Parse one UTF-8 file without executing it
     #[arg(long, value_name = "FILE", conflicts_with_all = ["file", "explain_jit"])]
     check: Option<PathBuf>,
+
+    /// Print formatted source without executing or modifying the file
+    #[arg(long, value_name = "FILE")]
+    fmt: Option<PathBuf>,
+
+    /// Check formatting without executing or modifying the file
+    #[arg(long, value_name = "FILE")]
+    fmt_check: Option<PathBuf>,
 
     /// Run the named Lisp tests in one file (executes code)
     #[arg(long, value_name = "FILE", conflicts_with_all = ["file", "check", "format", "explain_jit"])]
@@ -98,6 +110,13 @@ fn parse_cli() -> (Cli, Vec<OsString>) {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     let (args, script_args) = parse_cli();
+    if let Some(file) = args.fmt.as_ref().or(args.fmt_check.as_ref()) {
+        let status = format::run(file, args.fmt_check.is_some()).unwrap_or_else(|error| {
+            eprintln!("{error}");
+            3
+        });
+        std::process::exit(status);
+    }
     if let Some(file) = args.check {
         if !check::run(&file, args.format.unwrap_or(check::Format::Text)) {
             std::process::exit(1);

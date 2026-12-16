@@ -83,6 +83,8 @@ dlisp
 dlisp [--explain-jit] FILE [--] [ARG...]
 dlisp [--explain-jit] -- FILE [ARG...]
 dlisp --check FILE [--format text|json]
+dlisp --fmt FILE
+dlisp --fmt-check FILE
 dlisp --test FILE
 dlisp compile FILE [OPTIONS]
 ```
@@ -98,6 +100,22 @@ one JSON document to stdout. A successful check produces
 `{"version":1,"file":"report.lisp","diagnostics":[]}`.
 See the [diagnostic fields](spec.md#構文検査) for errors.
 Use `dlisp --check ./-script.lisp` for a filename starting with a dash.
+
+Use `dlisp --fmt report.lisp` to preview formatted source on stdout.
+To save a copy, redirect to a **different file**. A shell can truncate the
+input before dlisp starts if you redirect to the original path.
+
+```sh
+dlisp --fmt report.lisp > report.formatted.lisp
+dlisp --fmt-check report.formatted.lisp
+```
+
+Both modes parse one UTF-8 file without running it or writing to it.
+The formatter keeps comments, string contents, reader prefixes and duplicate
+map entries. It uses two spaces per nesting level and keeps existing line
+breaks within forms. `--fmt-check` prints no source and exits with `0` for
+formatted input or `1` if changes are needed. Both modes use `2` for usage
+errors and `3` for invalid syntax or I/O errors.
 
 For example, `dlisp report.lisp input.txt --verbose` passes `input.txt` and
 `--verbose` to `(script-args)`. In this form, `dlisp` consumes one optional
