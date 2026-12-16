@@ -6,6 +6,20 @@ use dlisp_runtime::value::{DlispValue, MapData, ValueType, VectorData};
 use std::ffi::{CStr, c_void};
 
 pub(crate) unsafe fn value_to_runtime(value: &Value) -> Option<*mut DlispValue> {
+    unsafe { encode(value, &mut SyntaxMaps::default()) }
+}
+
+// A compiled macro helper sees ordinary maps. If it forwards the very same
+// object, restore its original syntax, even inside a returned list/vector.
+// The GC cannot see Rust HashMap storage. Keep a traced chain alive for the
+// duration of this call so addresses cannot be recycled (even for duplicates).
+#[derive(Default)]
+struct SyntaxMaps<'a> {
+    originals: std::collections::HashMap<*mut DlispValue, &'a Value>,
+    roots: *mut DlispValue,
+}
+
+unsafe fn encode<'a>(value: &'a Value, syntax: &mut SyntaxMaps<'a>) -> Option<*mut DlispValue> {
     match value {
         Value::Integer(v) => Some(dlisp_runtime::dlisp_make_int(*v)),
         Value::Float(v) => Some(dlisp_runtime::dlisp_make_float(*v)),
@@ -27,7 +41,7 @@ pub(crate) unsafe fn value_to_runtime(value: &Value) -> Option<*mut DlispValue> 
         Value::List(items) => {
             let mut list = dlisp_runtime::dlisp_make_nil();
             for item in items.iter().rev() {
-                let item_ptr = unsafe { value_to_runtime(item) }?;
+                let item_ptr = unsafe { encode(item, syntax) }?;
                 list = unsafe { dlisp_runtime::dlisp_make_cons(item_ptr, list) };
             }
             Some(list)
@@ -35,17 +49,21 @@ pub(crate) unsafe fn value_to_runtime(value: &Value) -> Option<*mut DlispValue> 
         Value::Vector(items) => {
             let vec = dlisp_runtime::vectors::dlisp_make_vector(items.len());
             for item in items {
-                let item_ptr = unsafe { value_to_runtime(item) }?;
+                let item_ptr = unsafe { encode(item, syntax) }?;
                 unsafe { dlisp_runtime::vectors::dlisp_vector_push(vec, item_ptr) };
             }
             Some(vec)
         }
-        Value::Map(entries) => {
+        Value::Map(_) | Value::MapLiteral(_) => {
             let mut map = unsafe { dlisp_runtime::maps::dlisp_make_map() };
-            for (k, v) in entries {
-                let key_ptr = unsafe { value_to_runtime(k) }?;
-                let val_ptr = unsafe { value_to_runtime(v) }?;
+            for (k, v) in value.map_entries() {
+                let key_ptr = unsafe { encode(k, syntax) }?;
+                let val_ptr = unsafe { encode(v, syntax) }?;
                 map = unsafe { dlisp_runtime::maps::dlisp_map_assoc(map, key_ptr, val_ptr) };
+            }
+            if matches!(value, Value::MapLiteral(_)) {
+                syntax.originals.insert(map, value);
+                syntax.roots = unsafe { dlisp_runtime::dlisp_make_cons(map, syntax.roots) };
             }
             Some(map)
         }
@@ -59,7 +77,7 @@ pub(crate) unsafe fn value_to_runtime(value: &Value) -> Option<*mut DlispValue> 
             Some(ptr as *mut DlispValue)
         }
         Value::Error(inner) => {
-            let inner_ptr = unsafe { value_to_runtime(inner) }?;
+            let inner_ptr = unsafe { encode(inner, syntax) }?;
             Some(unsafe { dlisp_runtime::errors::dlisp_make_error(inner_ptr) })
         }
         Value::NativeFunc(_) if *value == Value::NativeFunc(json::parse) => {
@@ -73,6 +91,10 @@ pub(crate) unsafe fn value_to_runtime(value: &Value) -> Option<*mut DlispValue> 
 }
 
 pub(crate) unsafe fn runtime_to_value(ptr: *mut DlispValue) -> Option<Value> {
+    unsafe { decode(ptr, &SyntaxMaps::default()) }
+}
+
+unsafe fn decode(ptr: *mut DlispValue, syntax: &SyntaxMaps) -> Option<Value> {
     if ptr.is_null() {
         return Some(Value::Nil);
     }
@@ -95,9 +117,12 @@ pub(crate) unsafe fn runtime_to_value(ptr: *mut DlispValue) -> Option<Value> {
             let c = unsafe { CStr::from_ptr(value.payload.str_val) };
             Some(Value::Keyword(c.to_string_lossy().into_owned()))
         }
-        ValueType::List => unsafe { list_to_value(ptr) },
-        ValueType::Vector => unsafe { vector_to_value(ptr) },
-        ValueType::Map => unsafe { map_to_value(ptr) },
+        ValueType::List => unsafe { list_to_value(ptr, syntax) },
+        ValueType::Vector => unsafe { vector_to_value(ptr, syntax) },
+        ValueType::Map => match syntax.originals.get(&ptr) {
+            Some(original) => Some((*original).clone()),
+            None => unsafe { map_to_value(ptr, syntax) },
+        },
         ValueType::Channel => Some(Value::Channel(ptr as u64)),
         ValueType::Atom => Some(Value::Atom(ptr as u64)),
         ValueType::Closure => {
@@ -112,7 +137,7 @@ pub(crate) unsafe fn runtime_to_value(ptr: *mut DlispValue) -> Option<Value> {
             let inner_val = if inner.is_null() {
                 Some(Value::Nil)
             } else {
-                unsafe { runtime_to_value(inner) }
+                unsafe { decode(inner, syntax) }
             };
             inner_val.map(|v| Value::Error(Box::new(v)))
         }
@@ -120,7 +145,7 @@ pub(crate) unsafe fn runtime_to_value(ptr: *mut DlispValue) -> Option<Value> {
     }
 }
 
-unsafe fn list_to_value(mut ptr: *mut DlispValue) -> Option<Value> {
+unsafe fn list_to_value(mut ptr: *mut DlispValue, syntax: &SyntaxMaps) -> Option<Value> {
     let mut items = Vec::new();
     loop {
         if ptr.is_null() {
@@ -134,7 +159,7 @@ unsafe fn list_to_value(mut ptr: *mut DlispValue) -> Option<Value> {
                 let Some(list) = (unsafe { value.payload.list_val.as_ref() }) else {
                     return Some(Value::List(items));
                 };
-                items.push(unsafe { runtime_to_value(list.car) }?);
+                items.push(unsafe { decode(list.car, syntax) }?);
                 ptr = list.cdr;
             }
             _ => return None,
@@ -142,7 +167,7 @@ unsafe fn list_to_value(mut ptr: *mut DlispValue) -> Option<Value> {
     }
 }
 
-unsafe fn vector_to_value(ptr: *mut DlispValue) -> Option<Value> {
+unsafe fn vector_to_value(ptr: *mut DlispValue, syntax: &SyntaxMaps) -> Option<Value> {
     let value = unsafe { &*ptr };
     if value.type_ != ValueType::Vector {
         return None;
@@ -152,12 +177,12 @@ unsafe fn vector_to_value(ptr: *mut DlispValue) -> Option<Value> {
     let mut items = Vec::with_capacity(vec_data.len);
     for i in 0..vec_data.len {
         let item_ptr = unsafe { *vec_data.data.add(i) };
-        items.push(unsafe { runtime_to_value(item_ptr) }?);
+        items.push(unsafe { decode(item_ptr, syntax) }?);
     }
     Some(Value::Vector(items))
 }
 
-unsafe fn map_to_value(ptr: *mut DlispValue) -> Option<Value> {
+unsafe fn map_to_value(ptr: *mut DlispValue, syntax: &SyntaxMaps) -> Option<Value> {
     let value = unsafe { &*ptr };
     if value.type_ != ValueType::Map {
         return None;
@@ -168,9 +193,9 @@ unsafe fn map_to_value(ptr: *mut DlispValue) -> Option<Value> {
     for i in 0..map_data.cap {
         let slot = unsafe { *map_data.elements.add(i) };
         if let Some((k, v)) = slot {
-            let key = unsafe { runtime_to_value(k) }?;
-            let val = unsafe { runtime_to_value(v) }?;
-            entries.insert(key, val);
+            let key = unsafe { decode(k, syntax) }?;
+            let val = unsafe { decode(v, syntax) }?;
+            entries.insert(key.into_data(), val);
         }
     }
     Some(Value::Map(entries))
@@ -341,21 +366,23 @@ pub(crate) unsafe fn invoke_jit_function(
     if fixed_arity > args.len() || fixed_arity > slots.len() - usize::from(has_rest) {
         return JitCall::NotExecuted;
     }
+    let mut syntax = SyntaxMaps::default();
+    let rest_value;
     let runtime_args = &mut slots[..fixed_arity + usize::from(has_rest)];
     for (slot, arg) in runtime_args.iter_mut().zip(&args[..fixed_arity]) {
-        let Some(arg) = (unsafe { value_to_runtime(arg) }) else {
+        let Some(arg) = (unsafe { encode(arg, &mut syntax) }) else {
             return JitCall::NotExecuted;
         };
         *slot = arg;
     }
     if has_rest {
         let rest = &args[fixed_arity..];
-        let value = if rest.is_empty() {
+        rest_value = if rest.is_empty() {
             Value::Nil
         } else {
             Value::List(rest.to_vec())
         };
-        let Some(value) = (unsafe { value_to_runtime(&value) }) else {
+        let Some(value) = (unsafe { encode(&rest_value, &mut syntax) }) else {
             return JitCall::NotExecuted;
         };
         runtime_args[fixed_arity] = value;
@@ -367,7 +394,9 @@ pub(crate) unsafe fn invoke_jit_function(
     if result == dlisp_runtime::errors::dlisp_throw_sentinel() {
         return JitCall::Threw;
     }
-    unsafe { runtime_to_value(result) }.map_or(JitCall::UnsupportedReturn, JitCall::Returned)
+    let value = unsafe { decode(result, &syntax) };
+    std::hint::black_box(syntax.roots);
+    value.map_or(JitCall::UnsupportedReturn, JitCall::Returned)
 }
 
 #[cfg(test)]

@@ -89,8 +89,8 @@ fn visit_expr(
         }
         Value::List(list) => visit_list(list, bound, in_lambda, uses),
         Value::Vector(items) => visit_body(items, bound, in_lambda, uses),
-        Value::Map(entries) => {
-            for (key, value) in entries {
+        Value::Map(_) | Value::MapLiteral(_) => {
+            for (key, value) in expr.map_entries() {
                 visit_expr(key, bound, in_lambda, uses);
                 visit_expr(value, bound, in_lambda, uses);
             }

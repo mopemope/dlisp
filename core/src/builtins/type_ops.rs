@@ -97,7 +97,10 @@ pub fn is_map(args: &[Value]) -> futures::future::LocalBoxFuture<'static, Result
         if args.len() != 1 {
             return Err("map? requires exactly 1 argument".to_string());
         }
-        Ok(Value::Bool(matches!(args[0], Value::Map(_))))
+        Ok(Value::Bool(matches!(
+            args[0],
+            Value::Map(_) | Value::MapLiteral(_)
+        )))
     })
 }
 
@@ -122,7 +125,7 @@ pub fn type_of(args: &[Value]) -> futures::future::LocalBoxFuture<'static, Resul
             Value::Macro { .. } => "macro",
             Value::List(_) => "list",
             Value::Vector(_) => "vector",
-            Value::Map(_) => "map",
+            Value::Map(_) | Value::MapLiteral(_) => "map",
             Value::Nil => "nil",
             Value::Channel(_) => "channel",
             Value::Atom(_) => "atom",
@@ -154,6 +157,7 @@ pub fn is_empty(args: &[Value]) -> futures::future::LocalBoxFuture<'static, Resu
             Value::List(l) => Ok(Value::Bool(l.is_empty())),
             Value::Vector(v) => Ok(Value::Bool(v.is_empty())),
             Value::Map(m) => Ok(Value::Bool(m.is_empty())),
+            Value::MapLiteral(m) => Ok(Value::Bool(m.is_empty())),
             Value::String(s) => Ok(Value::Bool(s.is_empty())),
             Value::Nil => Ok(Value::Bool(true)),
             _ => Err("empty? requires a collection or string".to_string()),

@@ -1316,3 +1316,26 @@ fn higher_order_evaluation_order_and_callback_effects() {
         &["interpreter", "checked-jit", "aot", "aot-release"],
     );
 }
+
+#[test]
+fn map_literal_evaluates_all_pairs_once_in_source_order() {
+    run_case_in_modes(
+        r#"(let ((m {(progn (print "key") 1) (progn (print "first") 10)
+                     (progn (print "key") 1) (progn (print "second") 20)
+                     (+ 0 1) {:x (progn (print "inner") 30)}
+                     1.0 40 "1" 50}))
+             (print (get (get m 1) :x))
+             (print (get m 1.0))
+             (print (get m "1")))
+           (try {(throw "key-stop") (print "never") :a (print "never")}
+                (catch e (print (error-value e))))
+           (try {:a (throw "value-stop") :a (print "never") (print "never") 0}
+                (catch e (print (error-value e))))
+           (print (= '{(print "never") [(throw 1) {:x 1}]} `{(print "never") [(throw 1) {:x 1}]}))
+           (print (get {{:a 1 :b 2} 60} {:b 2 :a 1}))
+           (print (json-stringify {"x" 1 "x" 2}))"#,
+        "key\nfirst\nkey\nsecond\ninner\n30\n40\n50\nkey-stop\nvalue-stop\ntrue\n60\n{\"x\":2}\n",
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}

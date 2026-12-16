@@ -54,6 +54,7 @@ pub struct Interpreter {
     /// macro loops.
     pub max_eval_depth: usize,
     walk_depth: Cell<usize>,
+    pub(crate) building_syntax: bool,
     // Each pending or running local task keeps one reference to the session.
     pub(crate) local_session: Rc<LocalSession>,
 }
@@ -79,6 +80,7 @@ impl Interpreter {
             last_error: None,
             max_eval_depth: effective_max_eval_depth(),
             walk_depth: Cell::new(0),
+            building_syntax: false,
             local_session,
         }
     }
@@ -157,6 +159,27 @@ impl Interpreter {
         Ok(result)
     }
 
+    /// Macro bodies and explicit eval can pass quoted forms on as executable syntax.
+    pub(crate) async fn eval_syntax(
+        &mut self,
+        expr: Value,
+        env: &mut Rc<RefCell<Environment>>,
+    ) -> Result<Value, EvalFailure> {
+        self.eval_in_context(expr, env, true).await
+    }
+
+    pub(super) async fn eval_in_context(
+        &mut self,
+        expr: Value,
+        env: &mut Rc<RefCell<Environment>>,
+        building_syntax: bool,
+    ) -> Result<Value, EvalFailure> {
+        let previous = std::mem::replace(&mut self.building_syntax, building_syntax);
+        let result = self.eval(expr, env).await;
+        self.building_syntax = previous;
+        result
+    }
+
     pub async fn eval(
         &mut self,
         val: Value,
@@ -230,12 +253,21 @@ impl Interpreter {
                 }
                 Ok(Value::Vector(new_vec))
             }
+            Value::MapLiteral(pairs) => {
+                let mut map = std::collections::HashMap::with_capacity(pairs.len());
+                for (k, v) in pairs {
+                    let key = self.eval(k, env).await?;
+                    let value = self.eval(v, env).await?;
+                    map.insert(key.into_data(), value);
+                }
+                Ok(Value::Map(map))
+            }
             Value::Map(map) => {
                 let mut new_map = std::collections::HashMap::with_capacity(map.len());
                 for (k, v) in map {
                     let k_eval = self.eval(k, env).await?;
                     let v_eval = self.eval(v, env).await?;
-                    new_map.insert(k_eval, v_eval);
+                    new_map.insert(k_eval.into_data(), v_eval);
                 }
                 Ok(Value::Map(new_map))
             }
@@ -361,7 +393,7 @@ impl Interpreter {
                         // Eval body
                         let mut result = Value::Nil;
                         for stmt in body {
-                            result = self.eval(stmt.clone(), &mut macro_env_rc).await?;
+                            result = self.eval_syntax(stmt, &mut macro_env_rc).await?;
                         }
 
                         // Recursive expand the RESULT
@@ -382,6 +414,15 @@ impl Interpreter {
                     new_vec.push(self.expand(item, env).await?);
                 }
                 Ok(Value::Vector(new_vec))
+            }
+            Value::MapLiteral(pairs) => {
+                let mut expanded = Vec::with_capacity(pairs.len());
+                for (k, v) in pairs {
+                    let key = self.expand(k, env).await?;
+                    let value = self.expand(v, env).await?;
+                    expanded.push((key, value));
+                }
+                Ok(Value::MapLiteral(expanded))
             }
             Value::Map(map) => {
                 let mut new_map = std::collections::HashMap::with_capacity(map.len());
@@ -525,7 +566,7 @@ impl Interpreter {
                     list_expansion,
                 ]))
             }
-            Value::Symbol(_) | Value::Map(_) => {
+            Value::Symbol(_) | Value::Map(_) | Value::MapLiteral(_) => {
                 Ok(Value::List(vec![Value::Symbol("quote".to_string()), val]))
             }
             _ => Ok(val),

@@ -494,7 +494,7 @@ fn find_uncompiled_builtin(
         Value::Vector(items) => items.iter().find_map(|item| {
             find_uncompiled_builtin(item, current_func, params, rest_param, fn_names, env)
         }),
-        Value::Map(map) => map.iter().find_map(|(k, v)| {
+        Value::Map(_) | Value::MapLiteral(_) => expr.map_entries().find_map(|(k, v)| {
             find_uncompiled_builtin(k, current_func, params, rest_param, fn_names, env).or_else(
                 || find_uncompiled_builtin(v, current_func, params, rest_param, fn_names, env),
             )

@@ -16,7 +16,7 @@ fn type_name(v: &Value) -> &'static str {
         Value::String(_) => "string",
         Value::List(_) => "list",
         Value::Vector(_) => "vector",
-        Value::Map(_) => "map",
+        Value::Map(_) | Value::MapLiteral(_) => "map",
         Value::Nil => "nil",
         Value::Channel(_) => "channel",
         Value::Atom(_) => "atom",

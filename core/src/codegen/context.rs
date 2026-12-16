@@ -261,6 +261,19 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 Ok(self.builder.inst_results(call)[0])
             }
             Value::List(list) => self.compile_list(list),
+            Value::Vector(_) | Value::Map(_) | Value::MapLiteral(_) => {
+                self.compile_collection(val, Self::compile_expr)
+            }
+            _ => Err(format!("Unsupported Value type for JIT: {:?}", val)),
+        }
+    }
+
+    fn compile_collection(
+        &mut self,
+        val: &Value,
+        compile_item: fn(&mut Self, &Value) -> Result<IrValue, String>,
+    ) -> Result<IrValue, String> {
+        match val {
             Value::Vector(vec) => {
                 let capacity = vec.len();
                 let cap_val = self.builder.ins().iconst(self.ptr_type, capacity as i64);
@@ -271,7 +284,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 let vec_ptr = self.builder.inst_results(call)[0];
 
                 for arg in vec {
-                    let arg_val = self.compile_expr(arg)?;
+                    let arg_val = compile_item(self, arg)?;
                     ensure_open_block(self);
                     let push_func = self.module.declare_func_in_func(
                         self.builtins.funcs.dlisp_vector_push,
@@ -282,17 +295,17 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 }
                 Ok(vec_ptr)
             }
-            Value::Map(map) => {
+            Value::Map(_) | Value::MapLiteral(_) => {
                 let func = self
                     .module
                     .declare_func_in_func(self.builtins.funcs.dlisp_make_map, self.builder.func);
                 let call = self.builder.ins().call(func, &[]);
                 let mut map_ptr = self.builder.inst_results(call)[0];
 
-                for (k, v) in map.iter() {
-                    let k_val = self.compile_expr(k)?;
+                for (k, v) in val.map_entries() {
+                    let k_val = compile_item(self, k)?;
                     ensure_open_block(self);
-                    let v_val = self.compile_expr(v)?;
+                    let v_val = compile_item(self, v)?;
                     ensure_open_block(self);
                     let assoc_func = self.module.declare_func_in_func(
                         self.builtins.funcs.dlisp_map_assoc,
@@ -306,7 +319,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 }
                 Ok(map_ptr)
             }
-            _ => Err(format!("Unsupported Value type for JIT: {:?}", val)),
+            _ => unreachable!("expected vector or map"),
         }
     }
 
@@ -633,33 +646,29 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
 
     fn compile_quoted_value(&mut self, val: &Value) -> Result<IrValue, String> {
         match val {
-            Value::Integer(_) | Value::String(_) => self.compile_expr(val),
+            Value::Integer(_)
+            | Value::Float(_)
+            | Value::Bool(_)
+            | Value::Nil
+            | Value::Keyword(_)
+            | Value::String(_) => self.compile_expr(val),
+            Value::Vector(_) | Value::Map(_) | Value::MapLiteral(_) => {
+                self.compile_collection(val, Self::compile_quoted_value)
+            }
             Value::List(list) => {
                 if list.is_empty() {
                     return Ok(self.make_empty_list());
                 }
-
-                // (car . cdr)
-                let car_val = self.compile_quoted_value(&list[0])?;
-
-                // Construct the "rest" as a list or dotted pair?
-                // For a proper list, the rest is a list.
-                // But quoted list structure is recursive.
-                // Value::List is a Vec<Value>.
-                // (1 2 3) -> (cons 1 (cons 2 (cons 3 nil)))
-
-                let cdr_val = if list.len() > 1 {
-                    let rest = Value::List(list[1..].to_vec());
-                    self.compile_quoted_value(&rest)?
-                } else {
-                    self.make_nil()?
-                };
-
-                let func = self
+                let mut tail = self.make_nil()?;
+                let cons = self
                     .module
                     .declare_func_in_func(self.builtins.funcs.dlisp_make_cons, self.builder.func);
-                let call = self.builder.ins().call(func, &[car_val, cdr_val]);
-                Ok(self.builder.inst_results(call)[0])
+                for item in list.iter().rev() {
+                    let head = self.compile_quoted_value(item)?;
+                    let call = self.builder.ins().call(cons, &[head, tail]);
+                    tail = self.builder.inst_results(call)[0];
+                }
+                Ok(tail)
             }
             Value::Symbol(s) => {
                 // Define symbol data as string
@@ -689,37 +698,6 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 let func = self
                     .module
                     .declare_func_in_func(self.builtins.funcs.dlisp_make_symbol, self.builder.func);
-                let call = self.builder.ins().call(func, &[ptr]);
-                Ok(self.builder.inst_results(call)[0])
-            }
-            Value::Keyword(s) => {
-                let mut hasher = DefaultHasher::new();
-                s.hash(&mut hasher);
-                let hash = hasher.finish();
-
-                let mut data_ctx = cranelift_module::DataDescription::new();
-                let mut bytes = s.clone().into_bytes();
-                bytes.push(0); // Null terminator
-                data_ctx.define(bytes.into_boxed_slice());
-
-                let ptr_addr = s.as_ptr() as usize;
-                let unique_name = format!("key_{}_{}", hash, ptr_addr);
-                let data_id = self
-                    .module
-                    .declare_data(&unique_name, Linkage::Local, false, false)
-                    .map_err(|e| e.to_string())?;
-
-                self.module
-                    .define_data(data_id, &data_ctx)
-                    .map_err(|e| e.to_string())?;
-
-                let global_val = self.module.declare_data_in_func(data_id, self.builder.func);
-                let ptr = self.builder.ins().symbol_value(self.ptr_type, global_val);
-
-                let func = self.module.declare_func_in_func(
-                    self.builtins.funcs.dlisp_make_keyword,
-                    self.builder.func,
-                );
                 let call = self.builder.ins().call(func, &[ptr]);
                 Ok(self.builder.inst_results(call)[0])
             }

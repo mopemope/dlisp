@@ -12,7 +12,7 @@ pub fn eq(args: &[Value]) -> futures::future::LocalBoxFuture<'static, Result<Val
 }
 
 pub(super) fn is_equal(a: &Value, b: &Value) -> bool {
-    match (a, b) {
+    match (a.map_view().as_ref(), b.map_view().as_ref()) {
         (Value::Integer(a), Value::Integer(b)) => a == b,
         (Value::Float(a), Value::Float(b)) => (a - b).abs() < f64::EPSILON,
         (Value::Integer(a), Value::Float(b)) => (*a as f64 - *b).abs() < f64::EPSILON,

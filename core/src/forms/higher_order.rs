@@ -336,8 +336,11 @@ pub fn update_form<'a>(
             ));
         }
 
-        let map_val = interpreter.eval(args[0].clone(), env).await?;
-        let key = interpreter.eval(args[1].clone(), env).await?;
+        let map_val = interpreter
+            .eval(args[0].clone(), env)
+            .await?
+            .into_map_view();
+        let key = interpreter.eval(args[1].clone(), env).await?.into_data();
         let func = interpreter.eval(args[2].clone(), env).await?;
 
         // Build func_args: [old_value, extra_arg1, extra_arg2, ...]
@@ -386,14 +389,17 @@ pub fn map_keys_form<'a>(
         }
 
         let func = interpreter.eval(args[0].clone(), env).await?;
-        let map_val = interpreter.eval(args[1].clone(), env).await?;
+        let map_val = interpreter
+            .eval(args[1].clone(), env)
+            .await?
+            .into_map_view();
 
         match map_val {
             Value::Map(m) => {
                 let mut new_m = std::collections::HashMap::new();
                 for (k, v) in m {
                     let new_k = interpreter.apply(func.clone(), vec![k], env).await?;
-                    new_m.insert(new_k, v);
+                    new_m.insert(new_k.into_data(), v);
                 }
                 Ok(Some(Value::Map(new_m)))
             }
@@ -420,7 +426,10 @@ pub fn map_vals_form<'a>(
         }
 
         let func = interpreter.eval(args[0].clone(), env).await?;
-        let map_val = interpreter.eval(args[1].clone(), env).await?;
+        let map_val = interpreter
+            .eval(args[1].clone(), env)
+            .await?
+            .into_map_view();
 
         match map_val {
             Value::Map(m) => {

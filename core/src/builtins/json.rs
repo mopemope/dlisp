@@ -62,6 +62,7 @@ fn to_json(value: &Value, depth: usize) -> Result<JsonValue, String> {
                 .collect::<Result<_, _>>()
                 .map(JsonValue::Array)
         }
+        Value::MapLiteral(_) => to_json(value.map_view().as_ref(), depth),
         Value::Map(entries) => {
             check_nesting(depth)?;
             entries
