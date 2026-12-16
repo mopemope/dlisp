@@ -1706,3 +1706,136 @@ fn local_imports_ignore_unrelated_local_parameters_and_redefined_builtins() {
         .success();
     Command::new(binary).assert().success().stdout("2\n");
 }
+
+fn fmt_cmd(dir: &TempDir, flag: &str) -> Command {
+    let mut cmd = dlisp_cmd();
+    cmd.current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path().join("state"))
+        .arg(flag);
+    cmd
+}
+
+#[test]
+fn fmt_preserves_source_and_never_executes_or_creates_files() {
+    let source = r#" ; 猫
+( defmacro expand () (write-file "expanded" "bad") ) (expand)
+(import "./absent.lisp" :as missing)
+(require "none") (load "absent")
+(write-file "ran" "bad")
+(defun main () (print  {:a  01 :a 2}))"#;
+    let expected = r#"; 猫
+(defmacro expand () (write-file "expanded" "bad"))
+(expand)
+(import "./absent.lisp" :as missing)
+(require "none")
+(load "absent")
+(write-file "ran" "bad")
+(defun main () (print {:a 01 :a 2}))
+"#;
+    let (dir, file, _) = write_temp_script("input", source);
+    fmt_cmd(&dir, "--fmt")
+        .arg("input.lisp")
+        .assert()
+        .success()
+        .stdout(expected)
+        .stderr("");
+    fmt_cmd(&dir, "--fmt-check")
+        .arg("input.lisp")
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(predicate::str::contains("input.lisp"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), source);
+    fs::write(&file, expected).unwrap();
+    fmt_cmd(&dir, "--fmt-check")
+        .arg("input.lisp")
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+    fmt_cmd(&dir, "--fmt")
+        .arg("input.lisp")
+        .assert()
+        .success()
+        .stdout(expected)
+        .stderr("");
+    assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn fmt_errors_are_atomic_and_keep_source_diagnostics() {
+    let source = "(print  1)\r\n猫 [";
+    let (dir, file, _) = write_temp_script("bad", source);
+    for flag in ["--fmt", "--fmt-check"] {
+        fmt_cmd(&dir, flag)
+            .arg("bad.lisp")
+            .assert()
+            .code(3)
+            .stdout("")
+            .stderr(predicate::str::contains("bad.lisp:2:4: Parse Error"));
+        fmt_cmd(&dir, flag)
+            .arg("missing.lisp")
+            .assert()
+            .code(3)
+            .stdout("")
+            .stderr(predicate::str::contains("Read Error"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), source);
+    }
+    fs::write(&file, [0xff]).unwrap();
+    for flag in ["--fmt", "--fmt-check"] {
+        fmt_cmd(&dir, flag)
+            .arg("bad.lisp")
+            .assert()
+            .code(3)
+            .stdout("")
+            .stderr(predicate::str::contains("Read Error"));
+    }
+    assert_eq!(fs::read(file).unwrap(), [0xff]);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn fmt_flags_do_not_capture_script_arguments_or_file_names() {
+    let (dir, _, _) = write_temp_script(
+        "args",
+        r#"(print (= (script-args) (list "--fmt" "--fmt-check")))"#,
+    );
+    for flag in ["--fmt", "--fmt-check"] {
+        for rest in [
+            vec![],
+            vec!["args.lisp", "extra"],
+            vec!["args.lisp", "--check", "args.lisp"],
+            vec!["args.lisp", "--test", "args.lisp"],
+            vec!["args.lisp", "--explain-jit"],
+            vec!["args.lisp", "--format", "json"],
+            vec!["args.lisp", "--write"],
+            vec!["args.lisp", "--fmt-check", "args.lisp"],
+        ] {
+            fmt_cmd(&dir, flag).args(rest).assert().code(2).stdout("");
+        }
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    for prefix in [vec![], vec!["--explain-jit"]] {
+        dlisp_cmd()
+            .current_dir(dir.path())
+            .env("XDG_STATE_HOME", dir.path())
+            .args(prefix)
+            .args(["args.lisp", "--fmt", "--fmt-check"])
+            .assert()
+            .success()
+            .stdout("true\n");
+    }
+    fs::write(dir.path().join("--fmt"), "(print  17)").unwrap();
+    fmt_cmd(&dir, "--")
+        .arg("--fmt")
+        .assert()
+        .success()
+        .stdout("17\n");
+    fmt_cmd(&dir, "--fmt")
+        .arg("./--fmt")
+        .assert()
+        .success()
+        .stdout("(print 17)\n");
+}

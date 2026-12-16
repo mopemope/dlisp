@@ -4,6 +4,9 @@ use std::ops::Range;
 use std::rc::Rc;
 
 pub mod diagnostics;
+mod format;
+pub use format::format_source;
+pub mod tokens;
 
 /// Maximum allowed expression nesting depth accepted by [`parse`].
 ///
@@ -36,83 +39,35 @@ fn scan_source(src: &str) -> Result<(), ScanError> {
     let mut pending_prefixes: usize = 0;
     // Prefixes wrapping each open collection finish when that collection closes.
     let mut collection_prefixes = Vec::new();
-    let mut in_string = false;
-    let mut in_comment = false;
-    let mut chars = src.char_indices().peekable();
-
-    while let Some((start, c)) = chars.next() {
-        if in_comment {
-            if c == '\n' {
-                in_comment = false;
-            }
-            continue;
-        }
-        if in_string {
-            if c == '"' {
-                in_string = false;
-                depth -= pending_prefixes;
-                pending_prefixes = 0;
-            }
-            continue;
-        }
-        match c {
-            ';' => in_comment = true,
-            '"' => in_string = true,
-            '(' | '[' | '{' => {
+    use tokens::Kind;
+    for token in tokens::tokens(src) {
+        let start = token.range.start;
+        match token.kind {
+            Kind::Open | Kind::Prefix => {
                 if depth == MAX_EXPRESSION_NESTING {
                     return Err(ScanError::TooDeep(start));
                 }
                 depth += 1;
-                collection_prefixes.push(pending_prefixes);
-                pending_prefixes = 0;
+                if token.kind == Kind::Open {
+                    collection_prefixes.push(pending_prefixes);
+                    pending_prefixes = 0;
+                } else {
+                    pending_prefixes += 1;
+                }
             }
-            ')' | ']' | '}' => {
+            Kind::Close => {
                 depth = depth
                     .saturating_sub(1 + pending_prefixes + collection_prefixes.pop().unwrap_or(0));
                 pending_prefixes = 0;
             }
-            '\'' | '`' | ',' => {
-                if depth == MAX_EXPRESSION_NESTING {
-                    return Err(ScanError::TooDeep(start));
-                }
-                depth += 1;
-                pending_prefixes += 1;
-                if c == ',' && chars.peek().is_some_and(|&(_, next)| next == '@') {
-                    chars.next();
-                }
-            }
-            c if is_symbol_char(c) => {
-                // Consume the whole symbol-style run, then range-check it
-                // only when it is exactly an optionally-signed digit run.
-                let mut end = start + c.len_utf8();
-                while let Some(&(i, next)) = chars.peek() {
-                    if !is_symbol_char(next) {
-                        break;
-                    }
-                    end = i + next.len_utf8();
-                    chars.next();
-                }
-                let token = &src[start..end];
-                let digits = token.strip_prefix('-').unwrap_or(token);
-                if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-                    // A decimal's integer and fractional parts are not i64 literals.
-                    let mut after_token = chars.clone();
-                    let is_float = after_token.next().is_some_and(|(_, c)| c == '.')
-                        && after_token.next().is_some_and(|(_, c)| c.is_ascii_digit());
-                    if is_float {
-                        chars.next(); // decimal point
-                        while chars.peek().is_some_and(|&(_, c)| c.is_ascii_digit()) {
-                            chars.next();
-                        }
-                    } else if token.parse::<i64>().is_err() {
-                        // Parse with the sign kept so i64::MIN stays valid.
-                        return Err(ScanError::IntOverflow(start));
-                    }
+            Kind::String | Kind::Atom | Kind::Integer | Kind::Float => {
+                if token.kind == Kind::Integer && token.text.parse::<i64>().is_err() {
+                    return Err(ScanError::IntOverflow(start));
                 }
                 depth -= pending_prefixes;
                 pending_prefixes = 0;
             }
-            _ => {}
+            Kind::Whitespace | Kind::Comment | Kind::Unknown => {}
         }
     }
     Ok(())
