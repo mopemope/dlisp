@@ -1,5 +1,7 @@
 use crate::ast::Value;
 use chumsky::prelude::*;
+use std::ops::Range;
+use std::rc::Rc;
 
 pub mod diagnostics;
 
@@ -116,7 +118,83 @@ fn scan_source(src: &str) -> Result<(), ScanError> {
     Ok(())
 }
 
+/// Shared identity of one immutable input, even across reloads or REPL
+/// submissions with the same display name and contents.
+#[derive(Debug, Clone)]
+pub struct SourceId(Rc<Source>);
+
+#[derive(Debug)]
+struct Source {
+    name: String,
+    text: String,
+}
+
+impl PartialEq for SourceId {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SourceId {}
+
+impl SourceId {
+    pub fn name(&self) -> &str {
+        &self.0.name
+    }
+
+    pub fn text(&self) -> &str {
+        &self.0.text
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceSpan {
+    pub source_id: SourceId,
+    /// Half-open UTF-8 byte range in the original input.
+    pub range: Range<usize>,
+}
+
+#[derive(Debug)]
+pub struct LocatedForm {
+    pub value: Value,
+    pub span: SourceSpan,
+    pub(crate) body: Vec<SourceSpan>,
+}
+
+struct Parsed {
+    value: Value,
+    span: SimpleSpan,
+    body: Vec<SimpleSpan>,
+}
+
+impl Parsed {
+    fn plain(value: Value, span: SimpleSpan) -> Self {
+        Self {
+            value,
+            span,
+            body: Vec::new(),
+        }
+    }
+
+    fn list(forms: Vec<Self>, span: SimpleSpan) -> Self {
+        // A literal defun preserves body slots through macro expansion.
+        // Do not infer source locations from structural equality of Values.
+        let body = match forms.first().map(|f| &f.value) {
+            Some(Value::Symbol(s)) if s == "defun" => {
+                forms.iter().skip(3).map(|form| form.span).collect()
+            }
+            _ => Vec::new(),
+        };
+        let value = Value::List(forms.into_iter().map(|form| form.value).collect());
+        Self { value, span, body }
+    }
+}
+
 pub fn parser<'src>() -> impl Parser<'src, &'src str, Vec<Value>, extra::Err<Rich<'src, char>>> {
+    forms_parser().map(|forms| forms.into_iter().map(|form| form.value).collect())
+}
+
+fn forms_parser<'src>() -> impl Parser<'src, &'src str, Vec<Parsed>, extra::Err<Rich<'src, char>>> {
     // Scan an entire decimal run, including leading zeroes. An integer
     // prefix followed by more symbol characters belongs to the identifier.
     let not_symbol_next = any()
@@ -177,21 +255,23 @@ pub fn parser<'src>() -> impl Parser<'src, &'src str, Vec<Value>, extra::Err<Ric
             .clone()
             .padded()
             .repeated()
-            .collect::<Vec<Value>>()
+            .collect::<Vec<Parsed>>()
             .padded_by(comment.repeated())
             .padded();
 
         let list = items
             .clone()
             .delimited_by(just('('), just(')'))
-            .map(Value::List);
+            .map_with(|forms, e| Parsed::list(forms, e.span()));
 
-        let vector = items
+        let values =
+            items.map(|forms| forms.into_iter().map(|form| form.value).collect::<Vec<_>>());
+        let vector = values
             .clone()
             .delimited_by(just('['), just(']'))
             .map(Value::Vector);
 
-        let map = items
+        let map = values
             .delimited_by(just('{'), just('}'))
             .try_map(|vec, span| {
                 if vec.len() % 2 != 0 {
@@ -211,33 +291,36 @@ pub fn parser<'src>() -> impl Parser<'src, &'src str, Vec<Value>, extra::Err<Ric
                 }
             });
 
-        let reader_operand = expr.padded();
-        let quoted = just('\'')
-            .ignore_then(reader_operand.clone())
-            .map(|v| Value::List(vec![Value::Symbol("quote".to_string()), v]));
-
-        let backquoted = just('`')
-            .ignore_then(reader_operand.clone())
-            .map(|v| Value::List(vec![Value::Symbol("backquote".to_string()), v]));
-
-        let unquoted = just(',')
-            .ignore_then(just('@').or_not())
-            .then(reader_operand)
-            .map(|(splice, value)| {
-                let name = if splice.is_some() {
+        let prefix = choice((
+            just('\'').to("quote"),
+            just('`').to("backquote"),
+            just(',').ignore_then(just('@').or_not()).map(|splice| {
+                if splice.is_some() {
                     "unquote-splicing"
                 } else {
                     "unquote"
-                };
-                Value::List(vec![Value::Symbol(name.to_string()), value])
+                }
+            }),
+        ));
+        let reader = prefix
+            .then(expr.padded())
+            .map_with(|(name, form): (_, Parsed), e| {
+                // Operand padding may have consumed trailing whitespace/comments.
+                let mut span: SimpleSpan = e.span();
+                span.end = form.span.end;
+                Parsed::plain(
+                    Value::List(vec![Value::Symbol(name.to_string()), form.value]),
+                    span,
+                )
             });
 
-        // Order matters: float before int, boolean/nil before symbol if strictly overlapping,
-        // but here true/false/nil are specific keywords.
+        // Preserve the original precedence, including keywords before symbols.
         choice((
-            float, int, boolean, nil, string, list, vector, map, quoted, backquoted, unquoted,
-            keyword, // keyword before symbol since both start with alphanumeric but keyword has :
-            symbol,  // symbol is last catch-all for identifiers
+            choice((float, int, boolean, nil, string)).map_with(|v, e| Parsed::plain(v, e.span())),
+            list,
+            choice((vector, map)).map_with(|v, e| Parsed::plain(v, e.span())),
+            reader,
+            choice((keyword, symbol)).map_with(|v, e| Parsed::plain(v, e.span())),
         ))
         .padded_by(comment.repeated()) // parsing comments trailing/surrounding values
     })
@@ -249,7 +332,36 @@ pub fn parser<'src>() -> impl Parser<'src, &'src str, Vec<Value>, extra::Err<Ric
     .then_ignore(end())
 }
 
+pub fn parse_with_source<'src>(
+    name: impl Into<String>,
+    src: &'src str,
+) -> Result<Vec<LocatedForm>, Vec<Rich<'src, char>>> {
+    check_source(src)?;
+    let forms = forms_parser().parse(src).into_result()?;
+    let source_id = SourceId(Rc::new(Source {
+        name: name.into(),
+        text: src.to_owned(),
+    }));
+    let locate = |span: SimpleSpan| SourceSpan {
+        source_id: source_id.clone(),
+        range: span.start..span.end,
+    };
+    Ok(forms
+        .into_iter()
+        .map(|form| LocatedForm {
+            value: form.value,
+            span: locate(form.span),
+            body: form.body.into_iter().map(locate).collect(),
+        })
+        .collect())
+}
+
 pub fn parse(src: &str) -> Result<Vec<Value>, Vec<Rich<'_, char>>> {
+    check_source(src)?;
+    parser().parse(src).into_result()
+}
+
+fn check_source(src: &str) -> Result<(), Vec<Rich<'_, char>>> {
     if let Err(err) = scan_source(src) {
         let (pos, msg) = match err {
             ScanError::TooDeep(pos) => (
@@ -263,7 +375,7 @@ pub fn parse(src: &str) -> Result<Vec<Value>, Vec<Rich<'_, char>>> {
         };
         return Err(vec![Rich::custom(SimpleSpan::from(pos..pos + 1), msg)]);
     }
-    parser().parse(src).into_result()
+    Ok(())
 }
 
 #[cfg(test)]

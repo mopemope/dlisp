@@ -1318,3 +1318,61 @@ async fn jit_callers_follow_reassigned_dependencies() {
     }
     assert_eq!(value, Value::Integer(7));
 }
+
+#[tokio::test]
+async fn located_throw_uses_jit_call_site_without_changing_the_caught_value() {
+    use dlisp_core::parser::parse_with_source;
+
+    let mut env = default_env();
+    let mut interpreter = Interpreter::new();
+    let source = "(defun fail () (throw :boom))\n(try (fail) (catch e (error-value e)))\n  (fail)";
+    let mut forms = parse_with_source("calls", source).unwrap().into_iter();
+    interpreter
+        .eval_located(forms.next().unwrap(), &mut env)
+        .await
+        .unwrap();
+    let Value::UserFunc { jit_code, .. } = env.borrow().get("fail").unwrap() else {
+        panic!()
+    };
+    assert!(jit_code.is_some());
+    assert_eq!(
+        interpreter
+            .eval_located(forms.next().unwrap(), &mut env)
+            .await
+            .unwrap(),
+        Value::Keyword("boom".into())
+    );
+    let failure = interpreter
+        .eval_located(forms.next().unwrap(), &mut env)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.to_string(), "DLISP_THROW");
+    assert!(
+        failure
+            .diagnostic("Error", interpreter.last_error.as_ref())
+            .starts_with("calls:3:3: Error:")
+    );
+}
+
+#[tokio::test]
+async fn jit_retry_preserves_locations_when_a_dependency_is_rebound() {
+    use dlisp_core::parser::parse_with_source;
+
+    let mut env = default_env();
+    let mut interpreter = Interpreter::new();
+    let source = "(defun main ()\n  (later))\n(defun later () 1)\n(setq later (lambda () unknown))";
+    for form in parse_with_source("retry", source).unwrap() {
+        interpreter.eval_located(form, &mut env).await.unwrap();
+    }
+    let Value::UserFunc { jit_code, .. } = env.borrow().get("main").unwrap() else {
+        panic!()
+    };
+    assert!(jit_code.is_some(), "forward call must compile on retry");
+    let failure = interpreter.run_main(&mut env).await.unwrap_err();
+    assert_eq!(failure.to_string(), "Undefined symbol: unknown");
+    assert!(
+        failure
+            .diagnostic("Error", None)
+            .starts_with("retry:2:3: Error:")
+    );
+}

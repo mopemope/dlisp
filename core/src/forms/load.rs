@@ -3,7 +3,7 @@ use crate::environment::Environment;
 use crate::eval_failure::EvalFailure;
 use crate::forms::require::{normalize_source_dir, resolve_source_path};
 use crate::interpreter::Interpreter;
-use crate::parser::diagnostics::parse_with_diagnostics;
+use crate::parser::diagnostics::parse_located_with_diagnostics;
 use std::cell::RefCell;
 use std::fs;
 use std::rc::Rc;
@@ -42,30 +42,18 @@ pub async fn load_form(
         }
     };
     let canonical = fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
-    let forms = parse_with_diagnostics(resolved.display(), &content).map_err(|diagnostic| {
-        EvalFailure::message(format!("Parse error in loaded file\n{diagnostic}"))
-    })?;
+    let forms =
+        parse_located_with_diagnostics(resolved.display(), &content).map_err(|diagnostic| {
+            EvalFailure::message(format!("Parse error in loaded file\n{diagnostic}"))
+        })?;
 
-    let mut result = Value::Nil;
     if let Some(parent) = canonical.parent() {
         env.borrow_mut()
             .push_source_dir(normalize_source_dir(parent));
     }
-    let mut eval_error = None;
-    for form in forms {
-        match interpreter.eval(form, env).await {
-            Ok(value) => result = value,
-            Err(err) => {
-                eval_error = Some(err);
-                break;
-            }
-        }
-    }
+    let result = interpreter.eval_module(forms, env).await;
     if canonical.parent().is_some() {
         env.borrow_mut().pop_source_dir();
     }
-    if let Some(err) = eval_error {
-        return Err(err);
-    }
-    Ok(Some(result))
+    result.map(Some)
 }

@@ -68,32 +68,27 @@ async fn try_catch_impl(
             }
             // Recur must reach its `loop` untouched; never catch it here.
             Err(err @ EvalFailure::Recur(_)) => return Err(err),
-            Err(EvalFailure::Message(e)) => {
-                // Try to extract DLISP_THROW or wrap error string
-                if has_catch {
-                    // Extract thrown value from interpreter state if present.
-                    let caught_val = if e == "DLISP_THROW" {
-                        let thrown_val = interp.last_error.take().unwrap_or(Value::Nil);
-                        Value::Error(Box::new(thrown_val))
-                    } else {
-                        // If it's a native Rust error or built-in error, wrap the string.
-                        Value::Error(Box::new(Value::String(e.clone())))
-                    };
-
-                    // Create scope with bound variable
-                    let mut catch_env = Environment::new(Some(env.clone()));
-                    catch_env.set(catch_var, caught_val);
-                    let mut catch_env_rc = Rc::new(RefCell::new(catch_env));
-
-                    let mut result = Value::Nil;
-                    for handler_form in catch_body {
-                        result = interp.eval(handler_form, &mut catch_env_rc).await?;
-                    }
-                    return Ok(Some(result));
+            Err(err) if !has_catch => return Err(err),
+            Err(EvalFailure::Message(e) | EvalFailure::Located { message: e, .. }) => {
+                // Extract thrown value from interpreter state if present.
+                let caught_val = if e == "DLISP_THROW" {
+                    let thrown_val = interp.last_error.take().unwrap_or(Value::Nil);
+                    Value::Error(Box::new(thrown_val))
                 } else {
-                    // Uncaught, bubble up
-                    return Err(EvalFailure::Message(e));
+                    // If it's a native Rust error or built-in error, wrap the string.
+                    Value::Error(Box::new(Value::String(e)))
+                };
+
+                // Create scope with bound variable
+                let mut catch_env = Environment::new(Some(env.clone()));
+                catch_env.set(catch_var, caught_val);
+                let mut catch_env_rc = Rc::new(RefCell::new(catch_env));
+
+                let mut result = Value::Nil;
+                for handler_form in catch_body {
+                    result = interp.eval(handler_form, &mut catch_env_rc).await?;
                 }
+                return Ok(Some(result));
             }
         }
     }

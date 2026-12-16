@@ -4,6 +4,7 @@ use crate::eval_failure::EvalFailure;
 use crate::interpreter::Interpreter;
 use crate::interpreter::explanation::Fallback;
 use crate::jit_runner::{JitCall, invoke_jit_function, runtime_to_value};
+use crate::parser::SourceSpan;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -12,6 +13,16 @@ pub async fn apply(
     func: Value,
     args: Vec<Value>,
     env: &mut Rc<RefCell<Environment>>,
+) -> Result<Value, EvalFailure> {
+    apply_with_source(interpreter, func, args, env, None).await
+}
+
+pub(super) async fn apply_with_source(
+    interpreter: &mut Interpreter,
+    func: Value,
+    args: Vec<Value>,
+    env: &mut Rc<RefCell<Environment>>,
+    source: Option<Rc<[SourceSpan]>>,
 ) -> Result<Value, EvalFailure> {
     match func {
         Value::NativeFunc(f) => f(&args).await.map_err(EvalFailure::from),
@@ -114,8 +125,17 @@ pub async fn apply(
 
             let mut func_env_rc = Rc::new(RefCell::new(func_env));
             let mut result = Value::Nil;
-            for expr in body {
-                result = interpreter.eval(expr, &mut func_env_rc).await?;
+            for (index, expr) in body.into_iter().enumerate() {
+                result = interpreter
+                    .eval(expr, &mut func_env_rc)
+                    .await
+                    .map_err(|err| {
+                        if let Some(span) = source.as_ref().and_then(|body| body.get(index)) {
+                            err.at(span.clone())
+                        } else {
+                            err
+                        }
+                    })?;
             }
             Ok(result)
         }

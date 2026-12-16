@@ -1322,3 +1322,145 @@ fn check_usage_and_script_argument_boundaries() {
         .success()
         .stdout(predicate::str::contains("--release"));
 }
+
+#[test]
+fn runtime_location_tracks_executed_forms_and_display_width() {
+    let (_dir, script, _) = write_temp_script("日本語", "; 未定義\r\n\"猫\" 未定義\r\n");
+    dlisp_cmd()
+        .arg(&script)
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(predicate::str::contains(
+            "日本語.lisp:2:5: Error: Undefined symbol: 未定義\n\"猫\" 未定義\n     ^",
+        ));
+    fs::write(
+        &script,
+        "(try (+ 1 \"a\") (catch e (print (error-value e))))\n  (+ 1 \"a\")",
+    )
+    .unwrap();
+    dlisp_cmd()
+        .arg(&script)
+        .assert()
+        .code(1)
+        .stdout("Arguments must be numbers\n")
+        .stderr(predicate::str::contains(
+            "日本語.lisp:2:3: Error: Arguments must be numbers",
+        ));
+}
+
+#[test]
+fn runtime_location_prefers_inner_module_and_discards_caught_locations() {
+    let (dir, script, _) = write_temp_script("outer", "(require \"./middle.lisp\")");
+    fs::write(dir.path().join("middle.lisp"), "(require \"./inner.lisp\")").unwrap();
+    let inner = dir.path().join("inner.lisp");
+    fs::write(&inner, "; comment\n  missing").unwrap();
+    for form in ["require", "load"] {
+        fs::write(
+            dir.path().join("middle.lisp"),
+            format!("({form} \"./inner.lisp\")"),
+        )
+        .unwrap();
+        dlisp_cmd()
+            .arg(&script)
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(
+                "inner.lisp:2:3: Error: Undefined symbol: missing",
+            ))
+            .stderr(predicate::str::contains("outer.lisp").not())
+            .stderr(predicate::str::contains("middle.lisp").not());
+    }
+    fs::write(&inner, "(throw :caught)").unwrap();
+    fs::write(&script, "(try (require \"./middle.lisp\") (catch e (print (error-value e))))\n(print (loop (i 0) (try (if (< i 2) (recur (+ i 1)) i) (catch e 99))))\nother").unwrap();
+    dlisp_cmd()
+        .arg(&script)
+        .assert()
+        .code(1)
+        .stdout(":caught\n2\n")
+        .stderr(predicate::str::contains("inner.lisp").not())
+        .stderr(predicate::str::contains(
+            "outer.lisp:3:1: Error: Undefined symbol: other",
+        ));
+}
+
+#[test]
+fn runtime_location_in_interpreted_function_survives_module_return() {
+    let (dir, script, _) = write_temp_script(
+        "caller",
+        "(require \"./lib.lisp\")\n(defun main () (broken))",
+    );
+    fs::write(
+        dir.path().join("lib.lisp"),
+        "(defun broken ()\n  (print 1)\n  (unknown-call))",
+    )
+    .unwrap();
+    dlisp_cmd()
+        .arg(&script)
+        .assert()
+        .code(1)
+        .stdout("1\n")
+        .stderr(predicate::str::contains(
+            "lib.lisp:3:3: Error in main: Undefined symbol: unknown-call",
+        ));
+    fs::write(
+        &script,
+        "(require \"./lib.lisp\")\n(setq broken (lambda () replacement))\n(broken)",
+    )
+    .unwrap();
+    dlisp_cmd()
+        .arg(&script)
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("lib.lisp").not())
+        .stderr(predicate::str::contains(
+            "caller.lisp:3:1: Error: Undefined symbol: replacement",
+        ));
+}
+
+#[test]
+fn runtime_location_repl_continues_after_parse_and_eval_errors() {
+    let dir = TempDir::new().unwrap();
+    dlisp_cmd()
+        .env("XDG_STATE_HOME", dir.path())
+        .write_stdin("]\n(+ 1\n \"猫\")\n(+ 2 3)\n")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("<repl>:1:1: Parse Error:"))
+        .stderr(predicate::str::contains(
+            "<repl>:1:1: Error: Arguments must be numbers\n(+ 1\n^",
+        ))
+        .stdout(predicate::str::contains("=> 5\n"));
+}
+
+#[test]
+fn runtime_location_compiled_throw_never_replays_effects() {
+    let (_dir, script, binary) =
+        write_temp_script("once", "(defun fail () (print 7) (throw :boom))\n  (fail)");
+    dlisp_cmd()
+        .arg("--explain-jit")
+        .arg(&script)
+        .assert()
+        .code(1)
+        .stdout("7\n")
+        .stderr(predicate::str::contains("JIT fail: compiled"))
+        .stderr(predicate::str::contains("once.lisp:2:3: Error: :boom"));
+    fs::write(&script, "(defun main () (print 7) (throw :boom))").unwrap();
+    dlisp_cmd()
+        .arg("--explain-jit")
+        .arg(&script)
+        .assert()
+        .code(1)
+        .stdout("7\n")
+        .stderr(predicate::str::contains("JIT main: compiled"))
+        .stderr(predicate::str::contains("Error in main: :boom"))
+        .stderr(predicate::str::contains("once.lisp:").not());
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&binary)
+        .assert()
+        .success();
+    Command::new(binary).assert().code(1).stdout("7\n");
+}

@@ -13,6 +13,7 @@ use explanation::JitExplanation;
 use crate::eval_failure::EvalFailure;
 use crate::forms::defun::ClosureReturnRegistry;
 use crate::forms::registry::{FormRegistry, standard_registry};
+use crate::parser::LocatedForm;
 
 /// Default maximum concurrent `eval`/`expand`/backquote nesting before evaluation
 /// aborts with a catchable depth error.
@@ -112,6 +113,50 @@ impl Interpreter {
         Ok(depth)
     }
 
+    /// The implicit entry point has no call expression in the script.
+    pub async fn run_main(
+        &mut self,
+        env: &mut Rc<RefCell<Environment>>,
+    ) -> Result<(), EvalFailure> {
+        let main = env.borrow().get("main");
+        if let Some(func @ Value::UserFunc { .. }) = main {
+            let source = env.borrow().function_source("main");
+            apply::apply_with_source(self, func, vec![], env, source).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn eval_located(
+        &mut self,
+        form: LocatedForm,
+        env: &mut Rc<RefCell<Environment>>,
+    ) -> Result<Value, EvalFailure> {
+        let result = self
+            .eval(form.value, env)
+            .await
+            .map_err(|err| err.at(form.span))?;
+        if !form.body.is_empty()
+            && let Value::Symbol(name) = &result
+        {
+            env.borrow_mut()
+                .function_sources
+                .insert(name.clone(), form.body.into());
+        }
+        Ok(result)
+    }
+
+    pub(crate) async fn eval_module(
+        &mut self,
+        forms: Vec<LocatedForm>,
+        env: &mut Rc<RefCell<Environment>>,
+    ) -> Result<Value, EvalFailure> {
+        let mut result = Value::Nil;
+        for form in forms {
+            result = self.eval_located(form, env).await?;
+        }
+        Ok(result)
+    }
+
     pub async fn eval(
         &mut self,
         val: Value,
@@ -163,12 +208,20 @@ impl Interpreter {
 
                 // Standard function call
                 let func_val = self.eval(list[0].clone(), env).await?;
+                // Snapshot the binding before evaluating arguments: an argument
+                // may replace the name while we still call the original function.
+                let source = match (&list[0], &func_val) {
+                    (Value::Symbol(name), Value::UserFunc { .. }) => {
+                        env.borrow().function_source(name)
+                    }
+                    _ => None,
+                };
                 let mut args = Vec::new();
                 for arg in &list[1..] {
                     args.push(self.eval(arg.clone(), env).await?);
                 }
 
-                self.apply(func_val, args, env).await
+                apply::apply_with_source(self, func_val, args, env, source).await
             }
             Value::Vector(vec) => {
                 let mut new_vec = Vec::with_capacity(vec.len());

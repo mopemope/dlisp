@@ -2,13 +2,21 @@ use crate::ast::Value;
 use crate::environment::Environment;
 use crate::eval_failure::EvalFailure;
 use crate::interpreter::Interpreter;
-use crate::parser::diagnostics::parse_with_diagnostics;
+use crate::parser::LocatedForm;
+use crate::parser::diagnostics::parse_located_with_diagnostics;
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub fn module_forms(module: &str) -> Result<Vec<Value>, String> {
+    Ok(located_module_forms(module)?
+        .into_iter()
+        .map(|form| form.value)
+        .collect())
+}
+
+fn located_module_forms(module: &str) -> Result<Vec<LocatedForm>, String> {
     let source = dlisp_stdlib::get_module(module).ok_or_else(|| {
         let available = dlisp_stdlib::module_names().join(", ");
         format!(
@@ -17,7 +25,7 @@ pub fn module_forms(module: &str) -> Result<Vec<Value>, String> {
         )
     })?;
 
-    parse_with_diagnostics(format!("<stdlib:{module}>"), source)
+    parse_located_with_diagnostics(format!("<stdlib:{module}>"), source)
         .map_err(|diagnostic| format!("Parse error in stdlib module\n{diagnostic}"))
 }
 
@@ -58,6 +66,18 @@ pub fn file_module_forms(
     module: &str,
     env: &Environment,
 ) -> Result<(PathBuf, String, Vec<Value>), String> {
+    let (path, key, forms) = located_file_module_forms(module, env)?;
+    Ok((
+        path,
+        key,
+        forms.into_iter().map(|form| form.value).collect(),
+    ))
+}
+
+fn located_file_module_forms(
+    module: &str,
+    env: &Environment,
+) -> Result<(PathBuf, String, Vec<LocatedForm>), String> {
     let resolved = resolve_source_path(module, env);
     let canonical = fs::canonicalize(&resolved).map_err(|e| {
         format!(
@@ -73,7 +93,7 @@ pub fn file_module_forms(
             e
         )
     })?;
-    let forms = parse_with_diagnostics(canonical.display(), &content)
+    let forms = parse_located_with_diagnostics(canonical.display(), &content)
         .map_err(|diagnostic| format!("Parse error in required file\n{diagnostic}"))?;
     let key = file_module_key(&canonical);
     Ok((canonical, key, forms))
@@ -120,7 +140,7 @@ pub async fn require_form(
     if is_file_module_name(&module) {
         let (canonical, key, forms) = {
             let borrowed = env.borrow();
-            file_module_forms(&module, &borrowed)?
+            located_file_module_forms(&module, &borrowed)?
         };
 
         if env.borrow().has_loaded_module(&key) {
@@ -133,39 +153,25 @@ pub async fn require_form(
                 .push_source_dir(normalize_source_dir(parent));
         }
 
-        let mut result = Value::Nil;
-        let mut eval_error = None;
-        for form in forms {
-            match interpreter.eval(form, env).await {
-                Ok(value) => result = value,
-                Err(err) => {
-                    eval_error = Some(err);
-                    break;
-                }
-            }
-        }
+        let result = interpreter.eval_module(forms, env).await;
 
         if canonical.parent().is_some() {
             env.borrow_mut().pop_source_dir();
         }
 
-        if let Some(err) = eval_error {
+        if result.is_err() {
             env.borrow_mut().unmark_loaded_module(&key);
-            return Err(err);
         }
 
-        return Ok(Some(result));
+        return result.map(Some);
     }
 
     if env.borrow().has_loaded_module(&module) {
         return Ok(Some(Value::String(module)));
     }
 
-    let forms = module_forms(&module)?;
-    let mut result = Value::Nil;
-    for form in forms {
-        result = interpreter.eval(form, env).await?;
-    }
+    let forms = located_module_forms(&module)?;
+    let result = interpreter.eval_module(forms, env).await?;
 
     env.borrow_mut().mark_loaded_module(&module);
     Ok(Some(result))
