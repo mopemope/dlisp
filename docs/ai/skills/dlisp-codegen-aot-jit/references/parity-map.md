@@ -304,6 +304,15 @@ available. See `cli/tests/explain_jit_tests.rs` and `core/tests/concurrency_test
 `scripts/check_codegen_parity.py` statically verifies steps 1-5 stay in sync,
 including explicit JIT bindings for every codegen runtime import.
 
+## Experimental local imports
+
+Literal top-level `import` and module-only `export` are resolved before
+lowering. The evaluator and AOT share the dependency graph and closed name
+resolution in `core/src/forms/modules.rs`. AOT emits initializers once and
+does not open imported files at runtime. See `core/tests/require_tests.rs`
+and the `local_imports` CLI integration tests. Legacy `require` uses a
+separate cache.
+
 ## Defining stdlib functions instead of builtins
 Interpreter-only surface can move to `stdlib/src/core.lisp` as Lisp code;
 `(require "core")` forms are compiled into AOT output by

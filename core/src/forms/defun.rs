@@ -60,6 +60,8 @@ pub(crate) fn is_interpreter_only_special_form(name: &str) -> bool {
             | "macroexpand"
             | "load"
             | "require"
+            | "import"
+            | "export"
             | "defmacro"
             | "map-indexed"
             | "update"
@@ -361,6 +363,34 @@ fn find_uncompiled_call<'a>(
     }
 }
 
+// JIT functions have no AOT global slots. Bind only free imported constants
+// in an outer lexical scope of the compiled body. Keep the evaluator's AST
+// and its source spans intact, and never substitute a local value as syntax.
+fn compilation_body<'a>(
+    body: &'a [Value],
+    locals: &[String],
+    env: &Environment,
+) -> std::borrow::Cow<'a, [Value]> {
+    use std::borrow::Cow;
+    if env.imports.published.is_empty() {
+        return Cow::Borrowed(body);
+    }
+    let bindings: Vec<_> = crate::codegen::forms::binding_uses::free_variables(body, locals)
+        .into_iter()
+        .filter(|name| env.imports.published.contains(name))
+        .filter_map(|name| match env.get(&name) {
+            None | Some(Value::UserFunc { .. }) => None,
+            Some(value) => Some(Value::List(vec![Value::Symbol(name), value])),
+        })
+        .collect();
+    if bindings.is_empty() {
+        return Cow::Borrowed(body);
+    }
+    let mut form = vec![Value::Symbol("let".into()), Value::List(bindings)];
+    form.extend_from_slice(body);
+    Cow::Owned(vec![Value::List(form)])
+}
+
 fn retry_pending_jit_functions(
     jit: &mut JIT,
     explanation: Option<(&JitExplanation, &FormRegistry)>,
@@ -378,7 +408,16 @@ fn retry_pending_jit_functions(
                     body,
                     jit_code: None,
                     ..
-                } => Some((name.clone(), args.clone(), rest_param.clone(), body.clone())),
+                } => {
+                    let mut locals = args.clone();
+                    locals.extend(rest_param.iter().cloned());
+                    Some((
+                        name.clone(),
+                        args.clone(),
+                        rest_param.clone(),
+                        compilation_body(body, &locals, &borrowed).into_owned(),
+                    ))
+                }
                 _ => None,
             })
             .collect()
@@ -544,6 +583,7 @@ pub(crate) fn defun_with_explanation(
 
     let mut locals = arg_names.clone();
     locals.extend(rest_param.iter().cloned());
+    let compiled_body = compilation_body(&body, &locals, &env.borrow());
     let failure = {
         let borrowed = env.borrow();
         let gate = JitGate {
@@ -553,7 +593,8 @@ pub(crate) fn defun_with_explanation(
             pending_functions: &HashSet::new(),
             forms: explanation.map(|(_, forms)| forms),
         };
-        body.iter()
+        compiled_body
+            .iter()
             .find_map(|expr| find_uncompiled_call(&gate, expr, &locals))
     };
     let (jit_code, compilation) = if let Some(failure) = failure {
@@ -562,7 +603,7 @@ pub(crate) fn defun_with_explanation(
             explanation.map(|_| Compilation::Blocked(failure.to_string())),
         )
     } else {
-        match jit.compile_with_rest(&func_name, &arg_names, rest_param.clone(), &body) {
+        match jit.compile_with_rest(&func_name, &arg_names, rest_param.clone(), &compiled_body) {
             Ok(code) => {
                 let code = code as usize;
                 (

@@ -337,3 +337,176 @@ async fn test_require_core_threading_macros_in_defun() {
 
     assert_eq!(res, Value::List(vec![Value::Integer(0)]));
 }
+
+#[tokio::test]
+async fn local_imports_expose_only_qualified_exports_and_really_compile() {
+    let dir = temp_dir("imports");
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    fs::write(dir.join("sub/dep.lisp"), "(defvar base 2) (defun hidden (x) (+ x base)) (defun add (x) (hidden x)) (export base add)").unwrap();
+    fs::write(
+        dir.join("a.lisp"),
+        r#"(import "./sub/dep.lisp" :as d)
+        (defun hidden (x) (* x d/base)) (defun answer (x) (d/add (hidden x))) (export answer)"#,
+    )
+    .unwrap();
+    let (mut i, mut env) = setup();
+    env.borrow_mut().push_source_dir(dir.clone());
+    eval_str(
+        r#"(defun earlier (b/add) b/add) (defun earlier-let () (let ((b/add 3)) b/add))
+              (import "./a.lisp" :as a) (import "./sub/dep.lisp" :as b)
+              (defun probe () (+ (a/answer 19) b/base))"#,
+        &mut i,
+        &mut env,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        eval_str("(let ((b/base 1)) b/base)", &mut i, &mut env)
+            .await
+            .unwrap(),
+        Value::Integer(1)
+    );
+    assert_eq!(
+        eval_str(
+            "(let ((x 1)) (eval '(let ((b/base 2)) b/base)))",
+            &mut i,
+            &mut env
+        )
+        .await
+        .unwrap(),
+        Value::Integer(2)
+    );
+    for name in ["a/answer", "b/add", "probe"] {
+        let Some(Value::UserFunc { jit_code, .. }) = env.borrow().get(name) else {
+            panic!("{name}")
+        };
+        assert!(jit_code.is_some(), "{name}");
+    }
+    assert_eq!(
+        eval_str("(probe)", &mut i, &mut env).await.unwrap(),
+        Value::Integer(42)
+    );
+    // Clear all compiled pointers, including wrappers and private callees.
+    let mut scopes = vec![env.clone()];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(scope) = scopes.pop() {
+        if !seen.insert(Rc::as_ptr(&scope)) {
+            continue;
+        }
+        for value in scope.borrow_mut().values.values_mut() {
+            if let Value::UserFunc {
+                jit_code,
+                env: Some(captured),
+                ..
+            } = value
+            {
+                assert!(jit_code.is_some());
+                *jit_code = None;
+                scopes.push(captured.clone());
+            }
+        }
+    }
+    assert_eq!(
+        eval_str("(probe)", &mut i, &mut env).await.unwrap(),
+        Value::Integer(42)
+    );
+    assert_eq!(
+        eval_str("(earlier (list 1 2))", &mut i, &mut env)
+            .await
+            .unwrap(),
+        Value::List(vec![Value::Integer(1), Value::Integer(2)])
+    );
+    assert_eq!(
+        eval_str("(earlier-let)", &mut i, &mut env).await.unwrap(),
+        Value::Integer(3)
+    );
+    for name in [
+        "hidden", "a/hidden", "b/hidden", "d/add", "a/d/add", "answer", "base",
+    ] {
+        assert!(env.borrow().get(name).is_none(), "{name}");
+    }
+    for expr in [
+        r#"(import "a.lisp" :as a)"#,
+        "(setq b/base 5)",
+        "(defun a/answer () 0)",
+        "(b/hidden 1)",
+        "(export probe)",
+        r#"(if true (import "./a.lisp" :as c) nil)"#,
+    ] {
+        assert!(eval_str(expr, &mut i, &mut env).await.is_err(), "{expr}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn failed_imports_can_retry_without_leaking_bindings() {
+    let dir = temp_dir("retry");
+    fs::create_dir_all(&dir).unwrap();
+    let (mut i, mut env) = setup();
+    env.borrow_mut().push_source_dir(dir.clone());
+    let a = dir.join("a.lisp");
+    let import = r#"(import "./a.lisp" :as a)"#;
+    fs::write(&a, r#"(import "b.lisp" :as b) (defvar n 1) (export n)"#).unwrap();
+    fs::write(
+        dir.join("b.lisp"),
+        r#"(import "a.lisp" :as a) (export bad)"#,
+    )
+    .unwrap();
+    let error = eval_str(import, &mut i, &mut env)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("a.lisp ->") && error.contains("b.lisp ->") && error.ends_with("a.lisp"),
+        "{error}"
+    );
+    eval_str("(defvar outside 3)", &mut i, &mut env)
+        .await
+        .unwrap();
+    for source in [
+        "(defvar n 1) (export n) (throw 3)",
+        "(defun n () outside) (export n)",
+        "(defmacro n () 1) (export n)",
+        "(export n)",
+    ] {
+        fs::write(&a, source).unwrap();
+        assert!(eval_str(import, &mut i, &mut env).await.is_err());
+        assert!(env.borrow().get("a/n").is_none());
+    }
+    fs::write(a, "(defvar n 42) (export n)").unwrap();
+    eval_str(import, &mut i, &mut env).await.unwrap();
+    assert_eq!(env.borrow().get("a/n"), Some(Value::Integer(42)));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn import_retry_keeps_completed_dependencies_and_legacy_cache_separate() {
+    let dir = temp_dir("completed");
+    fs::create_dir_all(&dir).unwrap();
+    let dep = dir.join("dep.lisp");
+    let path = dir.join("entry.lisp");
+    fs::write(&dep, "(defvar n 40) (export n)").unwrap();
+    fs::write(
+        &path,
+        r#"(import "dep.lisp" :as d) (defun f () d/n) (export f) (throw 1)"#,
+    )
+    .unwrap();
+    let (mut i, mut env) = setup();
+    env.borrow_mut().push_source_dir(dir.clone());
+    let import = r#"(import "./entry.lisp" :as lib)"#;
+    assert!(eval_str(import, &mut i, &mut env).await.is_err());
+    assert!(env.borrow().get("lib/f").is_none());
+    fs::write(&dep, "(defvar n 0) (export n)").unwrap();
+    fs::write(
+        &path,
+        r#"(import "./dep.lisp" :as d) (defun f () (+ 2 d/n)) (export f)"#,
+    )
+    .unwrap();
+    eval_str(import, &mut i, &mut env).await.unwrap();
+    assert_eq!(
+        eval_str("(lib/f)", &mut i, &mut env).await.unwrap(),
+        Value::Integer(42)
+    );
+    assert!(env.borrow().loaded_modules.is_empty());
+    fs::remove_dir_all(dir).unwrap();
+}

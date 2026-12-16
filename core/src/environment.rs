@@ -9,6 +9,7 @@ use std::rc::Rc;
 pub struct Environment {
     pub parent: Option<Rc<RefCell<Environment>>>,
     pub values: HashMap<String, Value>,
+    pub(crate) imports: crate::forms::modules::Imports,
     pub loaded_modules: HashSet<String>,
     pub source_dirs: Vec<PathBuf>,
     // Only literal defun bindings have reliable body locations.
@@ -20,9 +21,22 @@ impl Environment {
         Environment {
             parent,
             values: HashMap::new(),
+            imports: Default::default(),
             loaded_modules: HashSet::new(),
             source_dirs: Vec::new(),
             function_sources: HashMap::new(),
+        }
+    }
+
+    // Only the root accepts imports. Resolve the namespace there even when
+    // eval expands new syntax inside a lexical child of that environment.
+    pub(crate) fn with_imports<T>(
+        &self,
+        f: impl FnOnce(&crate::forms::modules::Imports) -> T,
+    ) -> T {
+        match &self.parent {
+            Some(parent) => parent.borrow().with_imports(f),
+            None => f(&self.imports),
         }
     }
 
@@ -49,6 +63,9 @@ impl Environment {
     }
 
     pub fn assign(&mut self, name: &str, value: Value) -> Result<(), String> {
+        if self.imports.reserved(name) {
+            return Err(format!("cannot assign imported name '{name}'"));
+        }
         if self.values.contains_key(name) {
             self.set(name.to_string(), value);
             Ok(())

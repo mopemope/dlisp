@@ -68,11 +68,14 @@ impl ScriptIoBindings {
             let mut changed = false;
             for (name, symbols, _) in &functions {
                 let mut used = Dependencies::default();
-                for name in symbols {
-                    let symbol = name.as_str();
-                    if let Some((code, callee)) = dependencies
-                        .get(symbol)
-                        .or_else(|| self.by_name.get(symbol))
+                let prefix = crate::forms::modules::INTERNAL_PREFIX;
+                for symbol in symbols {
+                    let symbol = symbol.as_str();
+                    // Mirror the isolated name table in module_compile_func.
+                    if (!name.starts_with(prefix) || symbol.starts_with(prefix))
+                        && let Some((code, callee)) = dependencies
+                            .get(symbol)
+                            .or_else(|| self.by_name.get(symbol))
                     {
                         used.include(symbol, *code, callee);
                     } else if symbol == "recv" {

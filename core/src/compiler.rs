@@ -390,6 +390,24 @@ impl AOTCompiler {
         expanded_ast: &mut Vec<Value>,
         compile_time_mode: CompileTimeMode,
     ) -> Result<(), String> {
+        if let Some(args) = crate::forms::modules::import_args(&expr) {
+            if !matches!(compile_time_mode, CompileTimeMode::None) {
+                return Err("import requires an entry file or imported module".into());
+            }
+            let plan = crate::forms::modules::plan(
+                args,
+                &self.env.borrow(),
+                self.defined_functions
+                    .iter()
+                    .chain(self.codegen.global_variables.keys()),
+            )?;
+            let start = expanded_ast.len();
+            plan.collect(&mut self.env.borrow_mut(), expanded_ast)?;
+            for form in &expanded_ast[start..] {
+                self.collect_global_bindings(form, false)?;
+            }
+            return Ok(());
+        }
         let expanded = self
             .interpreter
             .expand(expr, &mut self.env)

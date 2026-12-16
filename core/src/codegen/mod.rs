@@ -325,6 +325,17 @@ impl CodeGen {
 
         let mut result_val = builder.ins().iconst(int, 0);
 
+        // Imported bodies can only call statically linked module functions
+        // and builtins. Caller globals must not shadow the latter.
+        let prefix = crate::forms::modules::INTERNAL_PREFIX;
+        let isolated = name.starts_with(prefix).then(|| {
+            self.global_functions
+                .iter()
+                .filter(|(n, _)| n.starts_with(prefix))
+                .map(|(n, m)| (n.clone(), m.clone()))
+                .collect::<HashMap<_, _>>()
+        });
+        let empty = HashMap::new();
         let compile_result = (|| {
             let mut trans_ctx = FunctionTranslationContext {
                 builder: &mut builder,
@@ -338,8 +349,12 @@ impl CodeGen {
                 captured_vars: HashMap::new(),
                 env_param: Some(env_param),
                 ptr_type: int,
-                global_functions: &self.global_functions,
-                global_variables: &self.global_variables,
+                global_functions: isolated.as_ref().unwrap_or(&self.global_functions),
+                global_variables: if isolated.is_some() {
+                    &empty
+                } else {
+                    &self.global_variables
+                },
                 conditional_globals: &self.conditional_globals,
             };
 
