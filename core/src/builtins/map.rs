@@ -10,7 +10,7 @@ pub fn hash_map(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>
     }
     let mut m = HashMap::new();
     for chunk in args.chunks(2) {
-        m.insert(chunk[0].clone(), chunk[1].clone());
+        m.insert(chunk[0].clone().into_data(), chunk[1].clone());
     }
     Box::pin(future::ready(Ok(Value::Map(m))))
 }
@@ -22,8 +22,9 @@ pub fn get(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
         )));
     }
     let default = args.get(2).unwrap_or(&Value::Nil);
-    let result = match &args[0] {
-        Value::Map(map) => map.get(&args[1]).unwrap_or(default),
+    let view = args[0].map_view();
+    let result = match view.as_ref() {
+        Value::Map(map) => map.get(args[1].data_key().as_ref()).unwrap_or(default),
         Value::Vector(items) => match args[1] {
             Value::Integer(index) => usize::try_from(index)
                 .ok()
@@ -44,18 +45,18 @@ pub fn assoc(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
             "assoc requires a map and even number of key/value pairs".to_string(),
         )));
     }
-    match &args[0] {
+    match args[0].map_view().as_ref() {
         Value::Map(m) => {
             let mut new_m = m.clone();
             for chunk in args[1..].chunks(2) {
-                new_m.insert(chunk[0].clone(), chunk[1].clone());
+                new_m.insert(chunk[0].clone().into_data(), chunk[1].clone());
             }
             Box::pin(future::ready(Ok(Value::Map(new_m))))
         }
         Value::Nil => {
             let mut new_m = HashMap::new();
             for chunk in args[1..].chunks(2) {
-                new_m.insert(chunk[0].clone(), chunk[1].clone());
+                new_m.insert(chunk[0].clone().into_data(), chunk[1].clone());
             }
             Box::pin(future::ready(Ok(Value::Map(new_m))))
         }
@@ -71,11 +72,11 @@ pub fn dissoc(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> 
             "dissoc requires at least 1 argument".to_string()
         )));
     }
-    match &args[0] {
+    match args[0].map_view().as_ref() {
         Value::Map(m) => {
             let mut new_m = m.clone();
             for key in &args[1..] {
-                new_m.remove(key);
+                new_m.remove(key.data_key().as_ref());
             }
             Box::pin(future::ready(Ok(Value::Map(new_m))))
         }
@@ -88,7 +89,7 @@ pub fn keys(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     if args.len() != 1 {
         return Box::pin(future::ready(Err("keys requires 1 argument".to_string())));
     }
-    match &args[0] {
+    match args[0].map_view().as_ref() {
         Value::Map(m) => {
             let keys: Vec<Value> = m.keys().cloned().collect();
             Box::pin(future::ready(Ok(Value::List(keys))))
@@ -104,7 +105,7 @@ pub fn vals(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     if args.len() != 1 {
         return Box::pin(future::ready(Err("vals requires 1 argument".to_string())));
     }
-    match &args[0] {
+    match args[0].map_view().as_ref() {
         Value::Map(m) => {
             let vals: Vec<Value> = m.values().cloned().collect();
             Box::pin(future::ready(Ok(Value::List(vals))))
@@ -122,8 +123,10 @@ pub fn contains_q(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, Strin
             "contains? requires 2 arguments".to_string()
         )));
     }
-    match &args[0] {
-        Value::Map(m) => Box::pin(future::ready(Ok(Value::Bool(m.contains_key(&args[1]))))),
+    match args[0].map_view().as_ref() {
+        Value::Map(m) => Box::pin(future::ready(Ok(Value::Bool(
+            m.contains_key(args[1].data_key().as_ref()),
+        )))),
         Value::Nil => Box::pin(future::ready(Ok(Value::Bool(false)))),
         Value::Vector(v) => {
             if let Value::Integer(i) = args[1] {
@@ -140,7 +143,7 @@ pub fn contains_q(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, Strin
 pub fn merge(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     let mut m = HashMap::new();
     for arg in args {
-        match arg {
+        match arg.map_view().as_ref() {
             Value::Map(map) => {
                 for (k, v) in map.iter() {
                     m.insert(k.clone(), v.clone());
@@ -164,7 +167,8 @@ pub fn select_keys(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, Stri
         )));
     }
 
-    let map = match &args[0] {
+    let view = args[0].map_view();
+    let map = match view.as_ref() {
         Value::Map(m) => m,
         Value::Nil => return Box::pin(future::ready(Ok(Value::Nil))),
         _ => {
@@ -186,8 +190,9 @@ pub fn select_keys(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, Stri
 
     let mut new_m = HashMap::new();
     for key in keys {
-        if let Some(val) = map.get(key) {
-            new_m.insert(key.clone(), val.clone());
+        let key = key.data_key();
+        if let Some(val) = map.get(key.as_ref()) {
+            new_m.insert(key.into_owned(), val.clone());
         }
     }
 

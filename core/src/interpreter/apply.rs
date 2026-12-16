@@ -126,8 +126,10 @@ pub(super) async fn apply_with_source(
             let mut func_env_rc = Rc::new(RefCell::new(func_env));
             let mut result = Value::Nil;
             for (index, expr) in body.into_iter().enumerate() {
+                // A function's own quotes produce data, even when the caller
+                // is a macro. Forwarded syntax arguments remain unchanged.
                 result = interpreter
-                    .eval(expr, &mut func_env_rc)
+                    .eval_in_context(expr, &mut func_env_rc, false)
                     .await
                     .map_err(|err| {
                         if let Some(span) = source.as_ref().and_then(|body| body.get(index)) {

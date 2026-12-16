@@ -344,8 +344,8 @@ fn find_uncompiled_call<'a>(
         Value::Vector(items) => items
             .iter()
             .find_map(|item| find_uncompiled_call(gate, item, locals)),
-        Value::Map(map) => {
-            let mut failures = map.iter().filter_map(|(k, v)| {
+        Value::Map(_) | Value::MapLiteral(_) => {
+            let mut failures = expr.map_entries().filter_map(|(k, v)| {
                 find_uncompiled_call(gate, k, locals)
                     .or_else(|| find_uncompiled_call(gate, v, locals))
             });

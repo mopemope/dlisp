@@ -421,9 +421,10 @@ impl Analysis<'_> {
         match expr {
             Value::Symbol(_) => self.binding(expr, bindings).value,
             Value::Vector(items) => self.expressions(items, bindings),
-            Value::Map(items) => {
-                self.expressions(items.iter().flat_map(|(key, value)| [key, value]), bindings)
-            }
+            Value::Map(_) | Value::MapLiteral(_) => self.expressions(
+                expr.map_entries().flat_map(|(key, value)| [key, value]),
+                bindings,
+            ),
             Value::List(items) => {
                 let [Value::Symbol(op), args @ ..] = items.as_slice() else {
                     return Sources::new();

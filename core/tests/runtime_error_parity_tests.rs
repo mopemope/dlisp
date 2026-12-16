@@ -411,3 +411,17 @@ async fn higher_order_invalid_collections_reach_catch() {
         assert_eq!(probe(body, compiled).await, expected, "compiled={compiled}");
     }
 }
+
+#[tokio::test]
+async fn map_literal_keeps_overwritten_expressions_in_both_modes() {
+    for compiled in [false, true] {
+        for body in [
+            "(try {:a (throw 42) :a 0} (catch e (error-value e)))",
+            "(try {(throw 42) (throw 1) :b (throw 2)} (catch e (error-value e)))",
+            "(get {(+ 1 1) 0 2 42 2.0 3} 2)",
+            "(get (get '{:a {:b (throw 1) :b 42}} :a) :b)",
+        ] {
+            assert_eq!(probe(body, compiled).await, Value::Integer(42), "{body}");
+        }
+    }
+}

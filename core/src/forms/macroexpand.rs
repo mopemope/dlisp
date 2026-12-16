@@ -15,10 +15,14 @@ pub async fn macroexpand_form(
     }
 
     // Evaluate the argument to get the data structure
-    let expr = interpreter.eval(args[0].clone(), env).await?;
+    let expr = interpreter.eval_syntax(args[0].clone(), env).await?;
 
     // Now expand it
     let expanded = interpreter.expand(expr, env).await?;
 
-    Ok(Some(expanded))
+    Ok(Some(if interpreter.building_syntax {
+        expanded
+    } else {
+        expanded.into_data()
+    }))
 }

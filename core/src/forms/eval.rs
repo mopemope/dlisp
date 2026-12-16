@@ -15,7 +15,7 @@ pub async fn eval_form(
     }
 
     // Evaluate the argument to get the data structure (e.g. evaluating a quoted list returns the list itself)
-    let expr_to_eval = interpreter.eval(args[0].clone(), env).await?;
+    let expr_to_eval = interpreter.eval_syntax(args[0].clone(), env).await?;
 
     // Now evaluate the returned data structure as an expression
     let res = interpreter.eval(expr_to_eval, env).await?;

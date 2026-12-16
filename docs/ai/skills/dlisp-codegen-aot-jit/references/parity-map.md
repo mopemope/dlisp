@@ -37,6 +37,12 @@ Compiled special forms include:
 - Quoting/concurrency: `quote`, `spawn`
 - Errors: `try` / `throw` (sentinel propagation; see below)
 
+Map literals retain all pairs through expansion. The evaluator and compiled
+code evaluate key then value in source order, stopping at the first throw.
+Later equal keys replace earlier values. Quoted pairs become data without
+executing their contents. See `map_literal_evaluates_all_pairs_once_in_source_order`
+and `map_literal_keeps_overwritten_expressions_in_both_modes`.
+
 Map lookup and presence share strict key comparison. Map equality uses
 strict key lookup and public `=` for values, including nil. The compiled
 stdlib `merge-with`, `get-in`, and the `match` Map pattern use `contains?`

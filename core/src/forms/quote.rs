@@ -12,16 +12,19 @@ pub struct QuoteForm;
 impl SpecialForm for QuoteForm {
     fn call<'a>(
         &self,
-        _interpreter: &'a mut Interpreter,
+        interpreter: &'a mut Interpreter,
         args: &'a [Value],
         _env: &'a mut Rc<RefCell<Environment>>,
     ) -> LocalBoxFuture<'a, Result<Option<Value>, EvalFailure>> {
-        let args = args.to_vec();
         Box::pin(async move {
-            if args.len() != 1 {
+            let [arg] = args else {
                 return Err("quote requires exactly 1 argument".to_string().into());
-            }
-            Ok(Some(args[0].clone()))
+            };
+            Ok(Some(if interpreter.building_syntax {
+                arg.clone()
+            } else {
+                arg.clone().into_data()
+            }))
         })
     }
 }

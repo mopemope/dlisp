@@ -282,12 +282,12 @@ fn forms_parser<'src>() -> impl Parser<'src, &'src str, Vec<Parsed>, extra::Err<
                 } else {
                     // Move parsed subtrees into the map. Cloning here would
                     // recursively walk a value before the evaluator's depth check.
-                    let mut m = std::collections::HashMap::with_capacity(vec.len() / 2);
+                    let mut m = Vec::with_capacity(vec.len() / 2);
                     let mut items = vec.into_iter();
                     while let Some(key) = items.next() {
-                        m.insert(key, items.next().expect("even map literal length"));
+                        m.push((key, items.next().expect("even map literal length")));
                     }
-                    Ok(Value::Map(m))
+                    Ok(Value::MapLiteral(m))
                 }
             });
 
@@ -571,40 +571,18 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_map() {
-        let vals = parse("{:a 1 :b 2}").unwrap();
-        let val = &vals[0];
-        if let Value::Map(m) = val {
-            assert_eq!(m.len(), 2);
-            assert_eq!(
-                m.get(&Value::Keyword("a".to_string())),
-                Some(&Value::Integer(1))
-            );
-            assert_eq!(
-                m.get(&Value::Keyword("b".to_string())),
-                Some(&Value::Integer(2))
-            );
-        } else {
-            panic!("Expected map");
-        }
-    }
-
-    #[test]
-    fn test_parse_map_nested() {
-        let vals = parse("{:a {1 2}}").unwrap();
-        let val = &vals[0];
-        if let Value::Map(m) = val {
-            assert_eq!(m.len(), 1);
-            let inner = m.get(&Value::Keyword("a".to_string())).unwrap();
-            if let Value::Map(m2) = inner {
-                assert_eq!(m2.len(), 1);
-                assert_eq!(m2.get(&Value::Integer(1)), Some(&Value::Integer(2)));
-            } else {
-                panic!("Expected inner map");
-            }
-        } else {
-            panic!("Expected map");
-        }
+    fn test_parse_map_preserves_pairs_and_nesting() {
+        let a = Value::Keyword("a".into());
+        assert_eq!(
+            parse("{:a 1 :a {1 2}}").unwrap(),
+            vec![Value::MapLiteral(vec![
+                (a.clone(), Value::Integer(1)),
+                (
+                    a,
+                    Value::MapLiteral(vec![(Value::Integer(1), Value::Integer(2))])
+                ),
+            ])]
+        );
     }
 
     #[test]

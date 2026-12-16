@@ -1533,3 +1533,21 @@ end"
         .stderr(predicate::str::contains("<repl>:2:1: Parse Error:"))
         .stdout(predicate::str::contains("=> 5"));
 }
+
+#[test]
+fn overwritten_map_value_still_checks_nul_in_compiled_strings() {
+    let (_dir, script, output) = write_temp_script(
+        "nul_map",
+        "(defun main () (print (get {:a \"a\0b\" :a 2} :a)))",
+    );
+    dlisp_cmd().arg(&script).assert().success().stdout("2\n");
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("string literal contains NUL"));
+    assert!(!output.exists());
+}

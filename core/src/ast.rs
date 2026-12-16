@@ -34,6 +34,8 @@ pub enum Value {
     },
     List(Vec<Value>),
     Vector(Vec<Value>),
+    /// Unevaluated pairs in source order, including duplicate keys.
+    MapLiteral(Vec<(Value, Value)>),
     Map(HashMap<Value, Value>),
     /// Handle to a runtime channel (address of its GC-allocated state).
     Channel(u64),
@@ -43,6 +45,73 @@ pub enum Value {
 }
 
 impl Value {
+    /// Visit syntax in source order or an already materialized map in its own order.
+    pub(crate) fn map_entries(&self) -> impl Iterator<Item = (&Value, &Value)> {
+        let (pairs, map) = match self {
+            Self::MapLiteral(pairs) => (pairs.as_slice(), None),
+            Self::Map(map) => (&[][..], Some(map)),
+            _ => unreachable!("expected map or map literal"),
+        };
+        pairs
+            .iter()
+            .map(|(k, v)| (k, v))
+            .chain(map.into_iter().flatten())
+    }
+
+    /// Map operations on macro arguments inspect a data view. Leave nested
+    /// values intact so that a macro can still emit them as code.
+    pub(crate) fn map_view(&self) -> std::borrow::Cow<'_, Self> {
+        match self {
+            Self::MapLiteral(_) => std::borrow::Cow::Owned(self.clone().into_map_view()),
+            _ => std::borrow::Cow::Borrowed(self),
+        }
+    }
+
+    pub(crate) fn into_map_view(self) -> Self {
+        match self {
+            Self::MapLiteral(pairs) => {
+                Self::Map(pairs.into_iter().map(|(k, v)| (k.into_data(), v)).collect())
+            }
+            other => other,
+        }
+    }
+
+    /// Lookup uses strict runtime keys, including maps nested in sequences.
+    pub(crate) fn data_key(&self) -> std::borrow::Cow<'_, Self> {
+        fn has_syntax(value: &Value) -> bool {
+            match value {
+                Value::MapLiteral(_) => true,
+                Value::List(xs) | Value::Vector(xs) => xs.iter().any(has_syntax),
+                Value::Map(m) => m.values().any(has_syntax),
+                _ => false,
+            }
+        }
+        if has_syntax(self) {
+            std::borrow::Cow::Owned(self.clone().into_data())
+        } else {
+            std::borrow::Cow::Borrowed(self)
+        }
+    }
+
+    /// Turn syntax into ordinary quoted data without evaluating any subtree.
+    pub(crate) fn into_data(self) -> Self {
+        match self {
+            Self::List(xs) => Self::List(xs.into_iter().map(Self::into_data).collect()),
+            Self::Vector(xs) => Self::Vector(xs.into_iter().map(Self::into_data).collect()),
+            Self::MapLiteral(xs) => Self::Map(
+                xs.into_iter()
+                    .map(|(k, v)| (k.into_data(), v.into_data()))
+                    .collect(),
+            ),
+            Self::Map(xs) => Self::Map(
+                xs.into_iter()
+                    .map(|(k, v)| (k.into_data(), v.into_data()))
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
+
     fn discriminant(&self) -> u8 {
         match self {
             Value::Nil => 0,
@@ -61,6 +130,7 @@ impl Value {
             Value::Macro { .. } => 13,
             Value::Channel(_) => 14,
             Value::Atom(_) => 15,
+            Value::MapLiteral(_) => 16,
         }
     }
 
@@ -84,6 +154,7 @@ impl PartialEq for Value {
             (Value::Error(a), Value::Error(b)) => a == b,
             (Value::List(a), Value::List(b)) => a == b,
             (Value::Vector(a), Value::Vector(b)) => a == b,
+            (Value::MapLiteral(a), Value::MapLiteral(b)) => a == b,
             (Value::Map(a), Value::Map(b)) => a == b,
             #[allow(clippy::fn_to_numeric_cast)]
             (Value::NativeFunc(a), Value::NativeFunc(b)) => (*a as usize) == (*b as usize),
@@ -148,6 +219,7 @@ impl Hash for Value {
             Value::Error(e) => e.hash(state),
             Value::List(l) => l.hash(state),
             Value::Vector(v) => v.hash(state),
+            Value::MapLiteral(m) => m.hash(state),
             Value::Map(m) => {
                 // HashMap is not Hash, need custom strategy.
                 // Sort entries by key (Value implements Ord) and hash.
@@ -213,6 +285,7 @@ impl Ord for Value {
             (Value::Error(a), Value::Error(b)) => a.cmp(b),
             (Value::List(a), Value::List(b)) => a.cmp(b),
             (Value::Vector(a), Value::Vector(b)) => a.cmp(b),
+            (Value::MapLiteral(a), Value::MapLiteral(b)) => a.cmp(b),
             (Value::Map(a), Value::Map(b)) => {
                 // To compare maps, we can sort them and compare entries
                 let mut entries_a: Vec<_> = a.iter().collect();
@@ -301,9 +374,9 @@ impl fmt::Display for Value {
                 }
                 write!(f, "]")
             }
-            Value::Map(m) => {
+            Value::Map(_) | Value::MapLiteral(_) => {
                 write!(f, "{{")?;
-                for (i, (k, v)) in m.iter().enumerate() {
+                for (i, (k, v)) in self.map_entries().enumerate() {
                     if i > 0 {
                         write!(f, " ")?;
                     }
