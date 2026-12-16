@@ -1,13 +1,18 @@
+mod help;
+
 use crate::config::get_history_path;
 use chumsky::error::RichReason;
 use dlisp_core::interpreter::{default_env, Interpreter};
 use dlisp_core::parser::diagnostics::format_parse_errors;
 use dlisp_core::parser::{parse, parse_with_source};
+use help::ReplHelper;
 use rustyline::error::ReadlineError;
-use rustyline::DefaultEditor;
+use rustyline::{history::DefaultHistory, Editor};
+
+type ReplEditor = Editor<ReplHelper, DefaultHistory>;
 
 pub async fn run_repl() -> anyhow::Result<()> {
-    let mut rl = DefaultEditor::new()?;
+    let mut rl = ReplEditor::new()?;
     let history_path = get_history_path();
 
     if let Some(ref path) = history_path {
@@ -18,6 +23,7 @@ pub async fn run_repl() -> anyhow::Result<()> {
 
     let env = default_env();
     let mut interpreter = Interpreter::new();
+    rl.set_helper(Some(ReplHelper::new(env.clone(), &interpreter.forms)));
     let mut pending = String::new();
 
     println!("Welcome to dlisp v0.1.0");
@@ -27,8 +33,13 @@ pub async fn run_repl() -> anyhow::Result<()> {
         } else {
             "... "
         };
+        rl.helper_mut().unwrap().continuation = !pending.is_empty();
         match rl.readline(prompt) {
             Ok(line) => {
+                if let Some(reply) = rl.helper().unwrap().command(&line) {
+                    println!("{reply}");
+                    continue;
+                }
                 if !pending.is_empty() {
                     pending.push('\n');
                 }
@@ -95,7 +106,7 @@ pub async fn run_repl() -> anyhow::Result<()> {
 
 /// Best-effort history save: a save failure must not turn a clean REPL
 /// exit (CTRL-C / CTRL-D) into an error exit; warn and keep exit 0.
-fn save_history_quietly(rl: &mut DefaultEditor, path: &std::path::Path) -> bool {
+fn save_history_quietly(rl: &mut ReplEditor, path: &std::path::Path) -> bool {
     if let Err(err) = rl.save_history(path) {
         eprintln!(
             "Warning: could not save REPL history to {}: {}",
@@ -114,7 +125,7 @@ mod tests {
     #[test]
     fn test_save_history_quietly_reports_failure_without_panicking() {
         let _guard = crate::TEST_PROCESS_LOCK.lock().unwrap();
-        let mut rl = DefaultEditor::new().expect("editor");
+        let mut rl = ReplEditor::new().expect("editor");
         // An empty history is a no-op success in rustyline; memory one
         // entry so the save actually writes.
         rl.add_history_entry("(+ 1 2)").expect("history entry");
@@ -133,7 +144,7 @@ mod tests {
     #[test]
     fn test_save_history_quietly_succeeds_on_writable_path() {
         let _guard = crate::TEST_PROCESS_LOCK.lock().unwrap();
-        let mut rl = DefaultEditor::new().expect("editor");
+        let mut rl = ReplEditor::new().expect("editor");
         rl.add_history_entry("(+ 1 2)").expect("history entry");
         let temp = tempfile::tempdir().expect("tempdir");
         let path = temp.path().join("history.txt");

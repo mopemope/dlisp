@@ -1464,3 +1464,72 @@ fn runtime_location_compiled_throw_never_replays_effects() {
         .success();
     Command::new(binary).assert().code(1).stdout("7\n");
 }
+
+#[test]
+fn repl_help_follows_live_bindings_without_running_them() {
+    let dir = TempDir::new().unwrap();
+    dlisp_cmd()
+        .current_dir(dir.path())
+        .env("XDG_STATE_HOME", dir.path().join("state"))
+        .write_stdin(
+            r#"\doc map
+\doc json-parse
+\doc interleave
+\apropos interleave
+(require "core")
+\doc interleave
+\apropos interleave
+(defun print (x &rest xs) (write-file "ran" "bad"))
+\doc print
+(defmacro sample (form) (write-file "ran" "bad"))
+\doc sample
+\doc
+\apropos a b
+(+ 1 2)
+"#,
+        )
+        .assert()
+        .success()
+        .stderr("")
+        .stdout(predicate::str::contains("special form: (map f coll)"))
+        .stdout(predicate::str::contains("builtin: (json-parse text)"))
+        .stdout(predicate::str::contains("No binding: interleave").count(1))
+        .stdout(predicate::str::contains("No matches: interleave").count(1))
+        .stdout(predicate::str::contains("function: (interleave a b)"))
+        .stdout(predicate::str::contains("> interleave\n").count(1))
+        .stdout(predicate::str::contains("function: (print x &rest xs)"))
+        .stdout(predicate::str::contains("macro: (sample form)"))
+        .stdout(predicate::str::contains("Usage: \\doc NAME"))
+        .stdout(predicate::str::contains("Usage: \\apropos TEXT"))
+        .stdout(predicate::str::contains("=> 3\n"));
+    assert!(!dir.path().join("ran").exists());
+}
+
+#[test]
+fn repl_help_leaves_reader_syntax_and_continuations_alone() {
+    let dir = TempDir::new().unwrap();
+    dlisp_cmd()
+        .env("XDG_STATE_HOME", dir.path())
+        .write_stdin(
+            r#":doc
+; \doc map
+"\doc map"
+"start
+\doc map
+end"
+`(1 ,(+ 1 1))
+(list
+\doc map
+(+ 2 3)
+"#,
+        )
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("=> :doc"))
+        .stdout(predicate::str::contains("=> \\doc map"))
+        .stdout(predicate::str::contains("=> start\n\\doc map\nend"))
+        .stdout(predicate::str::contains("=> (1 2)"))
+        .stdout(predicate::str::contains("special form:").not())
+        .stderr(predicate::str::contains("<repl>:2:1: Parse Error:"))
+        .stdout(predicate::str::contains("=> 5"));
+}
