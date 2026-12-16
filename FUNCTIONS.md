@@ -99,6 +99,12 @@ Concurrency:
 
 `(require "./lib/foo.lisp")` のように file module も一度だけ読み込める。相対 path は呼び出し元ファイルのディレクトリ、REPL では current working directory を基準に解決する。
 
+`test` module （`(require "test")` で読み込み、`dlisp --test FILE` では自動読み込み）:
+- `(deftest name body...)` はシンボル名と1式以上の本体を持つテストを宣言する
+- `(assert-eq expected actual)` は両辺を順に1回ずつ評価し、`=` で比較する
+- `(assert-throws expr)` は式を1回評価し、捕捉できる例外が発生したことを検証する
+- どちらの検証も成功時は `true`、失敗時は理由を文字列で送出する
+
 `core` module:
 - `inc`, `dec`, `identity`, `constantly`, `second`, `third`
 - `zero?`, `positive?`, `negative?`, `empty-list?`

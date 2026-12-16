@@ -2,6 +2,7 @@ mod check;
 mod compile;
 mod config;
 mod repl;
+mod test_runner;
 
 // Rustyline temporarily changes the process-wide umask while saving history.
 // Serialize CLI tests that create files/directories or mutate the environment.
@@ -23,7 +24,7 @@ use tracing::info;
 #[command(
     version,
     args_conflicts_with_subcommands = true,
-    override_usage = "dlisp [--explain-jit] [FILE [[--] ARG...]]\n       dlisp --check FILE [--format text|json]\n       dlisp <COMMAND>"
+    override_usage = "dlisp [--explain-jit] [FILE [[--] ARG...]]\n       dlisp --check FILE [--format text|json]\n       dlisp --test FILE\n       dlisp <COMMAND>"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -36,6 +37,10 @@ struct Cli {
     /// Parse one UTF-8 file without executing it
     #[arg(long, value_name = "FILE", conflicts_with_all = ["file", "explain_jit"])]
     check: Option<PathBuf>,
+
+    /// Run the named Lisp tests in one file (executes code)
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["file", "check", "format", "explain_jit"])]
+    test: Option<PathBuf>,
 
     /// Syntax check output format (default: text)
     #[arg(long, value_enum, requires = "check")]
@@ -98,6 +103,12 @@ async fn main() -> anyhow::Result<()> {
             std::process::exit(1);
         }
         return Ok(());
+    }
+
+    if let Some(file) = args.test {
+        let local = tokio::task::LocalSet::new();
+        let status = local.run_until(test_runner::run(&file)).await;
+        std::process::exit(status);
     }
 
     let _guard = setup_logging();

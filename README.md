@@ -71,6 +71,7 @@ dlisp
 dlisp [--explain-jit] FILE [--] [ARG...]
 dlisp [--explain-jit] -- FILE [ARG...]
 dlisp --check FILE [--format text|json]
+dlisp --test FILE
 dlisp compile FILE [OPTIONS]
 ```
 
@@ -121,6 +122,32 @@ Compile options:
 -O, --optimize
     --release
 ```
+
+### Running Lisp tests
+
+Save the following as `math-test.lisp` and run `dlisp --test math-test.lisp`.
+
+```lisp
+(require "test")
+(defun double (x) (* 2 x))
+
+(deftest doubles
+  (assert-eq 6 (double 3)))
+(deftest rejects-text
+  (assert-throws (double "three")))
+```
+
+**This executes code.** Use `--check` for syntax only. The runner starts a
+fresh environment with the bundled `test` module already loaded. The explicit
+`require` also makes the helpers available when loading this file in the REPL.
+Top-level setup runs first, including any explicit imports. Only direct
+`deftest` declarations in the selected file run, in source order. There is no
+automatic call to `main`, directory search, dependency download or sandbox.
+
+Each test has its own local scope and shares the suite's globals. A caught
+failure is reported and the remaining tests run. Process termination such as
+`(exit 1)` stops the runner. Exit codes are `0` for all tests passed, `1` for
+failures or file/setup errors, `2` for incorrect usage and `3` for no tests.
 
 ## Runtime Notes
 - REPL history: `~/.local/state/dlisp/history.txt`

@@ -509,3 +509,44 @@ stdlib_test!(map_helpers_preserve_the_former_sentinel, async {
         assert_eq!(result, expected, "compiled={compiled}");
     }
 });
+
+stdlib_test!(test_module_assertions_match_in_interpreter_and_jit, async {
+    for compiled in [false, true] {
+        let (mut interpreter, mut env) = setup();
+        let source = r#"(require "test")
+            (defun probe ()
+              [(assert-eq [1] [1.0])
+               (try (assert-eq 1 2) (catch e (error-value e)))
+               (try (assert-eq 1 "1") (catch e (error-value e)))
+               (assert-throws (throw nil))
+               (try (assert-throws false) (catch e (error-value e)))])"#;
+        for form in parse(source).unwrap() {
+            interpreter.eval(form, &mut env).await.unwrap();
+        }
+        for name in ["assert-eq", "probe"] {
+            let mut function = env.borrow().get(name).unwrap();
+            let Value::UserFunc { jit_code, .. } = &mut function else {
+                panic!()
+            };
+            assert!(jit_code.is_some(), "{name} must compile");
+            if !compiled {
+                *jit_code = None;
+                env.borrow_mut().set(name.into(), function);
+            }
+        }
+        let result = interpreter
+            .eval(parse("(probe)").unwrap().remove(0), &mut env)
+            .await
+            .unwrap();
+        assert_eq!(
+            result,
+            Value::Vector(vec![
+                Value::Bool(true),
+                Value::String("expected 1, got 2".into()),
+                Value::String("expected 1 (integer), got 1 (string)".into()),
+                Value::Bool(true),
+                Value::String("expected an exception".into())
+            ])
+        );
+    }
+});
