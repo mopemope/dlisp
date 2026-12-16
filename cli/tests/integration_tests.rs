@@ -1478,7 +1478,7 @@ fn repl_help_follows_live_bindings_without_running_them() {
 \apropos interleave
 (require "core")
 \doc interleave
-\apropos interleave
+\apropos json-
 (defun print (x &rest xs) (write-file "ran" "bad"))
 \doc print
 (defmacro sample (form) (write-file "ran" "bad"))
@@ -1496,7 +1496,7 @@ fn repl_help_follows_live_bindings_without_running_them() {
         .stdout(predicate::str::contains("No binding: interleave").count(1))
         .stdout(predicate::str::contains("No matches: interleave").count(1))
         .stdout(predicate::str::contains("function: (interleave a b)"))
-        .stdout(predicate::str::contains("> interleave\n").count(1))
+        .stdout(predicate::str::contains("json-parse\njson-stringify\n").count(1))
         .stdout(predicate::str::contains("function: (print x &rest xs)"))
         .stdout(predicate::str::contains("macro: (sample form)"))
         .stdout(predicate::str::contains("Usage: \\doc NAME"))
