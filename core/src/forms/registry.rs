@@ -47,6 +47,11 @@ impl FormRegistry {
         self.map.insert(name.to_string(), Rc::new(form));
     }
 
+    /// Names registered in this interpreter, including aliases.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.map.keys().map(String::as_str)
+    }
+
     /// Looks up the special form bound to `name`, if any.
     pub fn get(&self, name: &str) -> Option<Rc<dyn SpecialForm>> {
         self.map.get(name).cloned()
