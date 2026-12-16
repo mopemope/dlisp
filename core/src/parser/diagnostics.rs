@@ -11,20 +11,26 @@ pub fn parse_with_diagnostics(
     parse(source).map_err(|errors| format_parse_errors(source_name, source, &errors))
 }
 
+/// One-based line and Unicode scalar column at a parser byte boundary.
+pub fn line_column(source: &str, offset: usize) -> (usize, usize) {
+    let before = &source[..offset];
+    let line = before.bytes().filter(|&byte| byte == b'\n').count() + 1;
+    let prefix = before.rsplit_once('\n').map_or(before, |(_, tail)| tail);
+    (line, prefix.chars().count() + 1)
+}
+
 pub fn format_parse_errors(
     source_name: impl Display,
     source: &str,
     errors: &[Rich<'_, char>],
 ) -> String {
-    let source_name = escape_controls(&source_name.to_string(), false);
+    let source_name = escape_source_name(source_name);
     errors
         .iter()
         .map(|error| {
             let offset = error.span().start;
-            let before = &source[..offset];
-            let line = before.bytes().filter(|&byte| byte == b'\n').count() + 1;
-            let line_start = before.rfind('\n').map_or(0, |pos| pos + 1);
-            let column = source[line_start..offset].chars().count() + 1;
+            let (line, column) = line_column(source, offset);
+            let line_start = source[..offset].rfind('\n').map_or(0, |pos| pos + 1);
             let source_line = match source[line_start..].split_once('\n') {
                 Some((line, _)) => line.strip_suffix('\r').unwrap_or(line),
                 None => &source[line_start..],
@@ -42,6 +48,11 @@ pub fn format_parse_errors(
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Keep filenames on one line in terminal diagnostics.
+pub fn escape_source_name(source_name: impl Display) -> String {
+    escape_controls(&source_name.to_string(), false)
 }
 
 fn escape_controls(text: &str, preserve_tabs: bool) -> String {

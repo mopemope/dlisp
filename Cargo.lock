@@ -517,6 +517,7 @@ dependencies = [
  "predicates",
  "rustyline",
  "same-file",
+ "serde_json",
  "tempfile",
  "tokio",
  "tracing",

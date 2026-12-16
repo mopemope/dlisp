@@ -1164,3 +1164,161 @@ fn test_compile_uncaught_throw_exits_nonzero() {
         .stdout(predicate::str::contains(":before"))
         .stdout(predicate::str::contains(":after").not());
 }
+
+fn check_cmd(dir: &TempDir) -> Command {
+    let mut cmd = dlisp_cmd();
+    cmd.current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path().join("state"))
+        .arg("--check");
+    cmd
+}
+
+#[test]
+fn check_only_parses_without_creating_files_or_state() {
+    let (dir, _, _) = write_temp_script(
+        "probe",
+        r#"
+        (write-file "evaluated" "unexpected")
+        (print "unexpected")
+        (defmacro expand () (write-file "expanded" "unexpected"))
+        (expand)
+        (require "missing.lisp")
+        (load "missing.lisp")
+        (undefined-name (+ 1 "text"))
+        (defun main () (write-file "called" "unexpected"))
+    "#,
+    );
+    check_cmd(&dir)
+        .arg("probe.lisp")
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+    let output = check_cmd(&dir)
+        .args(["probe.lisp", "--format", "json"])
+        .assert()
+        .success()
+        .stderr("");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.get_output().stdout).unwrap(),
+        serde_json::json!({"version": 1, "file": "probe.lisp", "diagnostics": []})
+    );
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn check_reports_unicode_crlf_and_eof() {
+    let (dir, script, _) = write_temp_script("構文", "; 猫\r\n(list \"猫\" ]\r\n");
+    check_cmd(&dir)
+        .args(["構文.lisp", "--format", "text"])
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(predicate::str::contains("構文.lisp:2:11: Parse Error:"))
+        .stderr(predicate::str::contains("(list \"猫\" ]\n           ^"));
+    for (source, start, end, line, column) in [
+        ("; 猫\r\n(list \"猫\" ]\r\n", 19, 20, 2, 11),
+        ("(猫\r\n", 6, 6, 2, 1),
+    ] {
+        fs::write(&script, source).unwrap();
+        let output = check_cmd(&dir)
+            .args(["構文.lisp", "--format", "json"])
+            .assert()
+            .code(1)
+            .stderr("");
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.get_output().stdout).unwrap();
+        let message = report["diagnostics"][0]["message"].as_str().unwrap();
+        assert!(!message.is_empty());
+        assert_eq!(
+            report,
+            serde_json::json!({"version":1,"file":"構文.lisp","diagnostics":[{
+                "code":"parse_error", "message":message, "byte_start":start, "byte_end":end,
+                "line":line, "column":column
+            }]})
+        );
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn check_reports_read_errors_without_source_positions() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("invalid"), [0xff]).unwrap();
+    for file in ["missing", "invalid"] {
+        let output = check_cmd(&dir)
+            .args([file, "--format", "json"])
+            .assert()
+            .code(1)
+            .stderr("");
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.get_output().stdout).unwrap();
+        let message = report["diagnostics"][0]["message"].as_str().unwrap();
+        assert!(!message.is_empty());
+        assert_eq!(
+            report,
+            serde_json::json!({"version":1,"file":file,"diagnostics":[{
+                "code":"read_error", "message":message, "byte_start":null, "byte_end":null,
+                "line":null, "column":null
+            }]})
+        );
+    }
+    check_cmd(&dir)
+        .arg("missing")
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(predicate::str::contains("missing"));
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn check_usage_and_script_argument_boundaries() {
+    let (dir, _, _) = write_temp_script(
+        "args",
+        r#"(print (= (script-args) (list "--check" "--format" "json")))"#,
+    );
+    for args in [
+        vec!["--check"],
+        vec!["--check", "args.lisp", "extra"],
+        vec!["--check", "args.lisp", "--format", "xml"],
+        vec!["--format", "json"],
+        vec!["--check", "args.lisp", "--explain-jit"],
+        vec!["--explain-jit", "--check", "args.lisp"],
+    ] {
+        dlisp_cmd()
+            .current_dir(dir.path())
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .args(args)
+            .assert()
+            .code(2)
+            .stdout("");
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    for prefix in [vec![], vec!["--explain-jit"]] {
+        dlisp_cmd()
+            .current_dir(dir.path())
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .args(prefix)
+            .args(["args.lisp", "--check", "--format", "json"])
+            .assert()
+            .success()
+            .stdout("true\n")
+            .stderr("");
+    }
+    fs::write(dir.path().join("--check"), "(print 17)").unwrap();
+    dlisp_cmd()
+        .current_dir(dir.path())
+        .env("XDG_STATE_HOME", dir.path().join("state"))
+        .args(["--", "--check"])
+        .assert()
+        .success()
+        .stdout("17\n")
+        .stderr("");
+    dlisp_cmd()
+        .args(["help", "compile"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--release"));
+}

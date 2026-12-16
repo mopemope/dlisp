@@ -1,3 +1,4 @@
+mod check;
 mod compile;
 mod config;
 mod repl;
@@ -23,7 +24,7 @@ use tracing::info;
 #[command(
     version,
     args_conflicts_with_subcommands = true,
-    override_usage = "dlisp [--explain-jit] [FILE [[--] ARG...]]\n       dlisp <COMMAND>"
+    override_usage = "dlisp [--explain-jit] [FILE [[--] ARG...]]\n       dlisp --check FILE [--format text|json]\n       dlisp <COMMAND>"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -32,6 +33,14 @@ struct Cli {
     /// Optional script file to execute if no subcommand is given
     #[arg(required = false)]
     file: Option<PathBuf>,
+
+    /// Parse one UTF-8 file without executing it
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["file", "explain_jit"])]
+    check: Option<PathBuf>,
+
+    /// Syntax check output format (default: text)
+    #[arg(long, value_enum, requires = "check")]
+    format: Option<check::Format>,
 
     /// Report final JIT compilation results and interpreter fallbacks on stderr
     #[arg(long, requires = "file")]
@@ -84,9 +93,15 @@ fn parse_cli() -> (Cli, Vec<OsString>) {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
-    let _guard = setup_logging();
-
     let (args, script_args) = parse_cli();
+    if let Some(file) = args.check {
+        if !check::run(&file, args.format.unwrap_or(check::Format::Text)) {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
+    let _guard = setup_logging();
 
     if let Some(cmd) = args.command {
         match cmd {
