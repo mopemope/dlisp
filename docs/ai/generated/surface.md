@@ -14,10 +14,12 @@
 - `dotimes`
 - `eval`
 - `every`
+- `export`
 - `filter`
 - `find`
 - `for-each`
 - `if`
+- `import`
 - `lambda`
 - `let`
 - `let*`

@@ -197,6 +197,17 @@ impl Interpreter {
         val: Value,
         env: &mut Rc<RefCell<Environment>>,
     ) -> Result<Value, EvalFailure> {
+        // Only a literal entry form may introduce a module boundary. Nested
+        // and macro-generated declarations are rejected during expansion.
+        if self.walk_depth.get() == 1
+            && env.borrow().parent.is_none()
+            && let Some(args) = crate::forms::modules::import_args(&val)
+        {
+            return Ok(self
+                .eval_special_form("import", args, env)
+                .await?
+                .unwrap_or(Value::Nil));
+        }
         // Expand macros first
         let expanded = self.expand(val, env).await?;
 
@@ -299,8 +310,15 @@ impl Interpreter {
                 }
 
                 if let Value::Symbol(ref s) = list[0] {
+                    env.borrow()
+                        .with_imports(|imports| imports.validate(s, &list[1..]))?;
                     // Check for special forms that need custom expansion handling
                     match s.as_str() {
+                        "import" | "export" => {
+                            return Err(
+                                format!("{s} requires a literal top-level declaration").into()
+                            );
+                        }
                         "quote" => return Ok(val),
                         "let" | "let*" => {
                             // Only expand initializers and the body, never binding names.
@@ -432,6 +450,18 @@ impl Interpreter {
                     new_map.insert(k_expanded, v_expanded);
                 }
                 Ok(Value::Map(new_map))
+            }
+            Value::Symbol(ref name)
+                if name.contains('/')
+                    && env.borrow().with_imports(|imports| imports.reserved(name)) =>
+            {
+                if !env
+                    .borrow()
+                    .with_imports(|imports| imports.published.contains(name))
+                {
+                    return Err(format!("name is not exported: {name}").into());
+                }
+                Ok(val)
             }
             _ => Ok(val),
         }

@@ -12,7 +12,7 @@ Registered in the evaluator registry.
 - `and` — core/src/forms/registry.rs:609
 - `apply` — core/src/forms/registry.rs:623
 - `cond` — core/src/forms/registry.rs:608
-- `defmacro` — core/src/interpreter.rs:217
+- `defmacro` — core/src/interpreter.rs:228
 - `defun` — core/src/forms/registry.rs:597
 - `defvar` — core/src/forms/registry.rs:603
 - `do` — core/src/forms/registry.rs:607
@@ -20,10 +20,12 @@ Registered in the evaluator registry.
 - `dotimes` — core/src/forms/registry.rs:629
 - `eval` — core/src/forms/registry.rs:622
 - `every` — core/src/forms/registry.rs:615
+- `export` — core/src/forms/registry.rs:635
 - `filter` — core/src/forms/registry.rs:612
 - `find` — core/src/forms/registry.rs:616
 - `for-each` — core/src/forms/registry.rs:617
 - `if` — core/src/forms/registry.rs:598
+- `import` — core/src/forms/registry.rs:634
 - `lambda` — core/src/forms/registry.rs:602
 - `let` — core/src/forms/registry.rs:599
 - `let*` — core/src/forms/registry.rs:600
@@ -43,8 +45,8 @@ Registered in the evaluator registry.
 - `setq` — core/src/forms/registry.rs:605
 - `some` — core/src/forms/registry.rs:614
 - `spawn` — core/src/forms/registry.rs:601
-- `throw` — core/src/forms/registry.rs:635
-- `try` — core/src/forms/registry.rs:634
+- `throw` — core/src/forms/registry.rs:637
+- `try` — core/src/forms/registry.rs:636
 - `unless` — core/src/forms/registry.rs:628
 - `update` — core/src/forms/registry.rs:619
 - `when` — core/src/forms/registry.rs:627

@@ -22,6 +22,7 @@
 
 評価と適用:
 - `eval`, `apply`, `quote`, `macroexpand`, `load`, `require`
+- `import`, `export`（実験的な[ローカルモジュール](spec.md#ローカルモジュール実験機能)）
 - `quote` の糖衣構文と改行の扱いは [言語仕様](spec.md#評価補助とメタプログラミング) を参照
 
 高階操作:

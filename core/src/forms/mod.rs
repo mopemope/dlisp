@@ -15,6 +15,7 @@ pub mod let_star;
 pub mod load;
 pub mod loop_expr;
 pub mod macroexpand;
+pub(crate) mod modules;
 pub mod progn;
 pub mod quote;
 pub mod registry;

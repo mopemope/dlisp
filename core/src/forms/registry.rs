@@ -631,6 +631,8 @@ pub fn standard_registry() -> FormRegistry {
     reg.register("macroexpand", MacroExpandForm);
     reg.register("load", LoadForm);
     reg.register("require", RequireForm);
+    reg.register("import", crate::forms::modules::ImportForm);
+    reg.register("export", crate::forms::modules::ExportForm);
     reg.register("try", TryCatchForm);
     reg.register("throw", ThrowForm);
     reg

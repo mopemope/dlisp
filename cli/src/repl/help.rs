@@ -84,7 +84,15 @@ impl ReplHelper {
         let expands_macro = matches!(binding, Some(Value::Macro { .. }))
             && !matches!(
                 name,
-                "quote" | "backquote" | "let" | "let*" | "defun" | "defmacro" | "lambda"
+                "quote"
+                    | "backquote"
+                    | "let"
+                    | "let*"
+                    | "defun"
+                    | "defmacro"
+                    | "lambda"
+                    | "import"
+                    | "export"
             );
         if self.forms.contains(name) && !expands_macro {
             return signature("special form", name, usage(name));
@@ -148,6 +156,8 @@ fn usage(name: &str) -> &'static str {
         "load" | "read-file" | "delete-file" | "file-exists?" | "is-dir?" | "is-file?"
         | "set-cwd" | "list-dir" => "path",
         "require" => "module",
+        "import" => r#""local-file" :as alias"#,
+        "export" => "name ...",
         "map" | "map-indexed" | "for-each" => "f coll",
         "filter" | "some" | "every" | "find" => "predicate coll",
         "reduce" => "f init coll",

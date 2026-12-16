@@ -1551,3 +1551,158 @@ fn overwritten_map_value_still_checks_nul_in_compiled_strings() {
         .stderr(predicate::str::contains("string literal contains NUL"));
     assert!(!output.exists());
 }
+
+#[test]
+fn local_imports_bundle_nested_dependencies_once_without_compile_time_effects() {
+    let (dir, script, binary) = write_temp_script(
+        "entry",
+        r#"
+        (import "./sub/left.lisp" :as left)
+        (import "./sub/right.lisp" :as right)
+        (import "./sub/../shared.lisp" :as common)
+        (defvar + (lambda (x y) 99))
+        (defun hidden () 99)
+        (defun main () (print [(left/value) (right/value) common/n (hidden)]))"#,
+    );
+    let cwd = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("sub")).unwrap();
+    fs::write(
+        dir.path().join("shared.lisp"),
+        r#"(print "init") (defvar n 20) (export n)"#,
+    )
+    .unwrap();
+    for (file, delta) in [("left", 1), ("right", 2)] {
+        fs::write(
+            dir.path().join(format!("sub/{file}.lisp")),
+            format!(
+                r#"
+        (import "../shared.lisp" :as shared)
+        (defun hidden () (+ shared/n {delta}))
+        (defun value () (hidden)) (export value)"#
+            ),
+        )
+        .unwrap();
+    }
+    let expected = "init\n[21 22 20 99]\n";
+    dlisp_cmd()
+        .current_dir(cwd.path())
+        .arg("--explain-jit")
+        .arg(&script)
+        .assert()
+        .success()
+        .stdout(expected)
+        .stderr(
+            predicate::str::contains("JIT main: compiled")
+                .and(predicate::str::contains("interpreter boundary").not()),
+        );
+    dlisp_cmd()
+        .current_dir(cwd.path())
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&binary)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("init\n").not());
+    fs::remove_dir_all(dir.path().join("sub")).unwrap();
+    fs::remove_file(dir.path().join("shared.lisp")).unwrap();
+    fs::remove_file(script).unwrap();
+    Command::new(binary)
+        .current_dir(cwd.path())
+        .assert()
+        .success()
+        .stdout(expected);
+}
+
+#[test]
+fn local_imports_reject_dynamic_paths_private_calls_and_cycles() {
+    let (dir, script, binary) = write_temp_script("entry", "");
+    for (src, module, reason) in [
+        (r#"(import (str "m.lisp") :as m)"#, "", "import"),
+        (
+            r#"(defun main () (print (m/add 1))) (import "m.lisp" :as m)"#,
+            "(defun add (x) (+ x 1)) (export add)",
+            "used before import",
+        ),
+        (
+            r#"(print (m/add 1)) (import "m.lisp" :as m)"#,
+            "(defun add (x) (+ x 1)) (export add)",
+            "m/add",
+        ),
+        (
+            r#"(import "m.lisp" :as m)"#,
+            r#"(defun bad (load) (load "x.lisp")) (export bad)"#,
+            "load",
+        ),
+        (r#"(defun run () (import "m.lisp" :as m))"#, "", "top-level"),
+        (
+            r#"(import "m.lisp" :as m) (print (m/private))"#,
+            "(defun private () 0) (defvar n 1) (export n)",
+            "m/private",
+        ),
+        (
+            r#"(import "m.lisp" :as m)"#,
+            r#"(import "./m.lisp" :as x) (export bad)"#,
+            "import cycle",
+        ),
+        (
+            r#"(import "m.lisp" :as m)"#,
+            r#"(load "x.lisp") (defvar n 1) (export n)"#,
+            "load",
+        ),
+        (
+            r#"(defvar m 3) (import "m.lisp" :as m)"#,
+            "(defvar n 1) (export n)",
+            "alias conflict",
+        ),
+    ] {
+        fs::write(&script, src).unwrap();
+        fs::write(dir.path().join("m.lisp"), module).unwrap();
+        for compile in [true, false] {
+            let mut cmd = dlisp_cmd();
+            if compile {
+                cmd.arg("compile").arg("-o").arg(&binary);
+            }
+            cmd.arg(&script)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains(reason));
+            assert!(!binary.exists());
+        }
+    }
+}
+
+#[test]
+fn local_imports_ignore_unrelated_local_parameters_and_redefined_builtins() {
+    let (dir, script, binary) = write_temp_script(
+        "entry",
+        r#"
+        (defun + (x y) 99)
+        (defun identity (m/add) m/add)
+        (import "m.lisp" :as m)
+        (defun main () (print (identity (m/add 1))))"#,
+    );
+    fs::write(
+        dir.path().join("m.lisp"),
+        "(defun add (x) (+ x 1)) (export add)",
+    )
+    .unwrap();
+    dlisp_cmd()
+        .arg("--explain-jit")
+        .arg(&script)
+        .assert()
+        .success()
+        .stdout("2\n")
+        .stderr(
+            predicate::str::contains("JIT main: compiled")
+                .and(predicate::str::contains("interpreter boundary").not()),
+        );
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&binary)
+        .assert()
+        .success();
+    Command::new(binary).assert().success().stdout("2\n");
+}
