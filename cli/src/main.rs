@@ -10,11 +10,10 @@ static TEST_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 use clap::{Parser, Subcommand};
 use config::setup_logging;
-use dlisp_core::ast::Value;
 use dlisp_core::builtins::sys::init_script_args;
 use dlisp_core::forms::require::normalize_source_dir;
 use dlisp_core::interpreter::{default_env, Interpreter};
-use dlisp_core::parser::diagnostics::parse_with_diagnostics;
+use dlisp_core::parser::diagnostics::parse_located_with_diagnostics;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::{env, fs};
@@ -131,7 +130,7 @@ async fn main() -> anyhow::Result<()> {
                         .push_source_dir(normalize_source_dir(parent));
                 }
                 let mut interpreter = Interpreter::new();
-                match parse_with_diagnostics(file.display(), &content) {
+                match parse_located_with_diagnostics(file.display(), &content) {
                     Ok(vals) => {
                         let report_jit = args.explain_jit.then(|| interpreter.explain_script_jit());
                         let explain = || {
@@ -140,24 +139,23 @@ async fn main() -> anyhow::Result<()> {
                             }
                         };
                         for val in vals {
-                            if let Err(e) = interpreter.eval(val, &mut env).await {
-                                eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                            if let Err(e) = interpreter.eval_located(val, &mut env).await {
+                                eprintln!(
+                                    "{}",
+                                    e.diagnostic("Error", interpreter.last_error.as_ref())
+                                );
                                 explain();
                                 std::process::exit(1);
                             }
                         }
 
-                        // Check for main entry point
-                        let main_val = env.borrow().get("main");
-                        if let Some(main_val) = main_val {
-                            if let Value::UserFunc { .. } = main_val {
-                                if let Err(e) = interpreter.apply(main_val, vec![], &mut env).await
-                                {
-                                    eprintln!("\x1b[31mError in main:\x1b[0m {}", e);
-                                    explain();
-                                    std::process::exit(1);
-                                }
-                            }
+                        if let Err(e) = interpreter.run_main(&mut env).await {
+                            eprintln!(
+                                "{}",
+                                e.diagnostic("Error in main", interpreter.last_error.as_ref())
+                            );
+                            explain();
+                            std::process::exit(1);
                         }
 
                         explain();

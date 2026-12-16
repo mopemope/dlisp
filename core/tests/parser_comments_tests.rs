@@ -60,3 +60,25 @@ fn test_comments_in_empty_collections() {
         );
     }
 }
+
+#[test]
+fn located_forms_share_one_snapshot_and_keep_byte_ranges_outside_values() {
+    use dlisp_core::parser::parse_with_source;
+    let input = "; 猫\r\n  (print 1) ; first\n' ; prefix\n  猫 ; trailing\n  (print 1)";
+    let forms = parse_with_source("<repl>", input).unwrap();
+    let plain = parse(input).unwrap();
+    assert_eq!(forms.len(), 3);
+    for ((form, expected), text) in
+        forms
+            .iter()
+            .zip(plain)
+            .zip(["(print 1)", "' ; prefix\n  猫", "(print 1)"])
+    {
+        assert_eq!(form.value, expected);
+        assert_eq!(&input[form.span.range.clone()], text);
+        assert_eq!(form.span.source_id, forms[0].span.source_id);
+    }
+    assert_ne!(forms[0].span.range, forms[2].span.range);
+    let next = parse_with_source("<repl>", input).unwrap();
+    assert_ne!(forms[0].span.source_id, next[0].span.source_id);
+}

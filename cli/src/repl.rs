@@ -2,7 +2,7 @@ use crate::config::get_history_path;
 use chumsky::error::RichReason;
 use dlisp_core::interpreter::{default_env, Interpreter};
 use dlisp_core::parser::diagnostics::format_parse_errors;
-use dlisp_core::parser::parse;
+use dlisp_core::parser::{parse, parse_with_source};
 use rustyline::error::ReadlineError;
 use rustyline::DefaultEditor;
 
@@ -34,13 +34,16 @@ pub async fn run_repl() -> anyhow::Result<()> {
                 }
                 pending.push_str(&line);
 
-                match parse(&pending) {
+                match parse_with_source("<repl>", &pending) {
                     Ok(vals) => {
                         rl.add_history_entry(pending.as_str())?;
                         for val in vals {
-                            match interpreter.eval(val, &mut env.clone()).await {
+                            match interpreter.eval_located(val, &mut env.clone()).await {
                                 Ok(res) => println!("=> {}", res),
-                                Err(e) => println!("Error: {}", e),
+                                Err(e) => eprintln!(
+                                    "{}",
+                                    e.diagnostic("Error", interpreter.last_error.as_ref())
+                                ),
                             }
                         }
                     }

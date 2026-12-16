@@ -366,7 +366,7 @@ fn retry_pending_jit_functions(
     explanation: Option<(&JitExplanation, &FormRegistry)>,
     env: &mut Rc<RefCell<Environment>>,
 ) {
-    let candidates: Vec<(crate::ast::FuncDef, Option<Rc<RefCell<Environment>>>)> = {
+    let candidates: Vec<crate::ast::FuncDef> = {
         let borrowed = env.borrow();
         borrowed
             .values
@@ -377,11 +377,8 @@ fn retry_pending_jit_functions(
                     rest_param,
                     body,
                     jit_code: None,
-                    env,
-                } => Some((
-                    (name.clone(), args.clone(), rest_param.clone(), body.clone()),
-                    env.clone(),
-                )),
+                    ..
+                } => Some((name.clone(), args.clone(), rest_param.clone(), body.clone())),
                 _ => None,
             })
             .collect()
@@ -396,13 +393,13 @@ fn retry_pending_jit_functions(
     // panicking at finalize time.
     let mut selected: HashSet<String> = candidates
         .iter()
-        .map(|((name, _, _, _), _)| name.clone())
+        .map(|(name, _, _, _)| name.clone())
         .collect();
     loop {
         let borrowed = env.borrow();
         let next: HashSet<String> = candidates
             .iter()
-            .filter(|((name, args, rest_param, body), _)| {
+            .filter(|(name, args, rest_param, body)| {
                 if !selected.contains(name) {
                     return false;
                 }
@@ -427,7 +424,7 @@ fn retry_pending_jit_functions(
                     true
                 }
             })
-            .map(|((name, _, _, _), _)| name.clone())
+            .map(|(name, _, _, _)| name.clone())
             .collect();
         drop(borrowed);
         if next == selected {
@@ -436,16 +433,14 @@ fn retry_pending_jit_functions(
         selected = next;
     }
 
-    let compilable: Vec<_> = candidates
+    let defs: Vec<_> = candidates
         .into_iter()
-        .filter(|((name, _, _, _), _)| selected.contains(name))
+        .filter(|(name, _, _, _)| selected.contains(name))
         .collect();
 
-    for ((name, args, rest_param, _), _) in &compilable {
+    for (name, args, rest_param, _) in &defs {
         jit.register_signature(name, args, rest_param.clone());
     }
-
-    let defs: Vec<_> = compilable.iter().map(|(def, _)| def.clone()).collect();
 
     let compiled = match jit.compile_batch_with_rest(&defs) {
         Ok(compiled) => compiled,
@@ -463,21 +458,11 @@ fn retry_pending_jit_functions(
             return;
         }
     };
+    // Retrying compilation does not rebind the function. Preserve the
+    // captured environment and any source spans recorded for this binding.
     for (name, code_ptr) in &compiled {
-        if let Some(((name, args, rest_param, body), captured_env)) = compilable
-            .iter()
-            .find(|((candidate_name, _, _, _), _)| candidate_name == name)
-        {
-            env.borrow_mut().set(
-                name.clone(),
-                Value::UserFunc {
-                    args: args.clone(),
-                    rest_param: rest_param.clone(),
-                    body: body.clone(),
-                    jit_code: Some(*code_ptr as usize),
-                    env: captured_env.clone(),
-                },
-            );
+        if let Some(Value::UserFunc { jit_code, .. }) = env.borrow_mut().values.get_mut(name) {
+            *jit_code = Some(*code_ptr as usize);
         }
     }
     closure_returns::record(

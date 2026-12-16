@@ -1,4 +1,5 @@
 use crate::ast::Value;
+use crate::parser::SourceSpan;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -10,6 +11,8 @@ pub struct Environment {
     pub values: HashMap<String, Value>,
     pub loaded_modules: HashSet<String>,
     pub source_dirs: Vec<PathBuf>,
+    // Only literal defun bindings have reliable body locations.
+    pub(crate) function_sources: HashMap<String, Rc<[SourceSpan]>>,
 }
 
 impl Environment {
@@ -19,6 +22,7 @@ impl Environment {
             values: HashMap::new(),
             loaded_modules: HashSet::new(),
             source_dirs: Vec::new(),
+            function_sources: HashMap::new(),
         }
     }
 
@@ -32,13 +36,21 @@ impl Environment {
         }
     }
 
+    pub(crate) fn function_source(&self, name: &str) -> Option<Rc<[SourceSpan]>> {
+        if self.values.contains_key(name) {
+            return self.function_sources.get(name).cloned();
+        }
+        self.parent.as_ref()?.borrow().function_source(name)
+    }
+
     pub fn set(&mut self, name: String, value: Value) {
+        self.function_sources.remove(&name);
         self.values.insert(name, value);
     }
 
     pub fn assign(&mut self, name: &str, value: Value) -> Result<(), String> {
         if self.values.contains_key(name) {
-            self.values.insert(name.to_string(), value);
+            self.set(name.to_string(), value);
             Ok(())
         } else if let Some(parent) = &self.parent {
             parent.borrow_mut().assign(name, value)

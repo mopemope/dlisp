@@ -1,4 +1,4 @@
-use super::parse;
+use super::{LocatedForm, parse, parse_with_source};
 use crate::ast::Value;
 use chumsky::error::Rich;
 use std::fmt::Display;
@@ -9,6 +9,14 @@ pub fn parse_with_diagnostics(
     source: &str,
 ) -> Result<Vec<Value>, String> {
     parse(source).map_err(|errors| format_parse_errors(source_name, source, &errors))
+}
+
+pub fn parse_located_with_diagnostics(
+    source_name: impl Display,
+    source: &str,
+) -> Result<Vec<LocatedForm>, String> {
+    let name = source_name.to_string();
+    parse_with_source(&name, source).map_err(|errors| format_parse_errors(name, source, &errors))
 }
 
 /// One-based line and Unicode scalar column at a parser byte boundary.
@@ -28,26 +36,33 @@ pub fn format_parse_errors(
     errors
         .iter()
         .map(|error| {
-            let offset = error.span().start;
-            let (line, column) = line_column(source, offset);
-            let line_start = source[..offset].rfind('\n').map_or(0, |pos| pos + 1);
-            let source_line = match source[line_start..].split_once('\n') {
-                Some((line, _)) => line.strip_suffix('\r').unwrap_or(line),
-                None => &source[line_start..],
-            };
-            let prefix = &source_line[..(offset - line_start).min(source_line.len())];
-            let caret = escape_controls(prefix, true)
-                .split('\t')
-                .map(|part| " ".repeat(part.width()))
-                .collect::<Vec<_>>()
-                .join("\t");
-            let source_line = escape_controls(source_line, true);
             let reason = escape_controls(&error.reason().to_string(), false);
-
-            format!("{source_name}:{line}:{column}: Parse Error: {reason}\n{source_line}\n{caret}^")
+            format_at(
+                &source_name,
+                source,
+                error.span().start,
+                &format!("Parse Error: {reason}"),
+            )
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+pub(crate) fn format_at(source_name: &str, source: &str, offset: usize, message: &str) -> String {
+    let (line, column) = line_column(source, offset);
+    let line_start = source[..offset].rfind('\n').map_or(0, |pos| pos + 1);
+    let source_line = match source[line_start..].split_once('\n') {
+        Some((line, _)) => line.strip_suffix('\r').unwrap_or(line),
+        None => &source[line_start..],
+    };
+    let prefix = &source_line[..(offset - line_start).min(source_line.len())];
+    let caret = escape_controls(prefix, true)
+        .split('\t')
+        .map(|part| " ".repeat(part.width()))
+        .collect::<Vec<_>>()
+        .join("\t");
+    let source_line = escape_controls(source_line, true);
+    format!("{source_name}:{line}:{column}: {message}\n{source_line}\n{caret}^")
 }
 
 /// Keep filenames on one line in terminal diagnostics.
@@ -55,7 +70,7 @@ pub fn escape_source_name(source_name: impl Display) -> String {
     escape_controls(&source_name.to_string(), false)
 }
 
-fn escape_controls(text: &str, preserve_tabs: bool) -> String {
+pub(crate) fn escape_controls(text: &str, preserve_tabs: bool) -> String {
     let mut escaped = String::with_capacity(text.len());
     for ch in text.chars() {
         // Escape line separators and directional controls as well as control codes.
