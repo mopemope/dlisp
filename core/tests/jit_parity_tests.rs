@@ -383,6 +383,32 @@ async fn test_jit_dotimes_loop() {
 }
 
 #[tokio::test]
+async fn dotimes_assignment_does_not_change_the_iteration_count() {
+    let mut env = default_env();
+    let mut interpreter = Interpreter::new();
+    let source = "(defun probe ()
+                     (let ((sum 0))
+                       (dotimes (i 3)
+                         (setq sum (+ sum i))
+                         (setq i 10)
+                         (setq sum (+ sum i)))
+                       sum))";
+    let form = parse(source).unwrap().remove(0);
+    interpreter.eval(form, &mut env).await.unwrap();
+    let Some(Value::UserFunc {
+        jit_code: Some(_), ..
+    }) = env.borrow().get("probe")
+    else {
+        panic!("probe must compile");
+    };
+    let call = parse("(probe)").unwrap().remove(0);
+    assert_eq!(
+        interpreter.eval(call, &mut env).await.unwrap(),
+        Value::Integer(33)
+    );
+}
+
+#[tokio::test]
 async fn test_jit_dolist_loop() {
     // Lists and vectors iterate identically
     assert_eq!(
@@ -1173,6 +1199,16 @@ async fn test_closure_return_dependencies_in_control_flow() {
         ),
         ("loop-empty", "(loop () x)", "(make-probe counter)"),
         ("loop-init", "(loop (z x) z)", "(make-probe counter)"),
+        (
+            "loop-captured-write",
+            "(loop [i 1] (let ((write (lambda () (setq i (lambda () 7))))) (write) i))",
+            "(make-probe counter)",
+        ),
+        (
+            "captured-write-argument",
+            "(let ((i nil)) (let ((write (lambda (v) (setq i v)))) (write x) i))",
+            "(make-probe counter)",
+        ),
         (
             "loop-recur",
             "(loop [z nil] (if z z (recur x)))",

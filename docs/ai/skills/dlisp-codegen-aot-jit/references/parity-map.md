@@ -194,9 +194,6 @@ Arithmetic, IO, and `nth` errors are catchable on all paths. Some other builtins
 still differ from the interpreter in their failure mode:
 - `(car x)` / `(cdr x)` on non-lists: interpreter errors; compiled code
   returns nil.
-- `(dotimes (k n))` with a negative `n`: interpreter errors; compiled code
-  runs zero iterations. A non-integer count aborts via the comparison FFI
-  (interpreter raises a catchable error).
 - Concurrent `spawn` output: compiled tasks run on OS threads, so stdout
   writes can interleave between the text and its newline. The interpreter's
   cooperative scheduler keeps each `(print ...)` atomic. Line content is
@@ -232,6 +229,9 @@ live in `core/tests/jit_parity_tests.rs`,
 - Vector and map literals propagate exceptions from their elements or entries.
   `list` evaluates arguments left to right and stops at the first exception
 - `dlisp_vector_to_list`: vector→list normalization used by `dolist`
+- `dotimes`: evaluates the count once and checks it with `dlisp_require_dotimes_count`
+  before comparing integers. Invalid counts raise catchable errors. Assignment to
+  the local variable leaves the iteration counter unchanged.
 - `dolist`: evaluates its collection once, accepts lists, vectors, and nil,
   and raises a catchable error for other input types before entering the body.
 - Vector literal lowering no longer reads a result from the void-returning

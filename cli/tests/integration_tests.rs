@@ -532,6 +532,64 @@ fn compile_preserves_source_when_output_aliases_it() {
 }
 
 #[test]
+fn compile_preserves_transitive_module_sources_and_aliases() {
+    for (entry, middle, leaf) in [
+        (
+            r#"(import "lib/middle.lisp" :as m) (print m/n)"#,
+            r#"(import "../program" :as dep) (defvar n 42) (export n)"#,
+            "(defvar x 1) (export x)",
+        ),
+        (
+            r#"(require "./lib/middle.lisp") (print (f))"#,
+            r#"(require "../program")"#,
+            "(defun f () 42)",
+        ),
+    ] {
+        let (dir, script, default_output) = write_temp_script("program", entry);
+        fs::create_dir(dir.path().join("lib")).unwrap();
+        let direct = dir.path().join("lib/middle.lisp");
+        let alias = dir.path().join("alias");
+        fs::write(&direct, middle).unwrap();
+        fs::write(&default_output, leaf).unwrap();
+        fs::hard_link(&default_output, &alias).unwrap();
+        for output in [None, Some(&alias), Some(&direct)] {
+            let mut cmd = dlisp_cmd();
+            cmd.current_dir(dir.path()).arg("compile").arg(&script);
+            if let Some(path) = output {
+                cmd.arg("-o").arg(path);
+            }
+            cmd.assert()
+                .code(1)
+                .stderr(predicate::str::contains("same file"));
+            assert_eq!(fs::read_to_string(&direct).unwrap(), middle);
+            assert_eq!(fs::read_to_string(&default_output).unwrap(), leaf);
+            assert_eq!(fs::read_to_string(&alias).unwrap(), leaf);
+        }
+    }
+}
+
+#[test]
+fn compile_preserves_sources_read_during_macro_expansion() {
+    for op in ["require", "load"] {
+        let (dir, script, _) = write_temp_script(
+            "entry",
+            &format!(r#"(defmacro number () ({op} "./dep.lisp")) (print (number))"#),
+        );
+        let dep = dir.path().join("dep.lisp");
+        fs::write(&dep, "42").unwrap();
+        dlisp_cmd()
+            .arg("compile")
+            .arg(&script)
+            .arg("-o")
+            .arg(&dep)
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("same file"));
+        assert_eq!(fs::read_to_string(dep).unwrap(), "42");
+    }
+}
+
+#[test]
 fn compile_preserves_existing_files_if_link_fails() {
     let (dir, script, _) = write_temp_script("broken", "(print 42)");
     let object = script.with_extension("o");
@@ -838,6 +896,35 @@ fn test_compile_supports_vector_literals_and_collection_parity() {
         .stdout(predicate::str::contains("6"))
         .stdout(predicate::str::contains("true"))
         .stdout(predicate::str::contains("8"));
+}
+
+#[test]
+fn spawn_argument_effects_are_visible_to_the_jit_return_check() {
+    let (_dir, script, binary) = write_temp_script(
+        "spawn_return",
+        r#"(defun sink (value) 0)
+           (defun assigned ()
+             (let ((x nil)) (spawn sink (setq x (lambda () 7))) x))
+           (defun thrown ()
+             (try (spawn sink (throw (lambda () 8))) (catch e (error-value e))))
+           (let ((f (assigned)) (g (thrown))) (print (f)) (print (g)))"#,
+    );
+    let expected = "7\n8\n";
+    dlisp_cmd()
+        .arg("--explain-jit")
+        .arg(&script)
+        .assert()
+        .success()
+        .stdout(expected)
+        .stderr(predicate::str::contains("interpreter boundary: closure-bearing return").count(2));
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&binary)
+        .assert()
+        .success();
+    Command::new(binary).assert().success().stdout(expected);
 }
 
 #[test]
@@ -1670,6 +1757,181 @@ fn local_imports_reject_dynamic_paths_private_calls_and_cycles() {
             assert!(!binary.exists());
         }
     }
+}
+
+#[test]
+fn local_imports_enforce_declaration_order_inside_dependencies() {
+    let (dir, script, binary) = write_temp_script("entry", r#"(import "m.lisp" :as m)"#);
+    fs::write(
+        dir.path().join("dep.lisp"),
+        r#"(print "init") (defvar n 7) (defun add (x) (+ n x)) (export n add)"#,
+    )
+    .unwrap();
+    for early in [
+        "(defun f () (d/add 1))",
+        "(print d/n)",
+        "(let ((d/n 1) (x d/n)) x)",
+    ] {
+        fs::write(
+            dir.path().join("m.lisp"),
+            format!(r#"{early} (import "dep.lisp" :as d) (defvar ok 1) (export ok)"#),
+        )
+        .unwrap();
+        for args in [
+            &["--modules", "--check"][..],
+            &[],
+            &["compile", "-o", binary.to_str().unwrap()],
+        ] {
+            dlisp_cmd()
+                .args(args)
+                .arg(&script)
+                .assert()
+                .code(1)
+                .stdout("")
+                .stderr(
+                    predicate::str::contains("m.lisp")
+                        .and(predicate::str::contains("used before import")),
+                );
+        }
+        assert!(!binary.exists());
+    }
+}
+
+#[test]
+fn local_imports_reject_writes_before_expanding_their_values() {
+    let (dir, script, _) = write_temp_script("entry", "");
+    fs::write(dir.path().join("m.lisp"), "(defvar n 7) (export n)").unwrap();
+    for expr in [
+        "(setq m/n (side))",
+        "(defun f () (setq m/n (side)))",
+        "(let ((m/n (setq m/n (side)))) m/n)",
+    ] {
+        fs::write(
+            &script,
+            format!(
+                r#"
+            (import "m.lisp" :as m)
+            (defmacro side () (write-file "ran" "yes") 42)
+            {expr}"#
+            ),
+        )
+        .unwrap();
+        for compile in [false, true] {
+            let mut cmd = dlisp_cmd();
+            if compile {
+                cmd.arg("compile");
+            }
+            cmd.current_dir(dir.path())
+                .arg(&script)
+                .assert()
+                .code(1)
+                .stderr(predicate::str::contains("cannot redefine imported name"));
+            assert!(!dir.path().join("ran").exists(), "{expr}");
+        }
+    }
+}
+
+#[test]
+fn local_imports_validate_bindings_after_macro_expansion() {
+    let (dir, script, binary) = write_temp_script("entry", "");
+    fs::write(dir.path().join("dep.lisp"), "(defvar n 7) (export n)").unwrap();
+    let import = r#"(import "dep.lisp" :as d)"#;
+    for forbidden in [
+        "(defmacro bind (a b c) '(x 2)) (loop (bind 1 d/n 2) (setq d/n 55))",
+        "(defmacro catch (a b) '(setq d/n 55)) (try (catch d/n 0))",
+    ] {
+        fs::write(&script, format!("{import} {forbidden}")).unwrap();
+        for compile in [true, false] {
+            let mut cmd = dlisp_cmd();
+            if compile {
+                cmd.arg("compile").arg("-o").arg(&binary);
+            }
+            cmd.arg(&script)
+                .assert()
+                .code(1)
+                .stderr(predicate::str::contains("cannot redefine imported name"));
+            assert!(!binary.exists());
+        }
+    }
+    fs::write(
+        &script,
+        format!(
+            "{import}
+        (defmacro bind () '(d/n 2))
+        (defmacro handler () '(catch d/n (setq d/n 55)))
+        (defmacro local-name () 'd/n)
+        (defun main ()
+          (print (loop (bind) (setq d/n 11)))
+          (print (try (throw 7) (handler)))
+          (print (try (throw 7) (catch (local-name) (setq d/n 22))))
+          (print (let* ((bind) (v (setq d/n 33))) v))
+          (print d/n))"
+        ),
+    )
+    .unwrap();
+    let expected = "11\n55\n22\n33\n7\n";
+    dlisp_cmd()
+        .arg("--explain-jit")
+        .arg(&script)
+        .assert()
+        .success()
+        .stdout(expected)
+        .stderr(predicate::str::contains("JIT main: compiled"));
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&binary)
+        .assert()
+        .success();
+    Command::new(binary).assert().success().stdout(expected);
+}
+
+#[test]
+fn local_imports_respect_qualified_lexical_bindings() {
+    let (dir, script, binary) = write_temp_script(
+        "entry",
+        r#"(import "m.lisp" :as m)
+           (defmacro with-local (x body) `(let ((,x 9)) ,body))
+           (defun main ()
+             (with-local m/n (progn (setq m/n (+ m/n 1)) (print (m/f m/n))))
+             (print m/n))"#,
+    );
+    fs::write(dir.path().join("dep.lisp"), "(defvar n 7) (export n)").unwrap();
+    fs::write(
+        dir.path().join("m.lisp"),
+        r#"(defun local (d/n) d/n)
+           (defun earlier () (let* ((d/n 2) (x d/n)) x))
+           (defun quoted () 'd/n)
+           (import "dep.lisp" :as d)
+           (defun f (x) (let ((d/n x) (old d/n)) [(local d/n) old (earlier) (quoted)]))
+           (defvar n 42) (export f n)"#,
+    )
+    .unwrap();
+    dlisp_cmd()
+        .args(["--modules", "--check"])
+        .arg(&script)
+        .assert()
+        .success();
+    let expected = "[10 7 2 d/n]\n42\n";
+    dlisp_cmd()
+        .arg("--explain-jit")
+        .arg(&script)
+        .assert()
+        .success()
+        .stdout(expected)
+        .stderr(
+            predicate::str::contains("JIT main: compiled")
+                .and(predicate::str::contains("interpreter boundary").not()),
+        );
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&binary)
+        .assert()
+        .success();
+    Command::new(binary).assert().success().stdout(expected);
 }
 
 #[test]

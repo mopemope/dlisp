@@ -291,8 +291,27 @@ impl Interpreter {
         val: Value,
         env: &mut Rc<RefCell<Environment>>,
     ) -> Result<Value, EvalFailure> {
+        self.expand_nested(val, env, &[]).await
+    }
+
+    async fn expand_nested(
+        &mut self,
+        val: Value,
+        env: &mut Rc<RefCell<Environment>>,
+        locals: &[String],
+    ) -> Result<Value, EvalFailure> {
+        self.expand_at(val, env, locals, false).await
+    }
+
+    async fn expand_at(
+        &mut self,
+        val: Value,
+        env: &mut Rc<RefCell<Environment>>,
+        locals: &[String],
+        try_tail: bool,
+    ) -> Result<Value, EvalFailure> {
         let depth = self.enter_walk()?;
-        let result = self.expand_inner(val, env).await;
+        let result = self.expand_inner(val, env, locals, try_tail).await;
         self.walk_depth.set(depth - 1);
         result
     }
@@ -302,6 +321,8 @@ impl Interpreter {
         &mut self,
         mut val: Value,
         env: &mut Rc<RefCell<Environment>>,
+        locals: &[String],
+        try_tail: bool,
     ) -> Result<Value, EvalFailure> {
         match val {
             Value::List(ref mut list) => {
@@ -309,9 +330,22 @@ impl Interpreter {
                     return Ok(val);
                 }
 
+                let mut is_try = false;
                 if let Value::Symbol(ref s) = list[0] {
-                    env.borrow()
-                        .with_imports(|imports| imports.validate(s, &list[1..]))?;
+                    // Check each assignment before expanding its RHS. Enclosing
+                    // binders are still syntax here, unless evaluation has already
+                    // installed them in a lexical child (for example via eval).
+                    let has_imports = {
+                        let scope = env.borrow();
+                        scope.with_imports(|imports| {
+                            imports
+                                .validate(s, &list[1..], |key| {
+                                    locals.iter().any(|name| name == key)
+                                        || scope.has_local_binding(key)
+                                })
+                                .map(|()| imports.has_aliases())
+                        })?
+                    };
                     // Check for special forms that need custom expansion handling
                     match s.as_str() {
                         "import" | "export" => {
@@ -321,29 +355,45 @@ impl Interpreter {
                         }
                         "quote" => return Ok(val),
                         "let" | "let*" => {
+                            let sequential = s == "let*";
+                            let mut inner = locals.to_vec();
                             // Only expand initializers and the body, never binding names.
                             if let Some(Value::List(bindings)) = list.get_mut(1) {
                                 for binding in bindings {
+                                    let visible = if sequential { &inner[..] } else { locals };
                                     let expr = match binding {
                                         Value::List(pair) if pair.len() == 2 => &mut pair[1],
-                                        Value::List(_) => binding,
+                                        Value::List(_) => &mut *binding,
                                         _ => continue,
                                     };
                                     let value = std::mem::replace(expr, Value::Nil);
-                                    *expr = self.expand(value, env).await?;
+                                    *expr = self.expand_nested(value, env, visible).await?;
+                                    // A macro can supply the entire binding.
+                                    if has_imports
+                                        && let Value::List(pair) = binding
+                                        && let [pattern, _] = pair.as_slice()
+                                    {
+                                        crate::forms::defun::collect_pattern_names(
+                                            pattern, &mut inner,
+                                        );
+                                    }
                                 }
                             }
                             for expr in list.iter_mut().skip(2) {
                                 let value = std::mem::replace(expr, Value::Nil);
-                                *expr = self.expand(value, env).await?;
+                                *expr = self.expand_nested(value, env, &inner).await?;
                             }
                             return Ok(val);
                         }
                         "defun" | "defmacro" | "lambda" => {
                             let header = if s == "lambda" { 2 } else { 3 };
+                            let mut inner = locals.to_vec();
+                            if has_imports && let Some(params) = list.get(header - 1) {
+                                crate::forms::defun::collect_pattern_names(params, &mut inner);
+                            }
                             for expr in list.iter_mut().skip(header) {
                                 let value = std::mem::replace(expr, Value::Nil);
-                                *expr = self.expand(value, env).await?;
+                                *expr = self.expand_nested(value, env, &inner).await?;
                             }
                             return Ok(val);
                         }
@@ -351,9 +401,10 @@ impl Interpreter {
                             if list.len() < 2 {
                                 return Ok(val);
                             }
-                            let expanded =
-                                self.expand_backquote(list.swap_remove(1), env, 1).await?;
-                            return self.expand(expanded, env).await;
+                            let expanded = self
+                                .expand_backquote_scoped(list.swap_remove(1), env, 1, locals)
+                                .await?;
+                            return self.expand_at(expanded, env, locals, try_tail).await;
                         }
                         _ => {} // Fall through to macro check or default expansion
                     }
@@ -415,29 +466,67 @@ impl Interpreter {
                         }
 
                         // Recursive expand the RESULT
-                        return self.expand(result, env).await;
+                        return self.expand_at(result, env, locals, try_tail).await;
+                    }
+
+                    // A macro can replace the binding clause or even the entire
+                    // handler. Establish the new scope only after that expansion.
+                    if has_imports {
+                        is_try = s == "try";
+                        let is_loop = matches!(s.as_str(), "loop" | "dotimes" | "dolist");
+                        let is_handler = try_tail && s == "catch";
+                        if (is_loop || is_handler) && list.len() >= 2 {
+                            let mut inner = locals.to_vec();
+                            let flat = s == "loop";
+                            let clause = std::mem::replace(&mut list[1], Value::Nil);
+                            list[1] = self.expand_nested(clause, env, locals).await?;
+                            if is_handler {
+                                if let Value::Symbol(name) = &list[1] {
+                                    inner.push(name.clone());
+                                }
+                            } else {
+                                if let Value::List(items) | Value::Vector(items) = &list[1] {
+                                    for [target, _] in items.as_chunks::<2>().0 {
+                                        if let Value::Symbol(name) = target {
+                                            inner.push(name.clone());
+                                        }
+                                        if !flat {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            for expr in &mut list[2..] {
+                                let value = std::mem::replace(expr, Value::Nil);
+                                *expr = self.expand_nested(value, env, &inner).await?;
+                            }
+                            return Ok(val);
+                        }
                     }
                 }
 
-                // Recursively expand list elements (default case)
                 let mut new_list = Vec::with_capacity(list.len());
-                for item in list.drain(..) {
-                    new_list.push(self.expand(item, env).await?);
+                let last = list.len() - 1;
+                for (index, item) in list.drain(..).enumerate() {
+                    new_list.push(
+                        self.expand_at(item, env, locals, is_try && index == last)
+                            .await?,
+                    );
                 }
                 Ok(Value::List(new_list))
             }
             Value::Vector(vec) => {
                 let mut new_vec = Vec::with_capacity(vec.len());
                 for item in vec {
-                    new_vec.push(self.expand(item, env).await?);
+                    new_vec.push(self.expand_nested(item, env, locals).await?);
                 }
                 Ok(Value::Vector(new_vec))
             }
             Value::MapLiteral(pairs) => {
                 let mut expanded = Vec::with_capacity(pairs.len());
                 for (k, v) in pairs {
-                    let key = self.expand(k, env).await?;
-                    let value = self.expand(v, env).await?;
+                    let key = self.expand_nested(k, env, locals).await?;
+                    let value = self.expand_nested(v, env, locals).await?;
                     expanded.push((key, value));
                 }
                 Ok(Value::MapLiteral(expanded))
@@ -445,8 +534,8 @@ impl Interpreter {
             Value::Map(map) => {
                 let mut new_map = std::collections::HashMap::with_capacity(map.len());
                 for (k, v) in map {
-                    let k_expanded = self.expand(k, env).await?;
-                    let v_expanded = self.expand(v, env).await?;
+                    let k_expanded = self.expand_nested(k, env, locals).await?;
+                    let v_expanded = self.expand_nested(v, env, locals).await?;
                     new_map.insert(k_expanded, v_expanded);
                 }
                 Ok(Value::Map(new_map))
@@ -486,8 +575,18 @@ impl Interpreter {
         env: &mut Rc<RefCell<Environment>>,
         depth: usize,
     ) -> Result<Value, EvalFailure> {
+        self.expand_backquote_scoped(val, env, depth, &[]).await
+    }
+
+    async fn expand_backquote_scoped(
+        &mut self,
+        val: Value,
+        env: &mut Rc<RefCell<Environment>>,
+        depth: usize,
+        locals: &[String],
+    ) -> Result<Value, EvalFailure> {
         let walk_depth = self.enter_walk()?;
-        let result = self.expand_backquote_inner(val, env, depth).await;
+        let result = self.expand_backquote_inner(val, env, depth, locals).await;
         self.walk_depth.set(walk_depth - 1);
         result
     }
@@ -498,6 +597,7 @@ impl Interpreter {
         val: Value,
         env: &mut Rc<RefCell<Environment>>,
         depth: usize,
+        locals: &[String],
     ) -> Result<Value, EvalFailure> {
         match val {
             Value::List(mut list) => {
@@ -517,7 +617,7 @@ impl Interpreter {
                             if list.len() < 2 {
                                 return Err("unquote expects 1 argument".to_string().into());
                             }
-                            return self.expand(list.swap_remove(1), env).await;
+                            return self.expand_nested(list.swap_remove(1), env, locals).await;
                         }
                         is_uq = true;
                     } else if s == "unquote-splicing" {
@@ -560,11 +660,16 @@ impl Interpreter {
                         if inner.len() < 2 {
                             return Err("unquote-splicing expects 1 argument".to_string().into());
                         }
-                        append_args.push(self.expand(inner.swap_remove(1), env).await?);
+                        append_args.push(
+                            self.expand_nested(inner.swap_remove(1), env, locals)
+                                .await?,
+                        );
                         continue;
                     }
 
-                    let expanded_item = self.expand_backquote(item, env, child_depth).await?;
+                    let expanded_item = self
+                        .expand_backquote_scoped(item, env, child_depth, locals)
+                        .await?;
                     current_list.push(expanded_item);
                 }
 
@@ -589,7 +694,9 @@ impl Interpreter {
             }
             Value::Vector(vec) => {
                 let list_val = Value::List(vec);
-                let list_expansion = self.expand_backquote(list_val, env, depth).await?;
+                let list_expansion = self
+                    .expand_backquote_scoped(list_val, env, depth, locals)
+                    .await?;
                 Ok(Value::List(vec![
                     Value::Symbol("apply".to_string()),
                     Value::Symbol("vector".to_string()),

@@ -65,6 +65,21 @@ pub unsafe extern "C" fn dlisp_require_number(value: *mut DlispValue) -> *mut Dl
     }
 }
 
+/// Validate the count once before compiled dotimes enters its comparison loop.
+///
+/// # Safety
+/// `value` must be null or a valid value pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_require_dotimes_count(value: *mut DlispValue) -> *mut DlispValue {
+    if value.is_null() || unsafe { (*value).type_ } != ValueType::Int {
+        return raise_message("dotimes count must be an integer");
+    }
+    if unsafe { (*value).payload.int_val } < 0 {
+        return raise_message("dotimes count must be non-negative");
+    }
+    value
+}
+
 /// # Safety
 /// Both arguments must be null or valid value pointers.
 #[unsafe(no_mangle)]

@@ -67,7 +67,7 @@ cargo run --bin dlisp -- compile path/to/script.lisp -o my_app
 ./my_app
 ```
 
-出力先の既定値は、入力ファイル名から拡張子を取り除いた名前で、カレントディレクトリに作成されます。入力と出力が同じファイルになる場合はエラーになるため、`-o` で別の出力先を指定してください。
+出力先の既定値は、入力ファイル名から拡張子を取り除いた名前で、カレントディレクトリに作成されます。出力先が入力ファイルやコンパイル中に `import`・`require`・`load` で読み込んだソースと同じ場合はエラーになります。別の出力先を `-o` で指定してください。
 
 Build the static runtime for AOT tests, then run all tests:
 

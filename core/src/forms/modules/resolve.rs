@@ -1,15 +1,33 @@
 //! Resolve only the closed subset whose free names we can identify statically.
 //! Do not expand against the importing program's macro environment.
-use super::{Binding, Bindings, HashSet, Value, name};
+use super::{Binding, Bindings, HashMap, HashSet, Value, local_name};
+
+pub(super) struct Names<'a> {
+    pub bindings: &'a Bindings,
+    pub aliases: &'a HashMap<String, usize>,
+    pub position: usize,
+}
+
+impl Names<'_> {
+    fn lookup(&self, name: &str) -> Result<Option<&Binding>, String> {
+        if let Some((alias, _)) = name.split_once('/')
+            && let Some(start) = self.aliases.get(alias)
+            && self.position < *start
+        {
+            return Err(format!("'{name}' used before import"));
+        }
+        Ok(self.bindings.get(name))
+    }
+}
 
 pub(super) fn expression(
     expr: &mut Value,
-    bindings: &Bindings,
+    names: &Names<'_>,
     locals: &HashSet<String>,
 ) -> Result<(), String> {
     match expr {
         Value::Symbol(s) if !locals.contains(s) => {
-            *expr = match bindings.get(s) {
+            *expr = match names.lookup(s)? {
                 Some(Binding::Constant(v)) => v.clone(),
                 Some(Binding::Function(internal, _)) => Value::Symbol(internal.clone()),
                 None => return Err(format!("unbound module name '{s}'")),
@@ -34,11 +52,11 @@ pub(super) fn expression(
                         let [target, value] = parts.as_mut_slice() else {
                             return Err("expected (name value)".into());
                         };
-                        expression(value, bindings, if op == "let" { locals } else { &scope })?;
-                        scope.insert(name(target)?.to_owned());
+                        expression(value, names, if op == "let" { locals } else { &scope })?;
+                        scope.insert(local_name(target)?.to_owned());
                     }
                     for item in body {
-                        expression(item, bindings, &scope)?;
+                        expression(item, names, &scope)?;
                     }
                     return Ok(());
                 }
@@ -47,7 +65,7 @@ pub(super) fn expression(
                     return Err(format!("unsupported dynamic module call '{op}'"));
                 }
                 _ if crate::codegen::COMPILED_BUILTINS.contains(&op.as_str()) => {}
-                _ => match bindings.get(op) {
+                _ => match names.lookup(op)? {
                     Some(Binding::Function(internal, params)) => {
                         if params.len() != args.len() {
                             return Err(format!("wrong argument count for '{op}'"));
@@ -58,18 +76,18 @@ pub(super) fn expression(
                 },
             }
             for arg in args {
-                expression(arg, bindings, locals)?;
+                expression(arg, names, locals)?;
             }
         }
         Value::Vector(items) => {
             for item in items {
-                expression(item, bindings, locals)?;
+                expression(item, names, locals)?;
             }
         }
         Value::MapLiteral(pairs) => {
             for (k, v) in pairs {
-                expression(k, bindings, locals)?;
-                expression(v, bindings, locals)?;
+                expression(k, names, locals)?;
+                expression(v, names, locals)?;
             }
         }
         _ => {}

@@ -56,7 +56,7 @@ pub struct CapturedVariable {
 /// One enclosing `loop` on the compile-time stack: its iteration variables
 /// (in binding order) and the block a `recur` jumps back to.
 pub struct LoopFrame {
-    pub vars: Vec<Variable>,
+    pub vars: Vec<LocalVariable>,
     pub header_block: Block,
 }
 
@@ -133,7 +133,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         }
     }
 
-    pub(super) fn bind_local(&mut self, name: &str, value: IrValue, shared: bool) {
+    pub(super) fn bind_local(&mut self, name: &str, value: IrValue, shared: bool) -> LocalVariable {
         let var = self.builder.declare_var(self.ptr_type);
         let storage = if shared {
             let slot = self.gc_alloc(i64::from(self.ptr_type.bytes()));
@@ -143,10 +143,12 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             value
         };
         self.builder.def_var(var, storage);
+        let local = LocalVariable { var, shared };
         self.scopes
             .last_mut()
             .expect("local scope exists")
-            .insert(name.to_owned(), LocalVariable { var, shared });
+            .insert(name.to_owned(), local);
+        local
     }
 
     /// Allocate one identity per active lexical scope, only if it creates a lambda.
@@ -809,14 +811,18 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         Ok(list_val)
     }
 
+    pub(super) fn assign_local(&mut self, var: LocalVariable, val: IrValue) {
+        if var.shared {
+            let slot = self.builder.use_var(var.var);
+            self.store_shared(slot, val);
+        } else {
+            self.builder.def_var(var.var, val);
+        }
+    }
+
     fn assign_symbol(&mut self, name: &str, val: IrValue) -> Result<(), String> {
         if let Some(var) = self.local_variable(name) {
-            if var.shared {
-                let slot = self.builder.use_var(var.var);
-                self.store_shared(slot, val);
-            } else {
-                self.builder.def_var(var.var, val);
-            }
+            self.assign_local(var, val);
             return Ok(());
         }
 

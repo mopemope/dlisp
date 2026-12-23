@@ -422,6 +422,83 @@ fn collection_nth_uncaught_errors_exit_one() {
 }
 
 #[test]
+fn dotimes_counts_and_assignments_match_across_execution_modes() {
+    run_case_in_modes(
+        r#"(print (dotimes (i (progn (print "once") 3))
+                    (print i) (setq i 10) (print i)))
+           (print (dotimes (i 0) (print "never")))
+           (try (dotimes (i -1) (print "never")) (catch e (print (error-value e))))
+           (dolist (bad [1.5 nil "abc" false])
+             (try (dotimes (i bad) (print "never")) (catch e (print (error-value e)))))
+           (try (dotimes (i (if false 1)) (print "never")) (catch e (print (error? e))))
+           (try (dotimes (i (throw "original")) (print "never")) (catch e (print (error-value e))))"#,
+        concat!(
+            "once\n0\n10\n1\n10\n2\n10\nnil\nnil\ndotimes count must be non-negative\n",
+            "dotimes count must be an integer\ndotimes count must be an integer\n",
+            "dotimes count must be an integer\ndotimes count must be an integer\n",
+            "true\noriginal\n",
+        ),
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn captured_loop_variables_follow_writes_and_iteration() {
+    run_case_in_modes(
+        r#"(dotimes (i 2)
+             (let ((read-i (lambda () i))) (setq i 5) (print (read-i))))
+           (dolist (i [1 2])
+             (let ((write-i (lambda () (setq i 6)))) (write-i) (print i)))
+           (let ((saved nil))
+             (loop [i 0]
+               (if (= i 0)
+                   (progn (setq saved (lambda () i)) (recur 1))
+                   (print (saved)))))
+           (let ((saved nil))
+             (dotimes (i 2)
+               (if (= i 0) (setq saved (lambda () i)) (print (saved)))))"#,
+        "5\n5\n6\n6\n1\n1\n",
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn spawn_receives_each_iterations_argument_value() {
+    run_case_in_modes(
+        r#"(let ((q (chan)) (deliver (lambda (ch n) (send ch n))))
+             (dotimes (i 4) (spawn deliver q i))
+             (print (+ (recv q) (recv q) (recv q) (recv q))))"#,
+        "6\n",
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn spawn_propagates_errors_before_starting_a_task() {
+    run_case_in_modes(
+        r#"(try (spawn (throw "callee")) (catch e (print (error-value e))))
+           (let ((f (lambda (a b) (print "never"))))
+             (try (spawn f (throw "arg") (print "never")) (catch e (print (error-value e)))))"#,
+        "callee\narg\n",
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn dotimes_uncaught_type_error_stops_before_the_body() {
+    run_case_status(
+        r#"(dotimes (i (progn (print "once") "invalid")) (print "never"))
+           (print "never")"#,
+        "once\n",
+        1,
+    );
+}
+
+#[test]
 fn dolist_errors_and_iteration_match_across_execution_modes() {
     run_case(
         r#"(try (dolist (x (progn (print "input") 1)) (print "never"))

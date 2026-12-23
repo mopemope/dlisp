@@ -18,6 +18,7 @@
 
 反復:
 - `dotimes`, `dolist`, `loop` / `recur`(任意位置の recur で束縛を再束縛して反復)
+- `dotimes` の回数には非負整数を指定する。それ以外の値は `try` で捕捉できるエラーになる
 - `dolist` は List、Vector、nil を受け付ける。それ以外の値は `try` で捕捉できるエラーになる
 
 評価と適用:

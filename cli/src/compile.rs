@@ -97,22 +97,25 @@ pub async fn compile_file(
             }
             let compiler = AOTCompiler::with_options(options);
             let base_dir = file.parent().unwrap_or_else(|| Path::new("."));
-            match compiler.compile_with_base_dir(vals, base_dir).await {
-                Ok(bytes) => {
+            match compiler.compile_with_dependencies(vals, base_dir).await {
+                Ok(object) => {
                     let output_file = output
                         .or_else(|| file.file_stem().map(PathBuf::from))
                         .unwrap_or_else(|| PathBuf::from("a.out"));
                     if output_file.try_exists()? {
-                        anyhow::ensure!(
-                            !same_file(&file, &output_file)?,
-                            "input and output refer to the same file: {}",
-                            output_file.display()
-                        );
+                        for input in std::iter::once(&file).chain(&object.dependencies) {
+                            anyhow::ensure!(
+                                !same_file(input, &output_file)?,
+                                "input and output refer to the same file: {} ({})",
+                                output_file.display(),
+                                input.display()
+                            );
+                        }
                     }
 
                     let temp = tempfile::tempdir()?;
                     let object_file = temp.path().join("program.o");
-                    fs::write(&object_file, bytes)?;
+                    fs::write(&object_file, object.bytes)?;
 
                     info!("Linking object file {:?} to {:?}", object_file, output_file);
 

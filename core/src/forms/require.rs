@@ -93,6 +93,7 @@ fn located_file_module_forms(
             e
         )
     })?;
+    env.record_source(&canonical);
     let forms = parse_located_with_diagnostics(canonical.display(), &content)
         .map_err(|diagnostic| format!("Parse error in required file\n{diagnostic}"))?;
     let key = file_module_key(&canonical);

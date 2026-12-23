@@ -140,11 +140,14 @@ struct ClosureInfo {
     callback_result: Sources,
     callback_thrown: Sources,
     signature: Option<ClosureReturn>,
+    // Writes through a captured binding take effect when the lambda is called.
+    writes: HashMap<*const u8, Sources>,
 }
 
 impl ClosureInfo {
     fn callable(signature: Option<ClosureReturn>) -> Self {
         Self {
+            writes: HashMap::new(),
             value: Sources::from([Source::Closure]),
             callback_result: signature
                 .as_ref()
@@ -164,10 +167,18 @@ impl ClosureInfo {
         self.callback_result.extend(other.callback_result);
         self.callback_thrown.extend(other.callback_thrown);
         let signature_changed = self.signature.is_some() && self.signature != other.signature;
+        let mut writes_changed = false;
+        for (id, sources) in other.writes {
+            let writes = self.writes.entry(id).or_default();
+            let before = writes.len();
+            writes.extend(sources);
+            writes_changed |= writes.len() != before;
+        }
         if signature_changed {
             self.signature = None;
         }
         signature_changed
+            || writes_changed
             || previous
                 != self.value.len() + self.callback_result.len() + self.callback_thrown.len()
     }
@@ -181,6 +192,7 @@ struct Analysis<'a> {
     captured: HashSet<*const u8>,
     assignments: HashMap<*const u8, ClosureInfo>,
     assignments_changed: bool,
+    writes: HashMap<*const u8, Sources>,
     thrown: Sources,
     recur: Option<Vec<ClosureInfo>>,
 }
@@ -270,13 +282,18 @@ impl Analysis<'_> {
                         }
                     }
                 }
+                let outer_writes = std::mem::take(&mut self.writes);
                 let signature = self.summarize(
                     fixed_args,
                     parameters.into_iter().filter(|&name| name != "&rest"),
                     body,
                     captures,
                 );
-                ClosureInfo::callable(Some(signature))
+                let mut info = ClosureInfo::callable(Some(signature));
+                info.writes = std::mem::replace(&mut self.writes, outer_writes);
+                info.writes
+                    .retain(|id, _| bindings.values.contains_key(&BindingId::Local(*id)));
+                info
             }
             _ => {
                 let value = self.expr(expr, bindings);
@@ -351,6 +368,7 @@ impl Analysis<'_> {
                 if let BindingId::Local(id) = id
                     && self.captured.contains(&id)
                 {
+                    self.writes.entry(id).or_default().extend(&info.value);
                     self.assignments_changed |= match self.assignments.entry(id) {
                         Entry::Occupied(mut slot) => slot.get_mut().join(info.clone()),
                         Entry::Vacant(slot) => {
@@ -433,16 +451,38 @@ impl Analysis<'_> {
                 if !is_codegen_special_form(op)
                     && let Some(binding) = bindings.get(op).cloned()
                 {
-                    return match &binding.signature {
-                        Some(signature) => {
-                            let arguments = self.arguments(args, bindings);
-                            self.call(signature, &arguments)
+                    let arguments = self.arguments(args, bindings);
+                    for (&id, sources) in &binding.writes {
+                        let Some(target) = bindings.values.get_mut(&BindingId::Local(id)) else {
+                            continue;
+                        };
+                        let values = match &binding.signature {
+                            Some(signature) => Self::resolve(signature, sources, &arguments),
+                            None => {
+                                let mut values = sources.clone();
+                                for arg in &arguments {
+                                    values.extend(&arg.value);
+                                }
+                                values
+                            }
+                        };
+                        self.writes.entry(id).or_default().extend(&values);
+                        target.value.extend(&values);
+                        if let Some(assigned) = self.assignments.get_mut(&id) {
+                            let before = assigned.value.len();
+                            assigned.value.extend(values);
+                            self.assignments_changed |= assigned.value.len() != before;
                         }
+                    }
+                    return match &binding.signature {
+                        Some(signature) => self.call(signature, &arguments),
                         // An unknown callback may forward any of its arguments.
                         None => {
                             self.thrown.extend(binding.callback_thrown);
                             let mut sources = binding.callback_result.clone();
-                            sources.extend(self.expressions(args, bindings));
+                            for arg in arguments {
+                                sources.extend(arg.value);
+                            }
                             sources
                         }
                     };
@@ -675,10 +715,10 @@ impl Analysis<'_> {
                         }
                         result
                     }
-                    "quote" | "spawn" => Sources::new(),
+                    "quote" => Sources::new(),
                     _ => {
-                        // Even a call with a numeric result can evaluate an
-                        // argument that throws or restarts the loop.
+                        // Even calls with a numeric or nil result (including
+                        // spawn) can evaluate arguments that assign or throw.
                         if signature.is_none() {
                             self.expressions(args, bindings);
                         }
@@ -730,6 +770,7 @@ pub(super) fn record<'a>(
                 captured: HashSet::new(),
                 assignments: HashMap::new(),
                 assignments_changed: false,
+                writes: HashMap::new(),
                 thrown: Sources::new(),
                 recur: None,
             };

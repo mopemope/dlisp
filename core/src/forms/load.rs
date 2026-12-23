@@ -42,6 +42,7 @@ pub async fn load_form(
         }
     };
     let canonical = fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
+    env.borrow().record_source(&canonical);
     let forms =
         parse_located_with_diagnostics(resolved.display(), &content).map_err(|diagnostic| {
             EvalFailure::message(format!("Parse error in loaded file\n{diagnostic}"))

@@ -345,17 +345,23 @@ pub fn compile_dotimes<M: Module>(
 
     // The count is evaluated once, before the loop starts.
     let count_val = ctx.compile_expr(&binding[1])?;
+    ensure_open_block(ctx);
+    let checked = call_unary(
+        ctx,
+        ctx.builtins.funcs.dlisp_require_dotimes_count,
+        count_val,
+    )?;
+    let count_val = ctx.escape_on_thrown(checked)?;
     let zero_val = make_int(ctx, 0)?;
     let one_val = make_int(ctx, 1)?;
 
     let counter = ctx.builder.declare_var(ctx.ptr_type);
     ctx.builder.def_var(counter, zero_val);
 
+    // Assigning to the Lisp binding only affects the current iteration.
     ctx.push_scope(HashMap::new());
-    ctx.scopes
-        .last_mut()
-        .expect("dotimes scope exists")
-        .insert(var_name.clone(), counter.into());
+    let captured = super::binding_uses::loop_captures(&list[2..]);
+    let binding_var = ctx.bind_local(var_name, zero_val, captured.contains(var_name));
 
     let header_block = ctx.builder.create_block();
     let body_block = ctx.builder.create_block();
@@ -372,12 +378,12 @@ pub fn compile_dotimes<M: Module>(
 
     ctx.builder.switch_to_block(body_block);
     ctx.builder.seal_block(body_block);
+    ctx.assign_local(binding_var, i_val);
     for expr in &list[2..] {
         ctx.compile_expr(expr)?;
         ensure_open_block(ctx);
     }
-    let cur_val = ctx.builder.use_var(counter);
-    let next_val = call_binary(ctx, ctx.builtins.funcs.dlisp_add, cur_val, one_val)?;
+    let next_val = call_binary(ctx, ctx.builtins.funcs.dlisp_add, i_val, one_val)?;
     ctx.builder.def_var(counter, next_val);
     ctx.builder.ins().jump(header_block, &[]);
 
@@ -454,13 +460,10 @@ pub fn compile_dolist<M: Module>(
     let current = ctx.builder.declare_var(ctx.ptr_type);
     ctx.builder.def_var(current, iter_val);
 
-    let elem = ctx.builder.declare_var(ctx.ptr_type);
-
     ctx.push_scope(HashMap::new());
-    ctx.scopes
-        .last_mut()
-        .expect("dolist scope exists")
-        .insert(var_name.clone(), elem.into());
+    let captured = super::binding_uses::loop_captures(&list[2..]);
+    let nil = ctx.builder.ins().iconst(ctx.ptr_type, 0);
+    let elem = ctx.bind_local(var_name, nil, captured.contains(var_name));
 
     let header_block = ctx.builder.create_block();
     let body_block = ctx.builder.create_block();
@@ -478,7 +481,7 @@ pub fn compile_dolist<M: Module>(
     ctx.builder.switch_to_block(body_block);
     ctx.builder.seal_block(body_block);
     let car_val = call_unary(ctx, ctx.builtins.funcs.dlisp_car, cur_val)?;
-    ctx.builder.def_var(elem, car_val);
+    ctx.assign_local(elem, car_val);
     for expr in &list[2..] {
         ctx.compile_expr(expr)?;
         ensure_open_block(ctx);
@@ -531,14 +534,9 @@ pub fn compile_loop<M: Module>(
     }
     ctx.push_scope(HashMap::new());
     let mut vars = Vec::with_capacity(names.len());
+    let captured = super::binding_uses::loop_captures(&list[2..]);
     for (name, val) in names.iter().zip(evaluated) {
-        let var = ctx.builder.declare_var(ctx.ptr_type);
-        ctx.builder.def_var(var, val);
-        ctx.scopes
-            .last_mut()
-            .expect("loop scope exists")
-            .insert(name.clone(), var.into());
-        vars.push(var);
+        vars.push(ctx.bind_local(name, val, captured.contains(name)));
     }
 
     // The body block doubles as the loop header; `recur` jumps straight to it.
@@ -613,7 +611,7 @@ pub fn compile_recur<M: Module>(
     let nil_val = ctx.make_nil()?;
     for (var, tmp) in frame.vars.iter().zip(tmps.iter()) {
         let val = ctx.builder.use_var(*tmp);
-        ctx.builder.def_var(*var, val);
+        ctx.assign_local(*var, val);
     }
     ctx.builder.ins().jump(frame.header_block, &[]);
     Ok(nil_val)

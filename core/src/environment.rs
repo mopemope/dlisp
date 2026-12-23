@@ -1,8 +1,8 @@
 use crate::ast::Value;
 use crate::parser::SourceSpan;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -12,6 +12,7 @@ pub struct Environment {
     pub(crate) imports: crate::forms::modules::Imports,
     pub loaded_modules: HashSet<String>,
     pub source_dirs: Vec<PathBuf>,
+    pub(crate) compilation_sources: Option<Rc<RefCell<BTreeSet<PathBuf>>>>,
     // Only literal defun bindings have reliable body locations.
     pub(crate) function_sources: HashMap<String, Rc<[SourceSpan]>>,
 }
@@ -24,6 +25,7 @@ impl Environment {
             imports: Default::default(),
             loaded_modules: HashSet::new(),
             source_dirs: Vec::new(),
+            compilation_sources: None,
             function_sources: HashMap::new(),
         }
     }
@@ -48,6 +50,12 @@ impl Environment {
         } else {
             None
         }
+    }
+
+    pub(crate) fn has_local_binding(&self, name: &str) -> bool {
+        self.parent.as_ref().is_some_and(|parent| {
+            self.values.contains_key(name) || parent.borrow().has_local_binding(name)
+        })
     }
 
     pub(crate) fn function_source(&self, name: &str) -> Option<Rc<[SourceSpan]>> {
@@ -90,6 +98,16 @@ impl Environment {
 
     pub fn unmark_loaded_module(&mut self, name: &str) {
         self.loaded_modules.remove(name);
+    }
+
+    // A macro can read source files from a short-lived child environment.
+    // Keep the compilation's inputs on the root, independent of require's cache.
+    pub(crate) fn record_source(&self, path: &Path) {
+        if let Some(parent) = &self.parent {
+            parent.borrow().record_source(path);
+        } else if let Some(sources) = &self.compilation_sources {
+            sources.borrow_mut().insert(path.to_owned());
+        }
     }
 
     pub fn current_source_dir(&self) -> PathBuf {
