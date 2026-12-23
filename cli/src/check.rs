@@ -1,6 +1,9 @@
-use dlisp_core::parser::{
-    diagnostics::{escape_source_name, line_column, parse_with_diagnostics},
-    parse,
+use dlisp_core::{
+    forms::check_imports,
+    parser::{
+        diagnostics::{escape_source_name, format_parse_errors, line_column},
+        parse, parse_with_source,
+    },
 };
 use serde_json::json;
 use std::{fs, path::Path};
@@ -11,47 +14,73 @@ pub enum Format {
     Json,
 }
 
-/// Parse only, before any logging or interpreter setup.
-pub fn run(file: &Path, format: Format) -> bool {
-    let source = fs::read_to_string(file);
-    if matches!(format, Format::Text) {
-        let result = source
-            .map_err(|error| {
-                format!(
-                    "{}: Read Error: {error}",
-                    escape_source_name(file.display())
-                )
-            })
-            .and_then(|text| parse_with_diagnostics(file.display(), &text));
-        if let Err(message) = result {
-            eprintln!("{message}");
-            return false;
+/// Run before logging or interpreter setup.
+pub fn run(file: &Path, format: Format, modules: bool) -> bool {
+    let name = file.to_string_lossy();
+    let text = matches!(format, Format::Text);
+    let diagnostics = match fs::read_to_string(file) {
+        Err(error) => {
+            if text {
+                eprintln!("{}: Read Error: {error}", escape_source_name(&name));
+                return false;
+            }
+            vec![json!({
+                "code": "read_error", "message": error.to_string(),
+                "byte_start": null, "byte_end": null, "line": null, "column": null
+            })]
         }
-        return true;
-    }
-
-    let diagnostics = match source {
-        Err(error) => vec![json!({
-            "code": "read_error", "message": error.to_string(),
-            "byte_start": null, "byte_end": null, "line": null, "column": null
-        })],
-        Ok(text) => match parse(&text) {
-            Ok(_) => Vec::new(),
-            Err(errors) => errors
-                .iter()
-                .map(|error| {
-                    let span = error.span();
-                    let (line, column) = line_column(&text, span.start);
-                    json!({
-                        "code": "parse_error", "message": error.reason().to_string(),
-                        "byte_start": span.start, "byte_end": span.end,
-                        "line": line, "column": column
-                    })
+        Ok(source) => {
+            let diagnostic = |code: &str, message: String, start: usize, end: usize| {
+                let (line, column) = line_column(&source, start);
+                json!({
+                    "code": code, "message": message,
+                    "byte_start": start, "byte_end": end,
+                    "line": line, "column": column
                 })
-                .collect(),
-        },
+            };
+            let parsed = if modules {
+                parse_with_source(name.as_ref(), &source).map(|forms| check_imports(file, &forms))
+            } else {
+                parse(&source).map(|_| Ok(()))
+            };
+            match parsed {
+                Err(errors) => {
+                    if text {
+                        eprintln!("{}", format_parse_errors(&name, &source, &errors));
+                        return false;
+                    }
+                    errors
+                        .iter()
+                        .map(|error| {
+                            let span = error.span();
+                            diagnostic(
+                                "parse_error",
+                                error.reason().to_string(),
+                                span.start,
+                                span.end,
+                            )
+                        })
+                        .collect()
+                }
+                Ok(Ok(())) => Vec::new(),
+                Ok(Err((range, message))) => {
+                    if text {
+                        let (line, column) = line_column(&source, range.start);
+                        eprintln!(
+                            "{}:{line}:{column}: Module Error: {}",
+                            escape_source_name(&name),
+                            escape_source_name(message)
+                        );
+                        return false;
+                    }
+                    vec![diagnostic("module_error", message, range.start, range.end)]
+                }
+            }
+        }
     };
-    let report = json!({"version": 1, "file": file.to_string_lossy(), "diagnostics": diagnostics});
-    println!("{report}");
+    if !text {
+        let report = json!({"version": 1, "file": name, "diagnostics": diagnostics});
+        println!("{report}");
+    }
     diagnostics.is_empty()
 }

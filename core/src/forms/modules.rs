@@ -267,6 +267,41 @@ impl Graph<'_> {
     }
 }
 
+/// Validate literal entry imports in source order. Only cache the graph's
+/// exports and aliases. Never expand forms, collect AOT code or run initializers.
+pub fn check_imports(
+    file: &Path,
+    forms: &[LocatedForm],
+) -> Result<(), (std::ops::Range<usize>, String)> {
+    let env = default_env();
+    let mut env = env.borrow_mut();
+    if let Some(parent) = file.parent() {
+        env.push_source_dir(crate::forms::require::normalize_source_dir(parent));
+    }
+    let mut defined = HashSet::new();
+    for form in forms {
+        let Some((op, args)) = declaration(&form.value) else {
+            continue;
+        };
+        let at_form = |message| (form.span.range.clone(), message);
+        if op == "import" {
+            let plan = plan(args, &env, defined.iter()).map_err(at_form)?;
+            for unit in plan.units {
+                env.imports.loaded.insert(unit.path, unit.exports);
+            }
+            env.imports.aliases.insert(plan.alias);
+        } else {
+            env.imports.validate(op, args).map_err(at_form)?;
+            if matches!(op, "defun" | "defvar" | "defmacro")
+                && let [Value::Symbol(key), _, ..] = args
+            {
+                defined.insert(key.as_str());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) struct Plan {
     units: Vec<Unit>,
     alias: String,

@@ -28,7 +28,7 @@ use tracing::info;
     group(clap::ArgGroup::new("formatting")
         .args(["fmt", "fmt_check"])
         .conflicts_with_all(["file", "check", "format", "test", "explain_jit"])),
-    override_usage = "dlisp [--explain-jit] [FILE [[--] ARG...]]\n       dlisp --check FILE [--format text|json]\n       dlisp --fmt FILE\n       dlisp --fmt-check FILE\n       dlisp --test FILE\n       dlisp <COMMAND>"
+    override_usage = "dlisp [--explain-jit] [FILE [[--] ARG...]]\n       dlisp --check FILE [--modules] [--format text|json]\n       dlisp --fmt FILE\n       dlisp --fmt-check FILE\n       dlisp --test FILE\n       dlisp <COMMAND>"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -41,6 +41,10 @@ struct Cli {
     /// Parse one UTF-8 file without executing it
     #[arg(long, value_name = "FILE", conflicts_with_all = ["file", "explain_jit"])]
     check: Option<PathBuf>,
+
+    /// Validate direct top-level imports and their transitive dependencies
+    #[arg(long, requires = "check")]
+    modules: bool,
 
     /// Print formatted source without executing or modifying the file
     #[arg(long, value_name = "FILE")]
@@ -118,7 +122,11 @@ async fn main() -> anyhow::Result<()> {
         std::process::exit(status);
     }
     if let Some(file) = args.check {
-        if !check::run(&file, args.format.unwrap_or(check::Format::Text)) {
+        if !check::run(
+            &file,
+            args.format.unwrap_or(check::Format::Text),
+            args.modules,
+        ) {
             std::process::exit(1);
         }
         return Ok(());
