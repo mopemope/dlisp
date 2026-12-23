@@ -1839,3 +1839,125 @@ fn fmt_flags_do_not_capture_script_arguments_or_file_names() {
         .success()
         .stdout("(print 17)\n");
 }
+
+#[test]
+fn check_modules_follows_relative_imports_without_evaluation() {
+    let (dir, _, _) = write_temp_script(
+        "entry",
+        r#"
+        (defmacro touch () (write-file "expanded" "bad"))
+        (touch)
+        (require "absent.lisp")
+        (load "absent.lisp")
+        (import "sub/api.lisp" :as api)
+        (import "./sub/api.lisp" :as other)
+        (print (api/run))
+        (defun main () (write-file "called" "bad"))
+    "#,
+    );
+    fs::create_dir(dir.path().join("sub")).unwrap();
+    fs::write(
+        dir.path().join("sub/api.lisp"),
+        r#"
+        (import "base.lisp" :as b)
+        (defun run () b/x)
+        (export run)
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("sub/base.lisp"),
+        r#"
+        (defvar x 3) (export x) (write-file "initialized" "bad") (throw "stop")
+    "#,
+    )
+    .unwrap();
+    check_cmd(&dir)
+        .args(["entry.lisp", "--modules"])
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    fs::write(dir.path().join("sub/base.lisp"), "(export missing)").unwrap();
+    check_cmd(&dir).arg("entry.lisp").assert().success();
+    let output = check_cmd(&dir)
+        .args(["entry.lisp", "--modules", "--format", "json"])
+        .assert()
+        .code(1)
+        .stderr("");
+    let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    let error = &report["diagnostics"][0];
+    assert_eq!(error["code"], "module_error");
+    assert_eq!(error["line"], 6);
+    assert_eq!(error["column"], 9);
+    for part in ["api.lisp", "base.lisp", "undefined export"] {
+        assert!(error["message"].as_str().unwrap().contains(part));
+    }
+}
+
+#[test]
+fn check_modules_rejects_invalid_graphs_and_aliases() {
+    let (dir, entry, _) = write_temp_script("entry", r#"(import "lib.lisp" :as lib)"#);
+    let lib = dir.path().join("lib.lisp");
+    for (source, reason) in [
+        ("", "lib.lisp"),
+        ("(", "Parse Error"),
+        ("(defvar x 1) (export x x)", "duplicate export"),
+        ("(defun f () missing) (export f)", "unbound module name"),
+        (r#"(import "lib.lisp" :as again)"#, "import cycle"),
+    ] {
+        if !source.is_empty() {
+            fs::write(&lib, source).unwrap();
+        }
+        check_cmd(&dir)
+            .args(["entry.lisp", "--modules"])
+            .assert()
+            .code(1)
+            .stdout("")
+            .stderr(
+                predicate::str::contains("entry.lisp:1:1").and(predicate::str::contains(reason)),
+            );
+    }
+    fs::write(lib, "(defvar x 1) (export x)").unwrap();
+    for source in [
+        r#"(import "lib.lisp" :as lib) (import "lib.lisp" :as lib)"#,
+        r#"(defvar lib/x 1) (import "lib.lisp" :as lib)"#,
+        r#"(import "lib.lisp" :as lib) (defun lib () 1)"#,
+        r#"(import "lib.lisp" :as lib) (setq lib/x 2)"#,
+        r#"(import "lib.lisp" :as print)"#,
+        r#"(import path :as lib)"#,
+    ] {
+        fs::write(&entry, source).unwrap();
+        check_cmd(&dir)
+            .args(["entry.lisp", "--modules"])
+            .assert()
+            .code(1)
+            .stdout("");
+    }
+    dlisp_cmd().arg("--modules").assert().code(2);
+}
+
+#[test]
+fn check_modules_uninitialized_defvar_does_not_reserve_alias() {
+    let (dir, _, _) = write_temp_script(
+        "entry",
+        r#"(defvar lib) (import "lib.lisp" :as lib) (print lib/x)"#,
+    );
+    fs::write(dir.path().join("lib.lisp"), "(defvar x 42) (export x)").unwrap();
+    dlisp_cmd()
+        .current_dir(dir.path())
+        .arg("entry.lisp")
+        .assert()
+        .success()
+        .stdout("42\n");
+    let output = check_cmd(&dir)
+        .args(["entry.lisp", "--modules", "--format", "json"])
+        .assert()
+        .success()
+        .stderr("");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.get_output().stdout).unwrap(),
+        serde_json::json!({"version": 1, "file": "entry.lisp", "diagnostics": []})
+    );
+}

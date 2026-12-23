@@ -26,3 +26,5 @@ pub mod throw;
 pub mod try_catch;
 pub mod when_unless;
 pub mod while_loop;
+
+pub use modules::check_imports;

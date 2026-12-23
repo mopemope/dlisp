@@ -82,7 +82,7 @@ cargo test --workspace --quiet
 dlisp
 dlisp [--explain-jit] FILE [--] [ARG...]
 dlisp [--explain-jit] -- FILE [ARG...]
-dlisp --check FILE [--format text|json]
+dlisp --check FILE [--modules] [--format text|json]
 dlisp --fmt FILE
 dlisp --fmt-check FILE
 dlisp --test FILE
@@ -100,6 +100,13 @@ one JSON document to stdout. A successful check produces
 `{"version":1,"file":"report.lisp","diagnostics":[]}`.
 See the [diagnostic fields](spec.md#構文検査) for errors.
 Use `dlisp --check ./-script.lisp` for a filename starting with a dash.
+
+Add `--modules` to follow direct top-level imports recursively, for example
+`dlisp --check main.lisp --modules --format json`. This checks local paths,
+cycles, exports, alias conflicts and references inside imported modules.
+The first module error (exit 1) points to the entry form and includes the
+dependency path in the message. No initializers run. Entry expressions,
+macro expansion, `require` and `load` are outside the module check.
 
 Use `dlisp --fmt report.lisp` to preview formatted source on stdout.
 To save a copy, redirect to a **different file**. A shell can truncate the
