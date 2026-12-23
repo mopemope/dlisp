@@ -439,6 +439,59 @@ async fn local_imports_expose_only_qualified_exports_and_really_compile() {
 }
 
 #[tokio::test]
+async fn local_imports_allow_assignment_only_to_shadowing_bindings() {
+    let dir = temp_dir("import-shadowing");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("dep.lisp"), "(defvar n 7) (export n)").unwrap();
+    let (mut i, mut env) = setup();
+    env.borrow_mut().push_source_dir(dir.clone());
+    eval_str(
+        r#"(import "dep.lisp" :as d)
+           (defun change (d/n)
+             (setq d/n (+ d/n 1))
+             (let* ((d/n (+ d/n 1)) (x (setq d/n (+ d/n 1)))) x))"#,
+        &mut i,
+        &mut env,
+    )
+    .await
+    .unwrap();
+    let Some(Value::UserFunc {
+        jit_code: Some(_), ..
+    }) = env.borrow().get("change")
+    else {
+        panic!("change should JIT compile");
+    };
+    for compiled in [true, false] {
+        if !compiled {
+            let mut scope = env.borrow_mut();
+            let Some(Value::UserFunc { jit_code, .. }) = scope.values.get_mut("change") else {
+                unreachable!()
+            };
+            *jit_code = None;
+        }
+        assert_eq!(
+            eval_str("(change 39)", &mut i, &mut env).await.unwrap(),
+            Value::Integer(42)
+        );
+        assert_eq!(env.borrow().get("d/n"), Some(Value::Integer(7)));
+    }
+    for src in [
+        "(setq d/n 0)",
+        "(defun bad () (setq d/n 0))",
+        "(let ((d/n 1) (x (setq d/n 0))) x)",
+        "(let ((x 3)) (eval '(setq d/n 0)))",
+    ] {
+        let err = eval_str(src, &mut i, &mut env).await.unwrap_err();
+        assert!(
+            err.to_string().contains("cannot redefine imported name"),
+            "{err}"
+        );
+    }
+    assert_eq!(env.borrow().get("d/n"), Some(Value::Integer(7)));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn failed_imports_can_retry_without_leaking_bindings() {
     let dir = temp_dir("retry");
     fs::create_dir_all(&dir).unwrap();

@@ -33,13 +33,22 @@ pub(crate) struct Imports {
 }
 
 impl Imports {
+    pub(crate) fn has_aliases(&self) -> bool {
+        !self.aliases.is_empty()
+    }
+
     pub(crate) fn reserved(&self, name: &str) -> bool {
         self.aliases.contains(name)
             || name
                 .split_once('/')
                 .is_some_and(|(a, _)| self.aliases.contains(a))
     }
-    pub(crate) fn validate(&self, op: &str, args: &[Value]) -> Result<(), String> {
+    pub(crate) fn validate(
+        &self,
+        op: &str,
+        args: &[Value],
+        is_local: impl Fn(&str) -> bool,
+    ) -> Result<(), String> {
         if self.aliases.is_empty() {
             return Ok(());
         }
@@ -51,6 +60,7 @@ impl Imports {
         for target in args.iter().step_by(stride) {
             if let Value::Symbol(key) = target
                 && self.reserved(key)
+                && !(op == "setq" && is_local(key))
             {
                 return Err(format!("cannot redefine imported name '{key}'"));
             }
@@ -77,6 +87,13 @@ fn name(value: &Value) -> Result<&str, String> {
     match value {
         Value::Symbol(s) if !s.contains('/') && s != "&rest" => Ok(s),
         _ => Err(format!("expected an unqualified module name, got {value}")),
+    }
+}
+
+fn local_name(value: &Value) -> Result<&str, String> {
+    match value {
+        Value::Symbol(s) if s != "&rest" => Ok(s),
+        _ => Err(format!("expected a local binding name, got {value}")),
     }
 }
 
@@ -149,7 +166,7 @@ impl Graph<'_> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let mut bindings = Bindings::new();
-        let mut aliases = HashSet::new();
+        let mut aliases = HashMap::new();
         let mut public = Vec::new();
         let mut dependencies = Vec::new();
         let mut functions = Vec::new();
@@ -160,7 +177,9 @@ impl Graph<'_> {
             match declaration(&form.value) {
                 Some(("import", args)) => {
                     let (file, alias) = request(args)?;
-                    if !aliases.insert(alias.to_owned())
+                    if aliases
+                        .insert(alias.to_owned(), form.span.range.start)
+                        .is_some()
                         || bindings.contains_key(alias)
                         || registry.get(alias).is_some()
                         || builtins.borrow().get(alias).is_some()
@@ -181,7 +200,7 @@ impl Graph<'_> {
                 }
                 Some((op @ ("defun" | "defvar"), [key, rest @ ..])) => {
                     let key = name(key)?;
-                    if aliases.contains(key)
+                    if aliases.contains_key(key)
                         || bindings.contains_key(key)
                         || registry.get(key).is_some()
                         || builtins.borrow().get(key).is_some()
@@ -190,9 +209,6 @@ impl Graph<'_> {
                     }
                     let binding = match (op, rest) {
                         ("defun", [Value::List(params), _, ..]) => {
-                            for arg in params {
-                                name(arg)?;
-                            }
                             let internal = format!("{INTERNAL_PREFIX}{id}.{key}.");
                             Binding::Function(internal, params.clone())
                         }
@@ -232,8 +248,16 @@ impl Graph<'_> {
         if exports.is_empty() {
             return Err("module requires an explicit export".into());
         }
+        // Own definitions can refer forward, but each import is visible only
+        // from its declaration, even after functions are hoisted above initializers.
+        let names_at = |form: &LocatedForm| resolve::Names {
+            bindings: &bindings,
+            aliases: &aliases,
+            position: form.span.range.start,
+        };
         let mut output = Vec::new();
         for (key, mut form) in functions {
+            let names = names_at(&form);
             let Value::List(items) = &mut form.value else {
                 unreachable!()
             };
@@ -243,18 +267,19 @@ impl Graph<'_> {
             items[1] = Value::Symbol(internal.clone());
             let locals = params
                 .iter()
-                .map(|p| name(p).map(str::to_owned))
+                .map(|p| local_name(p).map(str::to_owned))
                 .collect::<Result<HashSet<_>, _>>()?;
             if locals.len() != params.len() {
                 return Err(format!("duplicate parameter in '{key}'"));
             }
             for expr in &mut items[3..] {
-                resolve::expression(expr, &bindings, &locals)?;
+                resolve::expression(expr, &names, &locals)?;
             }
             output.push(form);
         }
         for mut expr in init {
-            resolve::expression(&mut expr.value, &bindings, &HashSet::new())?;
+            let names = names_at(&expr);
+            resolve::expression(&mut expr.value, &names, &HashSet::new())?;
             output.push(expr);
         }
         Ok(Unit {
@@ -291,7 +316,7 @@ pub fn check_imports(
             }
             env.imports.aliases.insert(plan.alias);
         } else {
-            env.imports.validate(op, args).map_err(at_form)?;
+            env.imports.validate(op, args, |_| false).map_err(at_form)?;
             if matches!(op, "defun" | "defvar" | "defmacro")
                 && let [Value::Symbol(key), _, ..] = args
             {
@@ -400,6 +425,7 @@ impl Plan {
             }
         }
         for unit in self.units {
+            env.record_source(&unit.path);
             env.imports.loaded.insert(unit.path, unit.exports);
             // Compile initializers under the same isolated global scope as
             // module functions, but call them at the import site.

@@ -40,6 +40,12 @@ pub struct AOTCompiler {
     env: Rc<RefCell<Environment>>,
 }
 
+pub struct CompiledObject {
+    pub bytes: Vec<u8>,
+    /// Source files read by import, require or load during compilation.
+    pub dependencies: std::collections::BTreeSet<PathBuf>,
+}
+
 #[derive(Clone, Copy)]
 enum CompileTimeMode {
     None,
@@ -100,7 +106,7 @@ impl AOTCompiler {
     }
 
     pub async fn compile(self, ast: Vec<Value>) -> Result<Vec<u8>, String> {
-        self.compile_impl(ast, None).await
+        Ok(self.compile_impl(ast, None).await?.bytes)
     }
 
     pub async fn compile_with_base_dir<P: AsRef<Path>>(
@@ -108,6 +114,14 @@ impl AOTCompiler {
         ast: Vec<Value>,
         base_dir: P,
     ) -> Result<Vec<u8>, String> {
+        Ok(self.compile_with_dependencies(ast, base_dir).await?.bytes)
+    }
+
+    pub async fn compile_with_dependencies<P: AsRef<Path>>(
+        self,
+        ast: Vec<Value>,
+        base_dir: P,
+    ) -> Result<CompiledObject, String> {
         self.compile_impl(ast, Some(base_dir.as_ref().to_path_buf()))
             .await
     }
@@ -116,7 +130,9 @@ impl AOTCompiler {
         mut self,
         ast: Vec<Value>,
         base_dir: Option<PathBuf>,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<CompiledObject, String> {
+        let sources = Rc::new(RefCell::default());
+        self.env.borrow_mut().compilation_sources = Some(Rc::clone(&sources));
         if let Some(base_dir) = base_dir {
             self.env
                 .borrow_mut()
@@ -266,7 +282,10 @@ impl AOTCompiler {
 
         let product = self.module.finish();
         let bytes = product.emit().map_err(|e| e.to_string())?;
-        Ok(bytes)
+        Ok(CompiledObject {
+            bytes,
+            dependencies: sources.take(),
+        })
     }
 
     // Visit expressions in source order, while the compile-time environment
