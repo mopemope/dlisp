@@ -12,19 +12,44 @@ pub fn compile_spawn<M: Module>(
     }
 
     let closure_ptr = if list.len() == 2 {
-        ctx.compile_expr(&list[1])?
+        let closure = ctx.compile_expr(&list[1])?;
+        super::control::ensure_open_block(ctx);
+        closure
     } else {
+        // Like the evaluator, evaluate the arguments in the caller. The
+        // worker must receive this iteration's values even if a captured
+        // binding has since been reassigned by the next iteration.
+        let mut values = Vec::new();
         let mut thunk_body = Vec::with_capacity(list.len() - 1);
-        thunk_body.push(list[1].clone());
-        thunk_body.extend_from_slice(&list[2..]);
+        for (index, expr) in list[1..].iter().enumerate() {
+            if index == 0
+                && let Value::Symbol(name) = expr
+                && !ctx.is_variable_bound(name)
+            {
+                // Keep direct calls to named functions and builtins.
+                thunk_body.push(expr.clone());
+                continue;
+            }
+            let value = ctx.compile_expr(expr)?;
+            super::control::ensure_open_block(ctx);
+            let name = format!("dlisp.spawn.{index}");
+            values.push((name.clone(), value));
+            thunk_body.push(Value::Symbol(name));
+        }
 
+        ctx.push_scope(Default::default());
+        for (name, value) in values {
+            ctx.bind_local(&name, value, false);
+        }
         let thunk = Value::List(vec![
             Value::Symbol("lambda".to_string()),
             Value::List(vec![]),
             Value::List(thunk_body),
         ]);
 
-        ctx.compile_expr(&thunk)?
+        let result = ctx.compile_expr(&thunk);
+        ctx.pop_scope();
+        result?
     };
 
     // Call dlisp_spawn(closure_value_ptr)

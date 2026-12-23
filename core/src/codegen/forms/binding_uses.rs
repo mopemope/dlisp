@@ -20,10 +20,21 @@ pub(crate) fn free_variables(body: &[Value], args: &[String]) -> Vec<String> {
 
 /// Names from an enclosing scope whose value is both captured and assigned.
 pub(in crate::codegen) fn shared_names(body: &[Value]) -> HashSet<String> {
+    captured_names(body, false)
+}
+
+/// Iteration itself assigns to loop variables, even without an explicit setq.
+pub(super) fn loop_captures(body: &[Value]) -> HashSet<String> {
+    captured_names(body, true)
+}
+
+fn captured_names(body: &[Value], implicitly_written: bool) -> HashSet<String> {
     let mut uses = HashMap::new();
     visit_body(body, &HashSet::new(), false, &mut uses);
     uses.into_iter()
-        .filter_map(|(name, usage)| (usage.written && usage.captured).then_some(name))
+        .filter_map(|(name, usage)| {
+            ((implicitly_written || usage.written) && usage.captured).then_some(name)
+        })
         .collect()
 }
 
@@ -196,8 +207,6 @@ fn visit_list(
                 visit_body(args, bound, in_lambda, uses);
             }
         }
-        // Multi-argument spawn lowers the call and its arguments into a thunk.
-        ("spawn", [_, _, ..]) => visit_list(args, bound, true, uses),
         _ => {
             if !is_codegen_special_form(op) && !is_interpreter_only_special_form(op) {
                 visit_expr(head, bound, in_lambda, uses);

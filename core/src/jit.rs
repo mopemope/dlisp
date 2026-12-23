@@ -109,6 +109,10 @@ impl JIT {
             "dlisp_require_number",
             dlisp_runtime::dlisp_require_number as *const u8,
         );
+        builder.symbol(
+            "dlisp_require_dotimes_count",
+            dlisp_runtime::dlisp_require_dotimes_count as *const u8,
+        );
         builder.symbol("dlisp_sub", dlisp_runtime::dlisp_sub as *const u8);
         builder.symbol("dlisp_mul", dlisp_runtime::dlisp_mul as *const u8);
         builder.symbol("dlisp_gt", dlisp_runtime::dlisp_gt as *const u8);

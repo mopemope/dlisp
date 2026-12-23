@@ -141,7 +141,7 @@ Registered into the default environment.
 
 `extern "C"` symbols linked by JIT/AOT codegen.
 
-- `dlisp_add` — runtime/src/arith.rs:71
+- `dlisp_add` — runtime/src/arith.rs:86
 - `dlisp_append` — runtime/src/lists.rs:91
 - `dlisp_args` — runtime/src/sys.rs:164
 - `dlisp_atom_deref` — runtime/src/concurrency.rs:352
@@ -167,7 +167,7 @@ Registered into the default environment.
 - `dlisp_cwd` — runtime/src/sys.rs:135
 - `dlisp_delete_file` — runtime/src/io.rs:98
 - `dlisp_dissoc` — runtime/src/maps.rs:279
-- `dlisp_div` — runtime/src/arith.rs:92
+- `dlisp_div` — runtime/src/arith.rs:107
 - `dlisp_drop` — runtime/src/lists.rs:321
 - `dlisp_eq` — runtime/src/cmp.rs:177
 - `dlisp_error_p` — runtime/src/errors.rs:87
@@ -220,8 +220,8 @@ Registered into the default environment.
 - `dlisp_map_get` — runtime/src/maps.rs:197
 - `dlisp_map_p` — runtime/src/predicates.rs:65
 - `dlisp_merge` — runtime/src/maps.rs:311
-- `dlisp_mod` — runtime/src/arith.rs:99
-- `dlisp_mul` — runtime/src/arith.rs:85
+- `dlisp_mod` — runtime/src/arith.rs:114
+- `dlisp_mul` — runtime/src/arith.rs:100
 - `dlisp_neq` — runtime/src/cmp.rs:247
 - `dlisp_nil_p` — runtime/src/predicates.rs:8
 - `dlisp_number_p` — runtime/src/predicates.rs:26
@@ -231,6 +231,7 @@ Registered into the default environment.
 - `dlisp_read_line` — runtime/src/io.rs:165
 - `dlisp_read_stdin` — runtime/src/io.rs:179
 - `dlisp_reduce` — runtime/src/higher_order.rs:188
+- `dlisp_require_dotimes_count` — runtime/src/arith.rs:73
 - `dlisp_require_number` — runtime/src/arith.rs:60
 - `dlisp_reverse` — runtime/src/lists.rs:118
 - `dlisp_script_args` — runtime/src/sys.rs:179
@@ -257,7 +258,7 @@ Registered into the default environment.
 - `dlisp_string_trim_left` — runtime/src/strings.rs:205
 - `dlisp_string_trim_right` — runtime/src/strings.rs:212
 - `dlisp_string_upper` — runtime/src/strings.rs:170
-- `dlisp_sub` — runtime/src/arith.rs:78
+- `dlisp_sub` — runtime/src/arith.rs:93
 - `dlisp_substring` — runtime/src/strings.rs:32
 - `dlisp_symbol_p` — runtime/src/predicates.rs:44
 - `dlisp_take` — runtime/src/lists.rs:286

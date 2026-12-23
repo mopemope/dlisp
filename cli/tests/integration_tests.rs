@@ -899,6 +899,35 @@ fn test_compile_supports_vector_literals_and_collection_parity() {
 }
 
 #[test]
+fn spawn_argument_effects_are_visible_to_the_jit_return_check() {
+    let (_dir, script, binary) = write_temp_script(
+        "spawn_return",
+        r#"(defun sink (value) 0)
+           (defun assigned ()
+             (let ((x nil)) (spawn sink (setq x (lambda () 7))) x))
+           (defun thrown ()
+             (try (spawn sink (throw (lambda () 8))) (catch e (error-value e))))
+           (let ((f (assigned)) (g (thrown))) (print (f)) (print (g)))"#,
+    );
+    let expected = "7\n8\n";
+    dlisp_cmd()
+        .arg("--explain-jit")
+        .arg(&script)
+        .assert()
+        .success()
+        .stdout(expected)
+        .stderr(predicate::str::contains("interpreter boundary: closure-bearing return").count(2));
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&binary)
+        .assert()
+        .success();
+    Command::new(binary).assert().success().stdout(expected);
+}
+
+#[test]
 fn test_compile_supports_loops_and_higher_order_predicates() {
     // while/dotimes/dolist and some/every/find/for-each must compile to
     // native code with interpreter-identical results.
