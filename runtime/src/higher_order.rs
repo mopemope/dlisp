@@ -404,6 +404,27 @@ pub enum SortKey {
 pub const SORT_KEY_ERROR: &str =
     "sort-by requires all keys to be numbers or all keys to be strings";
 
+/// Pick a single ordering for the whole input. Switching to display
+/// order per pair would allow cycles such as 2 < 11 < "15" < 2.
+pub fn sort_values<T>(
+    items: Vec<T>,
+    numeric: impl Fn(&T) -> Option<SortKey>,
+    display: impl Fn(&T) -> String,
+) -> Result<Vec<T>, &'static str> {
+    if items.iter().all(|v| numeric(v).is_some()) {
+        let mut keyed: Vec<_> = items
+            .into_iter()
+            .map(|v| (numeric(&v).unwrap(), v))
+            .collect();
+        sort_keyed(&mut keyed).map_err(|_| "sort cannot order NaN")?;
+        Ok(keyed.into_iter().map(|(_, v)| v).collect())
+    } else {
+        let mut items = items;
+        items.sort_by_cached_key(display);
+        Ok(items)
+    }
+}
+
 pub fn sort_keyed<T>(items: &mut [(SortKey, T)]) -> Result<(), &'static str> {
     use SortKey::{Float, Integer, Text};
     let text = matches!(items.first(), Some((Text(_), _)));

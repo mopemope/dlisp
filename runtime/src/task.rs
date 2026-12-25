@@ -46,18 +46,28 @@ extern "C" fn run_user_main_wrapper(_sb: *mut c_void, arg: *mut c_void) -> *mut 
         // process so compiled programs surface errors like the interpreter
         // does (which prints "Error in main:" and exits 1).
         if crate::errors::dlisp_thrown_pending() != 0 {
+            let location = crate::errors::take_location();
             let thrown = crate::errors::dlisp_take_thrown();
+            let message = crate::print::format_lisp_value(thrown);
             if std::env::var_os("DLISP_DIAGNOSTICS").is_some_and(|v| v == "json") {
-                let message = crate::print::format_lisp_value(thrown);
+                let site = location.as_ref();
                 eprintln!(
                     "{}",
-                    serde_json::json!({"version":1,"file":null,"diagnostics":[{
+                    serde_json::json!({"version":1,"file":site.map(|s|&s.file),"diagnostics":[{
                         "code":"runtime_error","phase":"aot","message":message,
-                        "line":null,"column":null,"byte_start":null,"byte_end":null
+                        "line":site.map(|s|s.line),"column":site.map(|s|s.column),
+                        "byte_start":site.map(|s|s.start),"byte_end":site.map(|s|s.end)
                     }]})
                 );
+            } else if let Some(site) = location {
+                let file = crate::errors::escape_controls(&site.file, false);
+                let message = crate::errors::escape_controls(&message, false);
+                eprintln!(
+                    "{file}:{}:{}: Error in main: {message}",
+                    site.line, site.column
+                );
             } else {
-                eprintln!("\x1b[31mError in main:\x1b[0m DLISP_THROW");
+                eprintln!("Error in main: {message}");
             }
             std::process::exit(1);
         }

@@ -412,6 +412,7 @@ impl Plan {
         self,
         env: &mut Environment,
         output: &mut Vec<Value>,
+        mut record: impl FnMut(&LocatedForm) -> Result<(), String>,
     ) -> Result<(), String> {
         // AOT normally hoists function declarations. An import must not
         // retroactively resolve uses preceding its initialization.
@@ -436,6 +437,7 @@ impl Plan {
                 Value::List(vec![]),
             ];
             for form in unit.forms {
+                record(&form)?;
                 if matches!(declaration(&form.value), Some(("defun", _))) {
                     output.push(form.value);
                 } else {

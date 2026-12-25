@@ -80,8 +80,6 @@ impl ScriptIoBindings {
                             .or_else(|| self.by_name.get(symbol))
                     {
                         used.include(symbol, *code, callee);
-                    } else if symbol == "recv" {
-                        used.builtins.insert("recv");
                     } else if let Some((builtin, _)) = TRACKED_COMPILED_BUILTINS
                         .iter()
                         .find(|(builtin, _)| *builtin == symbol)
@@ -123,7 +121,8 @@ impl ScriptIoBindings {
         let mut pending = Vec::new();
         let mut enqueue = |used: &Dependencies, env: &Environment, pending: &mut Vec<_>| {
             if TRACKED_COMPILED_BUILTINS.iter().any(|(name, original)| {
-                used.direct_builtins.contains(name) && env.get(name).as_ref() != Some(original)
+                used.direct_builtins.contains(name)
+                    && env.get(name) != Some(Value::NativeFunc(*original))
             }) {
                 return Some(Fallback::ChangedBindings);
             }
@@ -150,15 +149,46 @@ impl ScriptIoBindings {
         None
     }
 
-    pub(super) fn local_task_fallback(&self, code: usize) -> Option<Fallback> {
+    pub(super) fn local_task_fallback(&self, code: usize, args: &[Value]) -> Option<Fallback> {
         let registry = self.by_address.lock();
         // Compiled code from outside this session has no dependency metadata.
         let Some(used) = registry.get(&code) else {
             return Some(Fallback::LocalTasks);
         };
-        if used.builtins.contains("recv") {
+        // A native callback can be passed by the caller instead of being
+        // named in the function body. Check before executing side effects.
+        let mut callbacks = Vec::new();
+        let mut work: Vec<_> = args.iter().collect();
+        while let Some(arg) = work.pop() {
+            match arg {
+                Value::NativeFunc(_) => {
+                    if let Some((name, _)) = TRACKED_COMPILED_BUILTINS
+                        .iter()
+                        .find(|(_, f)| arg == &Value::NativeFunc(*f))
+                    {
+                        callbacks.push(*name);
+                    }
+                }
+                Value::Vector(xs) | Value::List(xs) => work.extend(xs),
+                Value::Map(_) | Value::MapLiteral(_) => {
+                    work.extend(arg.map_entries().flat_map(|(k, v)| [k, v]))
+                }
+                Value::Error(inner) => work.push(inner),
+                _ => {}
+            }
+        }
+        if used.builtins.contains("recv") || callbacks.contains(&"recv") {
             Some(Fallback::LocalReceive)
-        } else if used.builtins.iter().any(|&name| {
+        } else if used
+            .builtins
+            .iter()
+            .chain(&callbacks)
+            .any(|&name| matches!(name, "deref" | "try-recv"))
+        {
+            // A mutable handle may yield a blocking callback. Reading it
+            // here would race with updates or consume a channel message.
+            Some(Fallback::MutableCallback)
+        } else if used.builtins.iter().chain(&callbacks).any(|&name| {
             matches!(
                 name,
                 "read-line"

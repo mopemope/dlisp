@@ -60,7 +60,7 @@ pub(super) async fn apply_with_source(
             // the same thread. Choose before executing any of the body.
             if let Some(code_ptr) = jit_code {
                 let fallback = if interpreter.has_other_local_tasks()
-                    && let Some(reason) = interpreter.jit.local_task_fallback(code_ptr)
+                    && let Some(reason) = interpreter.jit.local_task_fallback(code_ptr, &args)
                 {
                     Some(reason)
                 } else if interpreter.jit.returns_closure(code_ptr) {

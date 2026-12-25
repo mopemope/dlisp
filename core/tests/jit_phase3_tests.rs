@@ -218,6 +218,8 @@ fn compile_expr_in_function(module: &mut JITModule, ast: &Value, func_name: &str
         closure_scope_ids: Vec::new(),
         loop_frames: Vec::new(),
         try_frames: Vec::new(),
+        locations: &Default::default(),
+        location: None,
         captured_vars: HashMap::new(),
         env_param: None,
         ptr_type: int,

@@ -86,8 +86,7 @@ pub unsafe extern "C" fn dlisp_is_empty(val: *mut DlispValue) -> *mut DlispValue
             }
             ValueType::String => *(*val).payload.str_val == 0,
             _ => {
-                eprintln!("Type Error: empty? requires a collection or string");
-                std::process::abort();
+                return crate::errors::raise_message("empty? requires a collection or string");
             }
         };
         dlisp_make_bool(is_empty)

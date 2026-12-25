@@ -88,7 +88,6 @@ pub async fn compile_file(
     let content = diagnostics::read(&file)?;
     match diagnostics::parse(&file, &content) {
         Ok(forms) => {
-            let vals = forms.into_iter().map(|form| form.value).collect();
             let mut options = CompilerOptions::default();
             if release {
                 options.optimization_level = OptimizationLevel::SpeedAndSize;
@@ -98,7 +97,7 @@ pub async fn compile_file(
             }
             let compiler = AOTCompiler::with_options(options);
             let base_dir = file.parent().unwrap_or_else(|| Path::new("."));
-            match compiler.compile_with_dependencies(vals, base_dir).await {
+            match compiler.compile_located(forms, base_dir).await {
                 Ok(object) => {
                     let output_file = output
                         .or_else(|| file.file_stem().map(PathBuf::from))

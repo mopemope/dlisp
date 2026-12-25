@@ -88,7 +88,7 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut SyntaxMaps<'a>) -> Option<*m
         }
         Value::NativeFunc(_) => TRACKED_COMPILED_BUILTINS
             .iter()
-            .find(|(_, original)| value == original)
+            .find(|(_, original)| *value == Value::NativeFunc(*original))
             .and_then(|(name, _)| dlisp_runtime::builtin_values::id(name))
             .map(dlisp_runtime::dlisp_builtin_function),
         _ => None,
@@ -136,7 +136,7 @@ unsafe fn decode(ptr: *mut DlispValue, syntax: &SyntaxMaps) -> Option<Value> {
             TRACKED_COMPILED_BUILTINS
                 .iter()
                 .find(|(builtin, _)| *builtin == name)
-                .map(|(_, value)| value.clone())
+                .map(|(_, value)| Value::NativeFunc(*value))
         }
         ValueType::Error => {
             let inner = unsafe { value.payload.ptr_val as *mut DlispValue };

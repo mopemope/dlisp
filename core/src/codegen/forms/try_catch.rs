@@ -140,14 +140,7 @@ pub(in crate::codegen) fn throw_value<M: Module>(
     let call = ctx.builder.ins().call(func, &[val]);
     let sentinel = ctx.builder.inst_results(call)[0];
 
-    match ctx.try_frames.last().copied() {
-        Some(catch_block) => {
-            ctx.builder.ins().jump(catch_block, &[]);
-        }
-        None => {
-            ctx.builder.ins().return_(&[sentinel]);
-        }
-    }
+    ctx.propagate_throw(sentinel);
     sentinel
 }
 

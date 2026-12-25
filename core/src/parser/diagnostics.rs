@@ -70,19 +70,4 @@ pub fn escape_source_name(source_name: impl Display) -> String {
     escape_controls(&source_name.to_string(), false)
 }
 
-pub(crate) fn escape_controls(text: &str, preserve_tabs: bool) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for ch in text.chars() {
-        // Escape line separators and directional controls as well as control codes.
-        let affects_layout = matches!(
-            ch,
-            '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-        );
-        if (ch.is_control() || affects_layout) && !(preserve_tabs && ch == '\t') {
-            escaped.extend(ch.escape_default());
-        } else {
-            escaped.push(ch);
-        }
-    }
-    escaped
-}
+pub(crate) use dlisp_runtime::errors::escape_controls;

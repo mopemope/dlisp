@@ -1,9 +1,5 @@
 use crate::ast::Value;
 use futures::future::LocalBoxFuture;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-static GENSYM_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
 /// (gensym) or (gensym prefix)
 /// Generates a unique symbol. The optional prefix must be a string or symbol.
 /// Returns an error if more than one argument is passed, or if the argument
@@ -26,7 +22,7 @@ pub fn gensym(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> 
         "G__".to_string()
     };
 
-    let count = GENSYM_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let count = dlisp_runtime::builtin_values::extra::next_symbol_id();
     let sym = format!("{}{}", prefix, count);
 
     Box::pin(async move { Ok(Value::Symbol(sym)) })

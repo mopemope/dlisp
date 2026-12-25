@@ -19,27 +19,7 @@ pub fn abs(args: &[Value]) -> futures::future::LocalBoxFuture<'static, Result<Va
     })
 }
 
-/// Keep the full i64 exponent, including its parity and i64::MIN magnitude.
-fn pow_integer_exponent(mut base: f64, exponent: i64) -> f64 {
-    if let Ok(exponent) = i32::try_from(exponent) {
-        return base.powi(exponent);
-    }
-    if exponent < 0 {
-        base = base.recip();
-    }
-    let mut exponent = exponent.unsigned_abs();
-    let mut result = 1.0;
-    while exponent != 0 {
-        if exponent & 1 != 0 {
-            result *= base;
-        }
-        exponent >>= 1;
-        if exponent != 0 {
-            base *= base;
-        }
-    }
-    result
-}
+use dlisp_runtime::builtin_values::extra::pow_integer_exponent;
 
 /// (pow base exp)
 /// Returns base raised to the power of exp.

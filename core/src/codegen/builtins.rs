@@ -182,6 +182,7 @@ pub struct BuiltinDefinitions {
     pub dlisp_thrown_pending: FuncId,
     pub dlisp_take_thrown: FuncId,
     pub dlisp_throw: FuncId,
+    pub dlisp_record_location: FuncId,
     pub dlisp_make_error: FuncId,
     pub dlisp_error_p: FuncId,
     pub dlisp_error_value: FuncId,
@@ -1021,6 +1022,15 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
     let take_thrown_id = module
         .declare_function("dlisp_take_thrown", Linkage::Import, &args_sig)
         .map_err(|e| e.to_string())?;
+    let mut location_sig = module.make_signature();
+    location_sig.params.push(AbiParam::new(int));
+    location_sig.params.push(AbiParam::new(types::I64));
+    location_sig.params.push(AbiParam::new(types::I64));
+    location_sig.params.push(AbiParam::new(types::I64));
+    location_sig.params.push(AbiParam::new(types::I64));
+    let location_id = module
+        .declare_function("dlisp_record_location", Linkage::Import, &location_sig)
+        .map_err(|e| e.to_string())?;
     // dlisp_throw(DlispValue*) -> DlispValue* (returns the sentinel)
     let throw_id = module
         .declare_function("dlisp_throw", Linkage::Import, &car_sig)
@@ -1216,6 +1226,7 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_throw_sentinel: throw_sentinel_id,
         dlisp_thrown_pending: thrown_pending_id,
         dlisp_take_thrown: take_thrown_id,
+        dlisp_record_location: location_id,
         dlisp_throw: throw_id,
         dlisp_make_error: make_error_id,
         dlisp_error_p: error_p_id,
