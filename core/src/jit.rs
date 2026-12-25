@@ -352,6 +352,14 @@ impl JIT {
             dlisp_runtime::dlisp_tcp_read_line as *const u8,
         );
         builder.symbol(
+            "dlisp_tcp_read_bytes",
+            dlisp_runtime::dlisp_tcp_read_bytes as *const u8,
+        );
+        builder.symbol(
+            "dlisp_tcp_write_bytes",
+            dlisp_runtime::dlisp_tcp_write_bytes as *const u8,
+        );
+        builder.symbol(
             "dlisp_tcp_write",
             dlisp_runtime::dlisp_tcp_write as *const u8,
         );

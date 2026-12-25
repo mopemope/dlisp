@@ -175,6 +175,8 @@ fn usage(name: &str) -> &'static str {
         "tcp-listen" => "address",
         "tcp-local-addr" | "tcp-accept" => "listener",
         "tcp-read-line" => "client",
+        "tcp-read-bytes" => "client length",
+        "tcp-write-bytes" => "client bytes",
         "tcp-write" | "tcp-write-line" => "client text",
         "tcp-close" => "handle",
         "string-byte-length" => "text",

@@ -27,7 +27,7 @@ pub mod sys;
 pub mod type_ops;
 pub mod vector;
 
-pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 14] = [
+pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 16] = [
     ("script-args", Value::NativeFunc(sys::get_script_args)),
     ("read-line", Value::NativeFunc(io::read_line)),
     ("read-stdin", Value::NativeFunc(io::read_stdin)),
@@ -35,6 +35,8 @@ pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 14] = [
     ("tcp-local-addr", Value::NativeFunc(net::tcp_local_addr)),
     ("tcp-accept", Value::NativeFunc(net::tcp_accept)),
     ("tcp-read-line", Value::NativeFunc(net::tcp_read_line)),
+    ("tcp-read-bytes", Value::NativeFunc(net::tcp_read_bytes)),
+    ("tcp-write-bytes", Value::NativeFunc(net::tcp_write_bytes)),
     ("tcp-write", Value::NativeFunc(net::tcp_write)),
     ("tcp-write-line", Value::NativeFunc(net::tcp_write_line)),
     ("tcp-close", Value::NativeFunc(net::tcp_close)),
@@ -97,6 +99,14 @@ pub fn install(env: &mut Environment) {
     env.set(
         "tcp-read-line".to_string(),
         Value::NativeFunc(net::tcp_read_line),
+    );
+    env.set(
+        "tcp-read-bytes".to_string(),
+        Value::NativeFunc(net::tcp_read_bytes),
+    );
+    env.set(
+        "tcp-write-bytes".to_string(),
+        Value::NativeFunc(net::tcp_write_bytes),
     );
     env.set("tcp-write".to_string(), Value::NativeFunc(net::tcp_write));
     env.set(

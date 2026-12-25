@@ -1436,9 +1436,11 @@ fn tcp_handles_and_errors_match_across_paths() {
     );
 }
 
-#[test]
-fn http_server_handles_successive_connections() {
-    use std::net::{SocketAddr, TcpStream};
+fn with_http_server(
+    source: &Path,
+    check: impl Fn(&str, std::net::SocketAddr, &mut std::process::Child),
+) {
+    use std::net::SocketAddr;
     struct Server(std::process::Child);
     impl Drop for Server {
         fn drop(&mut self) {
@@ -1446,15 +1448,14 @@ fn http_server_handles_successive_connections() {
             let _ = self.0.wait();
         }
     }
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../example-lisp/http_server.lisp");
     for mode in ["jit", "aot", "aot-release"] {
         let dir = TempDir::new().unwrap();
         let mut cmd = if mode == "jit" {
             let mut cmd = ProcessCommand::new(env!("CARGO_BIN_EXE_dlisp"));
-            cmd.arg(&source);
+            cmd.arg(source);
             cmd
         } else {
-            let _ = source_command(&source, mode, &dir);
+            let _ = source_command(source, mode, &dir);
             ProcessCommand::new(dir.path().join("probe"))
         };
         let mut server = Server(
@@ -1478,6 +1479,19 @@ fn http_server_handles_successive_connections() {
             .parse()
             .unwrap();
         assert!(addr.ip().is_loopback());
+        check(mode, addr, &mut server.0);
+    }
+}
+
+#[test]
+fn http_server_handles_successive_connections() {
+    use std::net::TcpStream;
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../example-lisp/http_server.lisp");
+    with_http_server(&source, |mode, addr, _| {
+        // A partial request must not block a second client.
+        let mut slow = TcpStream::connect(addr).unwrap();
+        slow.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        slow.write_all(b"GET / HTTP/1.1\r\n").unwrap();
         for (request, status, body) in [
             ("GET / HTTP/1.1\r\n", "400 Bad Request", "Bad Request"),
             (
@@ -1500,7 +1514,119 @@ fn http_server_handles_successive_connections() {
             stream.read_to_string(&mut response).unwrap();
             assert_eq!(response, format!("HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()),"{mode}");
         }
-    }
+        slow.write_all(b"Host: localhost\r\n\r\n").unwrap();
+        let mut response = String::new();
+        slow.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{mode}");
+        for (headers, status) in [
+            ("", 411),
+            ("Expect: 100-continue\r\n", 417),
+            ("Content-Length : 0\r\n", 400),
+            ("Content-Length: -1\r\n", 400),
+            ("Content-Length: 2.0\r\n", 400),
+            ("Content-Length: 65537\r\n", 413),
+            ("Content-Length: 1\r\ncontent-length: 1\r\n", 400),
+            ("Transfer-Encoding: chunked\r\nContent-Length: 0\r\n", 400),
+            ("Content-Length: 4\r\n", 400),
+        ] {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            write!(
+                stream,
+                "POST /echo HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n"
+            )
+            .unwrap();
+            stream.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {status} ")),
+                "{mode} {headers:?} {response:?}"
+            );
+        }
+        for body in [&b""[..], &b"\0\xff\r\nabc"[..], &[42; 65536][..]] {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut request = format!(
+                "POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            )
+            .into_bytes();
+            request.extend_from_slice(body);
+            stream.write_all(&request).unwrap();
+            let mut response = Vec::new();
+            stream.read_to_end(&mut response).unwrap();
+            let prefix = format!("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len());
+            assert!(
+                response.starts_with(prefix.as_bytes()),
+                "{mode} {:?}",
+                String::from_utf8_lossy(&response[..response.len().min(150)])
+            );
+            assert!(
+                &response[prefix.len()..] == body,
+                "{mode} length {}",
+                body.len()
+            );
+        }
+    });
+}
+
+#[test]
+fn http_handler_errors_are_isolated_and_shutdown_stops_workers() {
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("custom.lisp");
+    fs::write(
+        &source,
+        r#"
+        (require "http")
+        (defun main ()
+          (let ((listener (tcp-listen "127.0.0.1:0")))
+            (print (tcp-local-addr listener))
+            (http-serve listener
+              (lambda (request)
+                (let ((path (get request :target)))
+                  (cond
+                    ((= path "/throw") (throw "oops"))
+                    ((= path "/bad") (http-response 200 [256]))
+                    (true (progn (tcp-close listener) (http-response 200 "bye")))))))))"#,
+    )
+    .unwrap();
+    with_http_server(&source, |mode, addr, child| {
+        for (path, expected) in [
+            ("/throw", "500 Internal Server Error"),
+            ("/bad", "500 Internal Server Error"),
+            ("/stop", "200 OK"),
+        ] {
+            let mut stream = std::net::TcpStream::connect(addr).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
+            write!(stream, "GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {expected}\r\n")),
+                "{mode} {response:?}"
+            );
+            assert_eq!(response.matches("HTTP/1.1").count(), 1);
+        }
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success(), "{mode} {status}");
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(4),
+                "{mode} failed to stop"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    });
 }
 
 #[test]
@@ -1531,4 +1657,17 @@ fn closing_listener_interrupts_pending_accept() {
             .success()
             .stdout("true\n");
     }
+}
+
+#[test]
+fn tcp_byte_argument_errors_match_across_paths() {
+    run_case_in_modes(
+        r#"(try (tcp-read-bytes 0 -1) (catch e (print (error-value e))))
+           (try (tcp-read-bytes 0 65537) (catch e (print (error-value e))))
+           (try (tcp-write-bytes 0 [0 256]) (catch e (print (error-value e))))
+           (try (tcp-write-bytes 0 [-1]) (catch e (print (error-value e))))
+           (try (tcp-write-bytes 0 [1.5]) (catch e (print (error-value e))))"#,
+        "tcp-read-bytes: length must be between 0 and 65536\ntcp-read-bytes: length must be between 0 and 65536\ntcp-write-bytes: invalid arguments\ntcp-write-bytes: invalid arguments\ntcp-write-bytes: invalid arguments\n",
+        0, &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
 }

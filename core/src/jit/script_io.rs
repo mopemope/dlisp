@@ -165,6 +165,8 @@ impl ScriptIoBindings {
                     | "write-file"
                     | "tcp-accept"
                     | "tcp-read-line"
+                    | "tcp-read-bytes"
+                    | "tcp-write-bytes"
                     | "tcp-write"
                     | "tcp-write-line"
             )

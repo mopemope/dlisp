@@ -165,6 +165,8 @@
   - `(tcp-listen "127.0.0.1:0")` は IP アドレスとポートを指定して待ち受け、整数ハンドルを返す。IPv6 は `"[::1]:8080"` の形式。ポート 0 は OS が選ぶ。`(tcp-local-addr listener)` で実際の待受アドレスを文字列として取得する。
   - `(tcp-accept listener)` は接続を待ち、通信用の整数ハンドルを返す。ソケットの読み書きには各システムコールごとに 5 秒のタイムアウトを設定する。接続全体の時間制限はない。
   - `(tcp-read-line client)` は LF または CRLF を除く 1 行を返す。空行は空文字列、EOF 直前の未終端行はその内容、EOF は `nil`。改行込みで 8192 バイトを超える行、NUL、不正な UTF-8 はエラー。読み取りエラー後は接続を閉じること。
+  - `(tcp-read-bytes client length)` は 0〜65536 バイトを指定数だけ読み、0〜255 の整数ベクターを返す。0 なら空ベクター、途中で EOF に達するとエラー。行読み取りとバッファを共有する。
+  - `(tcp-write-bytes client bytes)` は 0〜255 の整数だけからなるベクターを検査してから改行を加えずに全バイトを送信し、成功時は `true` を返す。
   - `(tcp-write client text)` は文字列をそのまま、`(tcp-write-line client text)` は末尾に CRLF を加えて送信し、成功時に `true` を返す。
   - ハンドルはプロセス内で共有し、待受・通信ともに `(tcp-close handle)` で明示的に解放する。成功時は `true`。待受を閉じると、接続待ちの `tcp-accept` は捕捉可能なエラーになる。開始済みの通信の読み書きは中断せず、最後の操作が終了するとソケットが閉じる。
 - `(read-line)` は標準入力から 1 行読み、末尾の LF または CRLF を除いた文字列を返す。空行は空文字列、読み取る行が残っていなければ `nil` を返す
@@ -174,8 +176,17 @@
 - 不存在の場合、`read-file` は `nil`、`file-exists?` / `is-dir?` / `is-file?` / `delete-file` は `false`。それ以外の OS エラーは例外。`list-dir` の列挙順は保証しない。`delete-file` はディレクトリを再帰削除する
 - `sh` は単一文字列なら `sh -c`、複数文字列なら実行ファイルと引数として実行し、`{:status 整数 :stdout 文字列 :stderr 文字列}` を返す。終了コードが非ゼロでも map を返し、直接指定した実行ファイルが存在しない場合は status -1。シグナル終了も status -1
 - `read-file` の内容に NUL が含まれる場合は `read-file result contains NUL`、`sh` の stdout / stderr に NUL が含まれる場合は `sh output contains NUL`。いずれも全経路で捕捉可能エラーとなり、文字列を切り捨てない
-- compiled runtime の I/O は同期処理。`read-line`、`read-stdin`、`write-file`、`tcp-accept`、`tcp-read-line`、`tcp-write`、`tcp-write-line` に到達し得る関数は、同じセッションで評価器が起動した `spawn` のタスクが並行する場合、評価器の協調実行を使う。実行経路は関数本体の評価前に選ぶ
+- compiled runtime の I/O は同期処理。`read-line`、`read-stdin`、`write-file`、`tcp-accept`、`tcp-read-line`、`tcp-read-bytes`、`tcp-write-bytes`、`tcp-write`、`tcp-write-line` に到達し得る関数は、同じセッションで評価器が起動した `spawn` のタスクが並行する場合、評価器の協調実行を使う。実行経路は関数本体の評価前に選ぶ
 - `read-line`、`read-stdin`、`write-file`、`script-args`、上記の TCP 操作、`string-byte-length`、`json-parse`、`json-stringify` の束縛をユーザー定義で置き換えると、以前コンパイルされた呼び出しも新しい束縛を使う
+
+## HTTP
+
+`(require "http")` は HTTP/1.1 の GET と POST を扱う。接続ごとに 1 リクエストを処理して閉じる。TLS、keep-alive、chunked 転送、完全な HTTP 構文検証には対応しない。
+
+- `(http-serve listener handler)` は4 個の `spawn` タスクで最大 4 接続を同時に処理する。待受を閉じると処理中の接続が終了してから戻る。接続受付が中断された場合や接続が確立前に破棄された場合は再試行し、その他の受付エラーでは待受を閉じて全ワーカー終了後にエラーを送出する。`(http-serve-one listener handler)` は 1 接続だけ処理する。待受ハンドルは呼び出し元で管理する。
+- `(http-read-request client)` の戻り値を handler に渡す。`:method` は文字列、`:target` はクエリを含む未加工のリクエストターゲット、`:headers` は小文字の名前から文字列へのマップ、`:body` はバイトの整数ベクター。
+- Host 必須。ヘッダーは ASCII の最大 64 行、名前は最大 128 文字。重複、Transfer-Encoding、GET の非空本文は 400、Expect は 417。POST は 20 桁以内の十進 Content-Length を必要とし、欠落は 411、桁数超過または 65536 バイト超は 413、途中 EOF は 400。
+- handler は `(http-response status body)` で応答を作る。ステータスは 200、201、400、404、411、413、417、500 に対応する。`(http-write-response client response)` は文字列を UTF-8 の text/plain、バイトベクターを application/octet-stream として送る。handler の例外には 500 を返す。
 
 ## JSON
 

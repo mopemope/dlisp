@@ -74,8 +74,10 @@ pub use net::dlisp_tcp_accept;
 pub use net::dlisp_tcp_close;
 pub use net::dlisp_tcp_listen;
 pub use net::dlisp_tcp_local_addr;
+pub use net::dlisp_tcp_read_bytes;
 pub use net::dlisp_tcp_read_line;
 pub use net::dlisp_tcp_write;
+pub use net::dlisp_tcp_write_bytes;
 pub use net::dlisp_tcp_write_line;
 pub use predicates::{
     dlisp_is_empty, dlisp_keyword_p, dlisp_list_p, dlisp_map_p, dlisp_nil_p, dlisp_number_p,

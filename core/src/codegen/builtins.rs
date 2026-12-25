@@ -55,6 +55,8 @@ pub struct BuiltinDefinitions {
     pub dlisp_tcp_local_addr: FuncId,
     pub dlisp_tcp_accept: FuncId,
     pub dlisp_tcp_read_line: FuncId,
+    pub dlisp_tcp_read_bytes: FuncId,
+    pub dlisp_tcp_write_bytes: FuncId,
     pub dlisp_tcp_write: FuncId,
     pub dlisp_tcp_write_line: FuncId,
     pub dlisp_tcp_close: FuncId,
@@ -564,6 +566,12 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
     let tcp_read_line_id = module
         .declare_function("dlisp_tcp_read_line", Linkage::Import, &read_file_sig)
         .map_err(|e| e.to_string())?;
+    let tcp_read_bytes_id = module
+        .declare_function("dlisp_tcp_read_bytes", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
+    let tcp_write_bytes_id = module
+        .declare_function("dlisp_tcp_write_bytes", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
     let tcp_write_id = module
         .declare_function("dlisp_tcp_write", Linkage::Import, &read_file_sig)
         .map_err(|e| e.to_string())?;
@@ -942,6 +950,8 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_tcp_local_addr: tcp_local_addr_id,
         dlisp_tcp_accept: tcp_accept_id,
         dlisp_tcp_read_line: tcp_read_line_id,
+        dlisp_tcp_read_bytes: tcp_read_bytes_id,
+        dlisp_tcp_write_bytes: tcp_write_bytes_id,
         dlisp_tcp_write: tcp_write_id,
         dlisp_tcp_write_line: tcp_write_line_id,
         dlisp_tcp_close: tcp_close_id,
