@@ -1,6 +1,7 @@
 //! Process-local TCP handles shared by the evaluator and compiled code.
 //! Never hold the handle table lock across socket operations.
 use crate::errors::{gc_string, raise_message};
+use crate::http_io::Socket as Transport;
 use crate::http_server::{Peer, Server};
 use crate::lists::list_to_vec;
 use crate::tls::State;
@@ -9,7 +10,7 @@ use crate::{dlisp_make_bool, dlisp_make_int, dlisp_make_nil};
 use std::collections::HashMap;
 use std::ffi::CStr;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -26,8 +27,8 @@ pub(crate) enum Socket {
     Exchange(Mutex<crate::http2::Exchange>),
     Stream {
         peer: Arc<Peer>,
-        reader: Mutex<BufReader<TcpStream>>,
-        writer: Mutex<TcpStream>,
+        reader: Mutex<BufReader<Transport>>,
+        writer: Mutex<Transport>,
     },
 }
 
@@ -178,7 +179,23 @@ fn read_line(reader: &mut dyn BufRead) -> Result<Output, String> {
 }
 
 pub fn call(name: &str, args: &[Arg]) -> Result<Output, String> {
-    dispatch(name, args).map_err(|error| format!("{name}: {error}"))
+    dispatch(name, args).map_err(|error| {
+        if error == crate::http_cancel::CANCELLED
+            || (matches!(
+                name,
+                "http-body-next"
+                    | "http-stream-write"
+                    | "websocket-read"
+                    | "websocket-read-part"
+                    | "websocket-write"
+                    | "websocket-write-part"
+            ) && crate::http_cancel::check().is_err())
+        {
+            crate::http_cancel::CANCELLED.to_string()
+        } else {
+            format!("{name}: {error}")
+        }
+    })
 }
 
 fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
@@ -229,6 +246,7 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
             // Reacquire the handle on every attempt so close can release the
             // listener even when no peer ever connects. IDs are never reused.
             let (stream, config, advertisement, server) = loop {
+                crate::http_cancel::check()?;
                 let socket = lookup(*id)?;
                 if let Socket::Quic(listener, _) = socket.as_ref() {
                     let server = socket.server()?;
@@ -273,8 +291,10 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
             }
             insert(Socket::Stream {
                 peer,
-                reader: Mutex::new(BufReader::new(stream.try_clone().map_err(io_error)?)),
-                writer: Mutex::new(stream),
+                reader: Mutex::new(BufReader::new(Transport(
+                    stream.try_clone().map_err(io_error)?,
+                ))),
+                writer: Mutex::new(Transport(stream)),
             })
         }
         (

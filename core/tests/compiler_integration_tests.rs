@@ -19,6 +19,10 @@ fn test_add_lambda_jit() {
         .finish(settings::Flags::new(flag_builder))
         .unwrap();
     let mut builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
+    builder.symbol(
+        "dlisp_loop_checkpoint",
+        dlisp_runtime::dlisp_loop_checkpoint as *const u8,
+    );
 
     // Register dummy builtins
     builder.symbol("dlisp_make_int", dummy_make_int as *const u8);

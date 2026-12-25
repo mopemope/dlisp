@@ -226,7 +226,9 @@
                         (handler (assoc request :cancel-token token)))
                       (catch err nil))))
       (if (http-cancel token "expired")
-          (http-response 504 (http-reason 504))
+          (progn
+            (http-cancel handle "end")
+            (assoc (http-response 504 (http-reason 504)) :expired true))
           response))))
 
 (defun http-dispatch (client handler path)
@@ -243,6 +245,7 @@
                               (not (get response :websocket)) (get response :producer))))
               (when (and stream (not defer)) (tcp-close stream))
               (cond
+                ((and (= state 400) (map? response) (get response :expired)) response)
                 ((= state 400) (http-response 400 (http-reason 400)))
                 ((not (map? response)) (http-response 500 (http-reason 500)))
                 ((get response :websocket) (http-upgrade client request response))

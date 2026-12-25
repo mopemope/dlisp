@@ -28,6 +28,10 @@ fn create_jit_module() -> JITModule {
         .finish(settings::Flags::new(flag_builder))
         .unwrap();
     let mut builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
+    builder.symbol(
+        "dlisp_loop_checkpoint",
+        dlisp_runtime::dlisp_loop_checkpoint as *const u8,
+    );
 
     // Register all required symbols as dummies
     let unary_symbols = [

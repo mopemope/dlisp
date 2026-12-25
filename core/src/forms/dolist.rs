@@ -53,7 +53,9 @@ pub async fn dolist_form(
     let body = &args[1..];
     let mut loop_env = Rc::new(RefCell::new(Environment::new(Some(env.clone()))));
 
+    let mut ticks = 0;
     for elem in elements {
+        dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
         loop_env.borrow_mut().set(var_name.clone(), elem);
         for expr in body {
             interpreter.eval(expr.clone(), &mut loop_env).await?;
