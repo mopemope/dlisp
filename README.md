@@ -271,6 +271,9 @@ support. All registered builtins support direct calls and function values in JIT
 `compiled_function_value` for a callback such as `(map abs [-2 3])` and
 `jit` or `aot` for a direct call such as `(abs -2)`.
 See [agent_tools.lisp](example-lisp/agent_tools.lisp) for a runnable pipeline.
+[agent_report.lisp](example-lisp/agent_report.lisp) groups JSON rows by ID,
+keeps zero scores and reports missing scores. Run it with the bundled sample
+or pass a file containing a JSON array of records with `id` and `score`.
 
 ```sh
 dlisp --api sort-by

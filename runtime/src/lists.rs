@@ -309,21 +309,18 @@ pub unsafe extern "C" fn dlisp_flatten(val: *mut DlispValue) -> *mut DlispValue 
     }
 }
 
-unsafe fn unbox_count(n_ptr: *mut DlispValue, op: &str) -> usize {
+unsafe fn unbox_count(n_ptr: *mut DlispValue, op: &str) -> Result<usize, String> {
     unsafe {
         if n_ptr.is_null() || (*n_ptr).type_ != ValueType::Int {
-            eprintln!("Type Error: {} first argument must be an integer", op);
-            std::process::abort();
+            return Err(format!("{op} first argument must be an integer"));
         }
         let n = (*n_ptr).payload.int_val;
         if n < 0 {
-            eprintln!(
-                "Type Error: {} first argument must be a non-negative integer",
-                op
-            );
-            std::process::abort();
+            return Err(format!(
+                "{op} first argument must be a non-negative integer"
+            ));
         }
-        n as usize
+        Ok(usize::try_from(n).unwrap_or(usize::MAX))
     }
 }
 
@@ -335,7 +332,7 @@ pub unsafe extern "C" fn dlisp_take(
     val: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
-        let n = unbox_count(n_ptr, "take");
+        let n = native_try!(unbox_count(n_ptr, "take"));
         if val.is_null() || (*val).type_ == ValueType::Nil {
             return dlisp_make_nil();
         }
@@ -357,8 +354,9 @@ pub unsafe extern "C" fn dlisp_take(
                 rv
             }
             _ => {
-                eprintln!("Type Error: take second argument must be a list or vector");
-                std::process::abort();
+                return crate::errors::raise_message(
+                    "take second argument must be a list or vector",
+                );
             }
         };
         // The temporary Rust Vec is not traced by the collector.
@@ -375,7 +373,7 @@ pub unsafe extern "C" fn dlisp_drop(
     val: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
-        let n = unbox_count(n_ptr, "drop");
+        let n = native_try!(unbox_count(n_ptr, "drop"));
         if val.is_null() || (*val).type_ == ValueType::Nil {
             return dlisp_make_nil();
         }
@@ -397,8 +395,9 @@ pub unsafe extern "C" fn dlisp_drop(
                 rv
             }
             _ => {
-                eprintln!("Type Error: drop second argument must be a list or vector");
-                std::process::abort();
+                return crate::errors::raise_message(
+                    "drop second argument must be a list or vector",
+                );
             }
         };
         // The temporary Rust Vec is not traced by the collector.

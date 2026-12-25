@@ -161,6 +161,19 @@
 - `partition` の幅は正の整数に限る。0、負数、整数以外を渡すと、空のコレクションでも `try` で捕捉できるエラーになる
 - `assoc-in` と `update-in` は空でないキーパスを必要とする。空パスでは再帰や更新関数の呼び出しを行わず、`try` で捕捉できるエラーになる
 
+### core の集計と欠損値の扱い
+
+`(require "core")` で以下の関数とマクロを利用できる。
+
+- `(if-let (x expr) yes no)` は *expr* が真なら *x* を束縛して *yes* を、偽（`nil`, `false`, 整数 0）なら外側の環境で *no* を評価する。`(if-some [x expr] yes no)` では `nil` のときだけ *no* を選ぶ。`(when-some (x expr) body)` は `if-some` の *no* を `nil` としたもの。束縛には2要素の List または Vector を使い、初期化式は一度だけ評価する。
+- `(some->> x forms...)` は `->>` と同じく直前の値を各呼び出しの末尾に渡し、`nil` に達したら残りを評価せず `nil` を返す。
+- `(get-in-or m ks fallback)` は Map のキーと Vector の添字を順にたどる。空パスなら元の値、途中でパスが存在しなければ既定値、末端が存在すれば `nil` でもそのまま返す。通常の関数なので既定値の式も呼び出し前に評価する。
+- `(index-by f xs)` はキー `(f x)` から要素への Map を作り、重複時は最後の要素を採用する。`(frequencies-by f xs)` はキーごとの件数を Map にする。`(distinct-by f xs)` は各キーの最初の要素を入力順に残す。いずれもキー関数を各要素に一度だけ適用する。
+- `(sum xs)` と `(sum-by f xs)` は要素または変換結果を 0 から順に加算する。空の列と `nil` の合計は 0。
+- `(find-index pred xs)` は最初に条件を満たした位置（0 始まり）で停止し、見つからなければ `nil` を返す。位置 0 も有効なので結果の分岐には `if-some` が使える。
+- `(split-at n xs)` は `[(take n xs) (drop n xs)]` を返す。`take` と `drop` は非負整数と列（List、Vector、`nil`）を受け取り、引数の型と負の位置のエラーは `try` で捕捉できる。`(not-empty xs)` は `empty?` が真なら `nil`、それ以外は入力を返す。
+- `(string-blank? s)` は `nil`、空文字列、空白のみの文字列で真。`(string-join sep xs)` は要素を `str` と同様に文字列に変換し、文字列 *sep* を間に挟む。空の列と `nil` には空文字列を返す。
+
 ## 並行実行
 - `spawn` は別タスクで関数適用を走らせる。`(spawn f arg...)` は zero-arg thunk に lower される
 - channel: `(chan)` で作る unbounded FIFO。`(send ch v)` は `nil` を含む値を配送できれば `true`、closed なら `false` を返す(例外は投げない)。`(recv ch)` は値が来るまで待ち、closed + drained なら `nil`。`(try-recv ch)` は非ブロック。`(close ch)` は冪等

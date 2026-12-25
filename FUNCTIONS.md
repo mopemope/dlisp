@@ -141,7 +141,11 @@ Concurrency:
 `core` module:
 - `inc`, `dec`, `identity`, `constantly`, `second`, `third`
 - `zero?`, `positive?`, `negative?`, `empty-list?`
-- `when-let`
+- `when-let`, `if-let` は真偽で分岐する。`when-some`, `if-some` は `nil` だけを欠損として扱う
+- `get-in-or` は Map と Vector の入れ子を参照し、パスが存在しない場合だけ既定値を返す
+- `index-by`, `frequencies-by`, `distinct-by` はキー関数で索引作成、出現数の集計、重複排除を行う
+- `sum`, `sum-by`, `find-index`, `split-at`, `not-empty` は合計、位置検索、分割、空判定に使う
+- `string-blank?`, `string-join` は空白判定と区切り文字付きの連結に使う。[JSON レポートの例](example-lisp/agent_report.lisp)を参照
 - `match` — パターンマッチングマクロ。`(match expr (pattern body...)+)`。リテラル / 束縛 / `_` / `[p...]` (+ `&rest`、先頭に置くと列全体を束縛) / `{:k p}` (キー式を一度評価し、キーの存在と値のパターンを検査) / `(pat :when guard)` をサポートし、一致する節がなければ `nil`。詳細は `spec.md` の制御セクション
 - `range` — `(range end)` / `(range start end)` / `(range start end step)`。非整数引数や step 0 は `nil`。内部 helper として `range-build`, `range-iter` も定義される
 - コレクション: `member?`, `distinct`, `frequencies`, `group-by`, `merge-with`(2 map), `get-in`, `assoc-in`, `update-in`(unary f、パスは vector), `partition`, `interleave`（リスト・ベクターを混在可能、短い方で終了） — 全経路 compile 対応
@@ -153,4 +157,4 @@ Concurrency:
 - `partition` の幅は正の整数に限る。0、負数、整数以外を渡すと、空のコレクションでも `try` で捕捉できるエラーになる
 - `assoc-in` と `update-in` は空でないキーパスを必要とする。空パスでは再帰や更新関数の呼び出しを行わず、`try` で捕捉できるエラーになる
 - `thread-first-step`, `thread-last-step`
-- Threading macros: `->`, `->>`, `as->`, `some->`
+- Threading macros: `->`, `->>`, `as->`, `some->`, `some->>`

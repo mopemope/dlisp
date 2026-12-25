@@ -3670,3 +3670,50 @@ fn direct_builtin_gensym_does_not_reuse_macro_symbols() {
             });
     }
 }
+
+#[test]
+fn slice_errors_are_catchable_in_direct_and_indirect_calls() {
+    run_case_in_modes(
+        r#"(print (try (take -1 []) (catch e (error-value e))))
+           (print (try (drop false nil) (catch e (error-value e))))
+           (print (try (take 0 1) (catch e (error-value e))))
+           (print (try (apply drop [1 {}]) (catch e (error-value e))))
+           (print (try (apply take [-1 nil]) (catch e (error-value e))))"#,
+        concat!(
+            "take first argument must be a non-negative integer\n",
+            "drop first argument must be an integer\n",
+            "take second argument must be a list or vector\n",
+            "drop second argument must be a list or vector\n",
+            "take first argument must be a non-negative integer\n"
+        ),
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn agent_data_helpers_handle_missing_and_invalid_inputs() {
+    run_stdlib_case(
+        r#"(print (try (split-at -1 []) (catch e (error-value e))))
+           (print (try (split-at 1 false) (catch e (error-value e))))
+           (print (try (string-blank? 4) (catch e :type)))
+           (print (try (string-join nil []) (catch e :separator)))
+           (print [(find-index zero? nil) (some->> false (list 1)) (some->> 0 inc)])
+           (print (get-in-or {:a [false]} '(:a 0) true))"#,
+        "take first argument must be a non-negative integer\ntake second argument must be a list or vector\n:type\n:separator\n[nil (1 false) 1]\nfalse\n",
+    );
+}
+
+#[test]
+fn core_presence_macros_ignore_local_predicate_names() {
+    run_stdlib_case(
+        r#"(defun shadow ()
+             (let ((not (lambda (x) x)) (nil? (lambda (x) x)))
+               (print [(if-some [v false] v :missing)
+                       (when-some (v 0) (inc v))
+                       (some->> 1 inc)
+                       (some->> nil inc)])))
+           (shadow)"#,
+        "[false 1 2 nil]\n",
+    );
+}
