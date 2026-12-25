@@ -4,6 +4,8 @@ use crate::http_cancel::{NativeLoop, native_try};
 use crate::lists::list_to_vec;
 use crate::value::{DlispValue, ValueType};
 use crate::{dlisp_make_bool, dlisp_make_nil};
+#[cfg(unix)]
+pub(crate) use atomic::startup;
 use std::ffi::CStr;
 use std::fs;
 use std::io::{self, ErrorKind, Read};

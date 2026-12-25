@@ -65,6 +65,8 @@ pub fn exit_script(code: i32) -> ! {
 /// Initializes the application arguments once, before a script starts.
 pub fn init_script_args(args: impl IntoIterator<Item = OsString>) {
     SCRIPT_ARGS.get_or_init(|| {
+        #[cfg(unix)]
+        crate::io::startup();
         args.into_iter()
             .map(|arg| {
                 arg.into_string()

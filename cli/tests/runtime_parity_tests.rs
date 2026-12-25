@@ -803,6 +803,67 @@ fn script_io_stdin_errors_are_catchable_and_consumed_once() {
 
 #[cfg(unix)]
 #[test]
+fn startup_recovers_only_recorded_unlocked_slots_before_user_code() {
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+    for mode in ["interpreter", "checked-jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let parent = dir.path().join("external");
+        let state = dir.path().join("recovery");
+        let registry = state.join("dlisp/pending-writes");
+        fs::create_dir_all(&registry).unwrap();
+        fs::set_permissions(&registry, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::create_dir(&parent).unwrap();
+        let slot = parent.join(format!(".dlisp-write-{}", "a".repeat(24)));
+        fs::create_dir(&slot).unwrap();
+        fs::set_permissions(&slot, fs::Permissions::from_mode(0o700)).unwrap();
+        let lock = fs::File::open(&slot).unwrap();
+        lock.lock().unwrap();
+        let meta = lock.metadata().unwrap();
+        let record = |ino| {
+            registry.join(format!(
+                "{}-{}-{}",
+                meta.dev(),
+                ino,
+                slot.file_name().unwrap().to_str().unwrap()
+            ))
+        };
+        let data = slot.join(format!("data-{}", meta.ino()));
+        fs::write(&data, "pending").unwrap();
+        let stderr = if mode == "checked-jit" {
+            "JIT main: compiled\n"
+        } else {
+            ""
+        };
+        let probe = || {
+            let mut cmd = program_command(
+                &format!(
+                    r#"(print (file-exists? "external/{}/data-{}"))"#,
+                    slot.file_name().unwrap().to_str().unwrap(),
+                    meta.ino()
+                ),
+                mode,
+                &dir,
+            );
+            cmd.current_dir(dir.path())
+                .env("XDG_STATE_HOME", &state)
+                .timeout(Duration::from_secs(10));
+            cmd
+        };
+        symlink(&parent, record(meta.ino())).unwrap();
+        probe().assert().success().stderr(stderr).stdout("true\n");
+        drop(lock);
+        fs::remove_file(record(meta.ino())).unwrap();
+        symlink(&parent, record(meta.ino() + 1)).unwrap();
+        probe().assert().success().stderr(stderr).stdout("true\n");
+        symlink(&parent, record(meta.ino())).unwrap();
+        probe().assert().success().stderr(stderr).stdout("false\n");
+        assert!(!slot.exists());
+        assert!(!record(meta.ino()).is_symlink());
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn script_io_atomic_replacement_outside_requests() {
     for mode in ["interpreter", "jit", "aot", "aot-release"] {
         let dir = TempDir::new().unwrap();
