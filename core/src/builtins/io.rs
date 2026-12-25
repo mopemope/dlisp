@@ -40,14 +40,12 @@ pub fn read_file(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String
             _ => return Err("read-file requires a string argument".to_string()),
         };
 
-        match fs::read_to_string(&path).await {
-            Ok(content) if content.contains('\0') => {
-                Err("read-file result contains NUL".to_string())
-            }
-            Ok(content) => Ok(Value::String(content)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Nil),
-            Err(e) => Err(format!("read-file error: {}", e)),
-        }
+        let result = tokio::task::spawn_blocking(dlisp_runtime::http_cancel::blocking(move || {
+            dlisp_runtime::io::read_file(&path)
+        }))
+        .await
+        .map_err(|e| format!("read-file error: {e}"))??;
+        Ok(result.map_or(Value::Nil, Value::String))
     })
 }
 
@@ -70,10 +68,12 @@ pub fn write_file(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, Strin
             _ => return Err("write-file second argument must be a string (content)".to_string()),
         };
 
-        match fs::write(&path, content).await {
-            Ok(_) => Ok(Value::Bool(true)),
-            Err(e) => Err(format!("write-file error: {}", e)),
-        }
+        tokio::task::spawn_blocking(dlisp_runtime::http_cancel::blocking(move || {
+            dlisp_runtime::io::write_file(&path, &content)
+        }))
+        .await
+        .map_err(|e| format!("write-file error: {e}"))??;
+        Ok(Value::Bool(true))
     })
 }
 
@@ -182,7 +182,9 @@ pub fn list_dir(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>
         match fs::read_dir(&path).await {
             Ok(mut entries) => {
                 let mut results = Vec::new();
+                let mut ticks = 0;
                 loop {
+                    dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
                     match entries.next_entry().await {
                         Ok(Some(entry)) => {
                             if let Ok(name) = entry.file_name().into_string() {

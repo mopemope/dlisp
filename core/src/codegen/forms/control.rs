@@ -443,6 +443,7 @@ pub fn compile_dolist<M: Module>(
     ctx.builder.switch_to_block(conv_block);
     ctx.builder.seal_block(conv_block);
     let as_list = call_unary(ctx, ctx.builtins.funcs.dlisp_vector_to_list, coll_val)?;
+    let as_list = ctx.escape_on_thrown(as_list)?;
     ctx.builder.ins().jump(merge_block, &[as_list.into()]);
 
     ctx.builder.switch_to_block(list_block);

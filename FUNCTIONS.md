@@ -124,7 +124,7 @@ Concurrency:
 - 標準ライブラリの `websocket-select` と `websocket-protocol` はサブプロトコルを選択して応答に設定する。`websocket-deflate` は permessage-deflate の交渉を有効にする
 - `http-reconfigure` は稼働中の待受ハンドルと変更分の設定マップを受け取る
 - `http-request-timeout` は要求マップとハンドラー開始時からの期限をミリ秒で受け取る。0 で無効にできる
-- `http-cancelled?`, `http-check-cancelled`, `http-cancellable-sleep` は要求マップを受け取り、終了猶予切れ・切断・期限切れの確認、例外送出、中断可能な待機を行う。ハンドラー内の `sleep`、`recv`、計算ループとネットワーク I/O の待機も[自動で中断される](spec.md#サーバー設定と終了処理)。待機時間は第 2 引数にミリ秒で渡す
+- `http-cancelled?`, `http-check-cancelled`, `http-cancellable-sleep` は要求マップを受け取り、終了猶予切れ・切断・期限切れの確認、例外送出、中断可能な待機を行う。ハンドラー内の `sleep`、`recv`、計算ループ、コレクション走査、JSON 変換、文字列分割・置換、ファイル読み書き、`sh` とネットワーク I/O の待機も[自動で中断される](spec.md#サーバー設定と終了処理)。要求内の `spawn` は子孫にもキャンセルを継承する。待機時間は第 2 引数にミリ秒で渡す
 - `http-serve-with` は待受ハンドル、ハンドラー、[設定マップ](spec.md#サーバー設定と終了処理) を受け取る
 - `http-serve`, `http-serve-stream`, `http-serve-one` は待受ハンドルとリクエストを処理する関数を受け取る。TLS では HTTP/2 と HTTP/1.1 を自動選択し、QUIC では HTTP/3 を使用する
 - `http-read-request`, `http-response`, `http-chunked-response`, `http-write-response` はリクエスト読取、応答作成、応答送信用。対応範囲は [HTTP の仕様](spec.md#http) を参照

@@ -1,6 +1,7 @@
 use crate::cmp::dlisp_is_truthy;
 use crate::errors::raise_message;
-use crate::lists::{build_list, list_to_vec, vector_to_vec};
+use crate::http_cancel::{NativeLoop, native_try};
+use crate::lists::{build_list, collect_sequence};
 use crate::print::format_lisp_value;
 use crate::value::{DlispValue, ValueType};
 use crate::vectors::{dlisp_make_vector, dlisp_vector_push};
@@ -63,24 +64,6 @@ pub(crate) unsafe fn call_callback(
     }
 }
 
-/// Collects the elements of a list, vector, or nil into a Vec.
-/// Returns `None` when `val` is not a collection.
-///
-/// # Safety
-/// Dereferences raw pointers; caller must pass valid `DlispValue` pointers.
-unsafe fn collection_to_elems(val: *mut DlispValue) -> Option<Vec<*mut DlispValue>> {
-    unsafe {
-        if val.is_null() || (*val).type_ == ValueType::Nil {
-            return Some(Vec::new());
-        }
-        match (*val).type_ {
-            ValueType::List => list_to_vec(val),
-            ValueType::Vector => Some(vector_to_vec(val)),
-            _ => None,
-        }
-    }
-}
-
 /// # Safety
 /// `coll` must point to a valid runtime value.
 unsafe fn invalid_collection(name: &str, coll: *mut DlispValue) -> *mut DlispValue {
@@ -100,7 +83,9 @@ unsafe fn build_collection(is_vector: bool, elems: &[*mut DlispValue]) -> *mut D
     unsafe {
         if is_vector {
             let rv = dlisp_make_vector(elems.len());
+            let mut ticks = NativeLoop::default();
             for e in elems {
+                native_try!(ticks.step());
                 dlisp_vector_push(rv, *e);
             }
             rv
@@ -143,7 +128,7 @@ unsafe fn map_items(
             return dlisp_make_nil();
         }
 
-        let Some(elems) = collection_to_elems(coll) else {
+        let Some(elems) = native_try!(collect_sequence(coll)) else {
             return invalid_collection(if indexed { "map-indexed" } else { "map" }, coll);
         };
 
@@ -158,7 +143,9 @@ unsafe fn map_items(
 
         // A callback can trigger collection, so store each result in a GC-owned vector.
         let mapped = dlisp_make_vector(elems.len());
+        let mut ticks = NativeLoop::default();
         for (index, item) in elems.into_iter().enumerate() {
+            native_try!(ticks.step());
             let out = if indexed {
                 call_callback(func, &[crate::dlisp_make_int(index as i64), item])
             } else {
@@ -194,7 +181,7 @@ pub unsafe extern "C" fn dlisp_filter(
     coll: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
-        let Some(elems) = collection_to_elems(coll) else {
+        let Some(elems) = native_try!(collect_sequence(coll)) else {
             return invalid_collection("filter", coll);
         };
 
@@ -205,7 +192,9 @@ pub unsafe extern "C" fn dlisp_filter(
         let is_vector = (*coll).type_ == ValueType::Vector;
 
         let mut kept: Vec<*mut DlispValue> = Vec::with_capacity(elems.len());
+        let mut ticks = NativeLoop::default();
         for item in elems {
+            native_try!(ticks.step());
             let condition = call_callback(func, &[item]);
             if is_throw_sentinel(condition) {
                 return condition; // propagate the callback's throw
@@ -231,12 +220,14 @@ pub unsafe extern "C" fn dlisp_reduce(
     coll: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
-        let Some(elems) = collection_to_elems(coll) else {
+        let Some(elems) = native_try!(collect_sequence(coll)) else {
             return invalid_collection("reduce", coll);
         };
 
         let mut acc = init;
+        let mut ticks = NativeLoop::default();
         for item in elems {
+            native_try!(ticks.step());
             acc = call_callback(func, &[acc, item]);
             if is_throw_sentinel(acc) {
                 return acc; // propagate; stop feeding the sentinel onward
@@ -259,11 +250,13 @@ pub unsafe extern "C" fn dlisp_some(
     coll: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
-        let Some(elems) = collection_to_elems(coll) else {
+        let Some(elems) = native_try!(collect_sequence(coll)) else {
             return invalid_collection("some", coll);
         };
 
+        let mut ticks = NativeLoop::default();
         for item in elems {
+            native_try!(ticks.step());
             let val = call_callback(func, &[item]);
             if is_throw_sentinel(val) {
                 return val; // propagate before any truthiness test
@@ -291,11 +284,13 @@ pub unsafe extern "C" fn dlisp_every(
     unsafe {
         use crate::constructors::dlisp_make_bool;
 
-        let Some(elems) = collection_to_elems(coll) else {
+        let Some(elems) = native_try!(collect_sequence(coll)) else {
             return invalid_collection("every", coll);
         };
 
+        let mut ticks = NativeLoop::default();
         for item in elems {
+            native_try!(ticks.step());
             let val = call_callback(func, &[item]);
             if is_throw_sentinel(val) {
                 return val; // propagate before any truthiness test
@@ -321,11 +316,13 @@ pub unsafe extern "C" fn dlisp_find(
     coll: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
-        let Some(elems) = collection_to_elems(coll) else {
+        let Some(elems) = native_try!(collect_sequence(coll)) else {
             return invalid_collection("find", coll);
         };
 
+        let mut ticks = NativeLoop::default();
         for item in elems {
+            native_try!(ticks.step());
             let val = call_callback(func, &[item]);
             if is_throw_sentinel(val) {
                 return val; // propagate before any truthiness test
@@ -351,11 +348,13 @@ pub unsafe extern "C" fn dlisp_for_each(
     coll: *mut DlispValue,
 ) -> *mut DlispValue {
     unsafe {
-        let Some(elems) = collection_to_elems(coll) else {
+        let Some(elems) = native_try!(collect_sequence(coll)) else {
             return invalid_collection("for-each", coll);
         };
 
+        let mut ticks = NativeLoop::default();
         for item in elems {
+            native_try!(ticks.step());
             let out = call_callback(func, &[item]);
             if is_throw_sentinel(out) {
                 return out; // propagate the callback's throw
