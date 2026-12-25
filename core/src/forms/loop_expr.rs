@@ -62,7 +62,9 @@ impl SpecialForm for LoopForm {
             let mut loop_env = Rc::new(RefCell::new(loop_env));
             let body = &args[1..];
 
+            let mut ticks = 0;
             loop {
+                dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
                 let mut last = Value::Nil;
                 let mut recurred = false;
                 for expr in body {

@@ -273,6 +273,13 @@ impl Server {
 }
 
 impl Peer {
+    pub fn same_connection(&self, socket: &TcpStream) -> bool {
+        self.socket.as_ref().is_some_and(|peer| {
+            matches!((peer.local_addr(), peer.peer_addr()), (Ok(local),Ok(remote))
+                if socket.local_addr().ok()==Some(local) && socket.peer_addr().ok()==Some(remote))
+        })
+    }
+
     pub fn disconnected(&self) -> bool {
         self.disconnected_with(|| self.probe_disconnect())
     }

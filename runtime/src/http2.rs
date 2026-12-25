@@ -88,7 +88,7 @@ impl Session {
         if self.pending.is_some() {
             return Err("reply required before next request".into());
         }
-        while let Ok(job) = self.jobs.recv() {
+        while let Some(job) = crate::http_cancel::receive(&self.jobs)? {
             // A queued stream can expire or be reset while Lisp is busy
             // handling another stream. Do not dispatch stale requests.
             if !job.reply.is_closed() {
@@ -201,7 +201,7 @@ impl Exchange {
             return Ok(Output::Eof);
         }
         let body = self.body.as_mut().ok_or("expected streaming body")?;
-        match futures::executor::block_on(body.recv()) {
+        match crate::http_cancel::wait_io(body.recv())? {
             Some(Some(data)) => Ok(Output::Bytes(data.to_vec())),
             Some(None) => {
                 self.eof = true;
@@ -233,13 +233,13 @@ struct Writer(tokio::sync::mpsc::Sender<Option<Bytes>>);
 impl Writer {
     fn send(&self, data: &[u8]) -> Result<(), String> {
         for piece in data.chunks(16384) {
-            futures::executor::block_on(self.0.send(Some(Bytes::copy_from_slice(piece))))
+            crate::http_cancel::wait_io(self.0.send(Some(Bytes::copy_from_slice(piece))))?
                 .map_err(|_| "stream closed")?;
         }
         Ok(())
     }
     fn finish(&self) -> Result<(), String> {
-        futures::executor::block_on(self.0.send(None)).map_err(|_| "stream closed".into())
+        crate::http_cancel::wait_io(self.0.send(None))?.map_err(|_| "stream closed".into())
     }
 }
 
@@ -256,7 +256,7 @@ impl std::io::Read for Tunnel {
             return Ok(0);
         }
         if self.buffer.is_empty() {
-            match futures::executor::block_on(self.body.recv()) {
+            match crate::http_cancel::wait_io(self.body.recv()).map_err(std::io::Error::other)? {
                 Some(Some(data)) => self.buffer = data,
                 Some(None) => {
                     self.eof = true;
@@ -342,11 +342,15 @@ pub(crate) fn negotiate(
         advertisement,
         server.clone(),
     ));
+    let request = crate::http_cancel::current();
     rt.spawn(async move {
-        let result = pending
-            .await
-            .ok_or_else(|| "TLS timeout or shutdown".to_string())
-            .and_then(|result| result.map_err(|e| e.to_string()));
+        let result = tokio::select! {
+            biased;
+            _ = crate::http_cancel::cancelled(request) => None,
+            value = pending => value,
+        }
+        .ok_or_else(|| "TLS timeout or shutdown".to_string())
+        .and_then(|result| result.map_err(|e| e.to_string()));
         let _ = tx.send(result);
     });
     // The driver owns the sole deadline and drops tx on cancellation.
@@ -371,7 +375,8 @@ async fn handshake(
         let socket = socket.into_std()?;
         socket.set_nonblocking(false)?;
         return Ok(State::Http1(Box::new(Tls(rustls::StreamOwned::new(
-            conn, socket,
+            conn,
+            crate::http_io::Socket(socket),
         )))));
     }
     let (sender, jobs) = mpsc::sync_channel(STREAMS);

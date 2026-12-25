@@ -40,12 +40,21 @@ pub(crate) fn config(
     Ok(Arc::new(config))
 }
 
-pub(crate) struct Tls(pub StreamOwned<ServerConnection, TcpStream>);
+pub(crate) struct Tls(pub StreamOwned<ServerConnection, crate::http_io::Socket>);
 
 impl Drop for Tls {
     fn drop(&mut self) {
-        // Closing an unused handle must not initiate a handshake.
-        if !self.0.conn.is_handshaking() {
+        // A cancelled write can leave ciphertext queued in rustls. Do
+        // not retry it after the request scope (and its deadline) ended.
+        if !self.0.conn.is_handshaking()
+            && !self.0.conn.wants_write()
+            && self
+                .0
+                .sock
+                .0
+                .set_write_timeout(Some(crate::http_cancel::STEP))
+                .is_ok()
+        {
             self.0.conn.send_close_notify();
             let _ = self.0.flush();
         }
@@ -96,13 +105,18 @@ impl State {
         }
     }
 
-    pub(crate) fn raw(&mut self) -> Result<&mut StreamOwned<ServerConnection, TcpStream>, String> {
+    pub(crate) fn raw(
+        &mut self,
+    ) -> Result<&mut StreamOwned<ServerConnection, crate::http_io::Socket>, String> {
         if matches!(self, Self::Fresh(..)) {
             let Self::Fresh(stream, config) = std::mem::replace(self, Self::Closed) else {
                 unreachable!()
             };
             let conn = ServerConnection::new(config).map_err(|e| e.to_string())?;
-            *self = Self::Http1(Box::new(Tls(StreamOwned::new(conn, stream))));
+            *self = Self::Http1(Box::new(Tls(StreamOwned::new(
+                conn,
+                crate::http_io::Socket(stream),
+            ))));
         }
         match self {
             Self::Http1(tls) => Ok(&mut tls.0),

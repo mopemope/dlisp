@@ -284,6 +284,15 @@ pub fn compile_cond<M: Module>(
     Ok(ctx.load_stack_ptr(slot))
 }
 
+fn checkpoint<M: Module>(ctx: &mut FunctionTranslationContext<M>) -> Result<(), String> {
+    let function = ctx
+        .module
+        .declare_func_in_func(ctx.builtins.funcs.dlisp_loop_checkpoint, ctx.builder.func);
+    let call = ctx.builder.ins().call(function, &[]);
+    ctx.escape_on_thrown(ctx.builder.inst_results(call)[0])?;
+    Ok(())
+}
+
 pub fn compile_while<M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
     list: &[Value],
@@ -318,6 +327,7 @@ pub fn compile_while<M: Module>(
         ensure_open_block(ctx);
         ctx.store_stack_ptr(slot, val);
     }
+    checkpoint(ctx)?;
     ctx.builder.ins().jump(header_block, &[]);
 
     ctx.builder.switch_to_block(end_block);
@@ -384,6 +394,7 @@ pub fn compile_dotimes<M: Module>(
         ensure_open_block(ctx);
     }
     let next_val = call_binary(ctx, ctx.builtins.funcs.dlisp_add, i_val, one_val)?;
+    checkpoint(ctx)?;
     ctx.builder.def_var(counter, next_val);
     ctx.builder.ins().jump(header_block, &[]);
 
@@ -487,6 +498,7 @@ pub fn compile_dolist<M: Module>(
         ensure_open_block(ctx);
     }
     let walked_val = call_unary(ctx, ctx.builtins.funcs.dlisp_cdr, cur_val)?;
+    checkpoint(ctx)?;
     ctx.builder.def_var(current, walked_val);
     ctx.builder.ins().jump(header_block, &[]);
 
@@ -613,6 +625,7 @@ pub fn compile_recur<M: Module>(
         let val = ctx.builder.use_var(*tmp);
         ctx.assign_local(*var, val);
     }
+    checkpoint(ctx)?;
     ctx.builder.ins().jump(frame.header_block, &[]);
     Ok(nil_val)
 }

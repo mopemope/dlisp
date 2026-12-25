@@ -15,6 +15,7 @@ mod http;
 mod http2;
 mod http3;
 pub mod http_cancel;
+mod http_io;
 mod http_server;
 pub mod io;
 pub mod json;
@@ -63,6 +64,7 @@ pub use gc::{dlisp_gc_init, dlisp_gc_malloc};
 pub use higher_order::{
     dlisp_every, dlisp_filter, dlisp_find, dlisp_for_each, dlisp_map, dlisp_reduce, dlisp_some,
 };
+pub use http_cancel::dlisp_loop_checkpoint;
 pub use io::{dlisp_read_file, dlisp_read_line, dlisp_read_stdin, dlisp_write_file};
 pub use json::{
     dlisp_json_parse, dlisp_json_parse_function, dlisp_json_stringify,

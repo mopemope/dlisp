@@ -20,7 +20,9 @@ pub async fn while_form(
     let body_exprs = &args[1..];
     let mut last_result = Value::Nil;
 
+    let mut ticks = 0;
     loop {
+        dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
         // Evaluate the condition
         let cond_val = interpreter.eval(condition_expr.clone(), env).await?;
         if !cond_val.is_truthy() {
