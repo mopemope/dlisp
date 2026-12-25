@@ -37,9 +37,20 @@ struct Reply {
     data: Bytes,
 }
 
-struct Job {
+impl Reply {
+    fn error(code: u16) -> Self {
+        Self {
+            status: StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST),
+            binary: false,
+            data: Bytes::new(),
+        }
+    }
+}
+
+pub(crate) struct Job {
     request: Request,
     reply: oneshot::Sender<Reply>,
+    body: Option<Body>,
 }
 
 pub(crate) struct Session {
@@ -50,7 +61,7 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub(crate) fn next(&mut self) -> Result<Output, String> {
+    pub(crate) fn next(&mut self, detached: bool) -> Result<Output, String> {
         if self.pending.is_some() {
             return Err("reply required before next request".into());
         }
@@ -58,6 +69,12 @@ impl Session {
             // A queued stream can expire or be reset while Lisp is busy
             // handling another stream. Do not dispatch stale requests.
             if !job.reply.is_closed() {
+                if detached {
+                    return crate::net::exchange(job);
+                }
+                if job.body.is_some() {
+                    return Err("streaming body requires a dedicated stream handle".into());
+                }
                 self.pending = Some(job.reply);
                 return Ok(Output::Request(job.request));
             }
@@ -66,42 +83,101 @@ impl Session {
     }
 
     pub(crate) fn reply(&mut self, status: i64, parts: &[Arg]) -> Result<Output, String> {
-        let status = u16::try_from(status)
-            .ok()
-            .and_then(|n| StatusCode::from_u16(n).ok())
-            .filter(|s| !s.is_informational())
-            .ok_or("invalid status")?;
-        let mut binary = false;
-        let mut data = Vec::new();
-        for part in parts {
-            match part {
-                Arg::Bytes(bytes) => {
-                    binary = true;
-                    data.extend_from_slice(bytes);
-                }
-                Arg::Text(text) => data.extend_from_slice(text.as_bytes()),
-                _ => return Err("invalid HTTP/2 response part".into()),
-            }
-        }
-        let reply = self.pending.take().ok_or("no HTTP/2 request")?;
-        // A peer resetting one stream must not terminate the connection.
-        let _ = reply.send(Reply {
-            status,
-            binary,
-            data: data.into(),
-        });
-        Ok(Output::Success)
+        send_reply(&mut self.pending, status, parts)
     }
+}
+
+type Body = tokio::sync::mpsc::Receiver<Option<Bytes>>;
+
+pub(crate) struct Exchange {
+    eof: bool,
+    body: Option<Body>,
+    request: Option<Request>,
+    pending: Option<oneshot::Sender<Reply>>,
+}
+
+impl Exchange {
+    pub(crate) fn new(job: Job) -> Self {
+        Self {
+            eof: false,
+            request: Some(job.request),
+            body: job.body,
+            pending: Some(job.reply),
+        }
+    }
+
+    pub(crate) fn read(&mut self) -> Result<Output, String> {
+        if self.eof {
+            return Ok(Output::Eof);
+        }
+        let body = self.body.as_mut().ok_or("expected streaming body")?;
+        match futures::executor::block_on(body.recv()) {
+            Some(Some(data)) => Ok(Output::Bytes(data.to_vec())),
+            Some(None) => {
+                self.eof = true;
+                Ok(Output::Eof)
+            }
+            None => Err("HTTP/2 body interrupted".into()),
+        }
+    }
+
+    pub(crate) fn request(&mut self) -> Result<Output, String> {
+        let req = self.request.take().ok_or("request already taken")?;
+        Ok(
+            if self.pending.as_ref().is_none_or(oneshot::Sender::is_closed) {
+                Output::Eof
+            } else {
+                Output::Request(req)
+            },
+        )
+    }
+
+    pub(crate) fn reply(&mut self, status: i64, parts: &[Arg]) -> Result<Output, String> {
+        send_reply(&mut self.pending, status, parts)
+    }
+}
+
+fn send_reply(
+    pending: &mut Option<oneshot::Sender<Reply>>,
+    status: i64,
+    parts: &[Arg],
+) -> Result<Output, String> {
+    let status = u16::try_from(status)
+        .ok()
+        .and_then(|n| StatusCode::from_u16(n).ok())
+        .filter(|s| !s.is_informational())
+        .ok_or("invalid status")?;
+    let mut binary = false;
+    let mut data = Vec::new();
+    for part in parts {
+        match part {
+            Arg::Bytes(bytes) => {
+                binary = true;
+                data.extend_from_slice(bytes);
+            }
+            Arg::Text(text) => data.extend_from_slice(text.as_bytes()),
+            _ => return Err("invalid HTTP/2 response part".into()),
+        }
+    }
+    let reply = pending.take().ok_or("no HTTP/2 request")?;
+    // A peer resetting one stream must not terminate the connection.
+    let _ = reply.send(Reply {
+        status,
+        binary,
+        data: data.into(),
+    });
+    Ok(Output::Success)
 }
 
 pub(crate) fn negotiate(
     stream: TcpStream,
     config: Arc<rustls::ServerConfig>,
+    path: Arc<str>,
 ) -> Result<crate::tls::State, String> {
     let rt = DRIVER.as_ref().map_err(|e| e.to_string())?;
     let (tx, rx) = mpsc::channel();
     rt.spawn(async move {
-        let result = timeout(WAIT, handshake(stream, config))
+        let result = timeout(WAIT, handshake(stream, config, path))
             .await
             .map_err(|_| "TLS timeout".to_string())
             .and_then(|result| result.map_err(|e| e.to_string()));
@@ -113,6 +189,7 @@ pub(crate) fn negotiate(
 async fn handshake(
     stream: TcpStream,
     config: Arc<rustls::ServerConfig>,
+    path: Arc<str>,
 ) -> std::io::Result<crate::tls::State> {
     use crate::tls::{State, Tls};
     stream.set_nonblocking(true)?;
@@ -133,7 +210,7 @@ async fn handshake(
     tokio::spawn(async move {
         tokio::select! {
             _ = stopped => (),
-            _ = drive(tls, sender) => (),
+            _ = drive(tls, sender, path) => (),
         }
     });
     Ok(State::Http2(Session {
@@ -143,9 +220,16 @@ async fn handshake(
     }))
 }
 
-async fn drive(tls: Transport, jobs: mpsc::SyncSender<Job>) -> Result<(), h2::Error> {
+async fn drive(
+    tls: Transport,
+    jobs: mpsc::SyncSender<Job>,
+    path: Arc<str>,
+) -> Result<(), h2::Error> {
     let handshake = h2::server::Builder::new()
         .max_concurrent_streams(STREAMS as u32)
+        // A paused consumer can occupy a stream window. Reserve enough
+        // connection credit for the other streams to keep making progress.
+        .initial_connection_window_size((STREAMS * LIMIT) as u32)
         .max_header_list_size(32768)
         .handshake(tls);
     let Ok(connection) = timeout(WAIT, handshake).await else {
@@ -172,15 +256,28 @@ async fn drive(tls: Transport, jobs: mpsc::SyncSender<Job>) -> Result<(), h2::Er
                     continue;
                 }
                 let jobs = jobs.clone();
+                let path = path.clone();
                 tasks.spawn(async move {
-                    let _ = timeout(WAIT * 2, serve(req, respond, jobs)).await;
+                    let progress = tokio::sync::Notify::new();
+                    let exchange = serve(req, respond, jobs, &path, &progress);
+                    tokio::pin!(exchange);
+                    loop {
+                        tokio::select! {
+                            _ = &mut exchange => break,
+                            _ = progress.notified() => (),
+                            _ = tokio::time::sleep(WAIT * 2) => break,
+                        }
+                    }
                 });
             }
         }
     }
 }
 
-async fn read_request(req: http::Request<h2::RecvStream>) -> Result<Request, u16> {
+async fn read_request(
+    req: http::Request<h2::RecvStream>,
+    path: &str,
+) -> Result<(Request, Option<h2::RecvStream>), u16> {
     let (parts, mut stream) = req.into_parts();
     if !matches!(parts.method, http::Method::GET | http::Method::POST) || parts.headers.len() > 64 {
         return Err(400);
@@ -218,12 +315,28 @@ async fn read_request(req: http::Request<h2::RecvStream>) -> Result<Request, u16
     if headers.contains_key("expect") {
         return Err(417);
     }
+    let streaming = target == path && parts.method == http::Method::POST;
+    let limit = if streaming {
+        crate::http::MAX_STREAM
+    } else {
+        LIMIT
+    };
     if let Some(length) = headers.get("content-length")
-        && length.parse::<usize>().map_err(|_| 400u16)? > LIMIT
+        && length.parse::<usize>().map_err(|_| 400u16)? > limit
     {
         return Err(413);
     }
-    let mut body = Vec::new();
+    let mut request = Request {
+        method: parts.method.to_string(),
+        target: target.into(),
+        headers,
+        body: Vec::new(),
+        streaming,
+    };
+    if streaming {
+        return Ok((request, Some(stream)));
+    }
+    let body = &mut request.body;
     while let Some(data) = stream.data().await {
         let data = data.map_err(|_| 400u16)?;
         if data.len() > LIMIT - body.len() {
@@ -239,39 +352,79 @@ async fn read_request(req: http::Request<h2::RecvStream>) -> Result<Request, u16
     if parts.method == http::Method::GET && !body.is_empty() {
         return Err(400);
     }
-    Ok(Request {
-        method: parts.method.to_string(),
-        target: target.into(),
-        headers,
-        body,
-    })
+    Ok((request, None))
+}
+
+// Bound unread data and return flow-control credit only as the worker
+// makes room. Only a clean end (including trailers) sends the EOF marker.
+async fn pump(
+    mut stream: h2::RecvStream,
+    tx: tokio::sync::mpsc::Sender<Option<Bytes>>,
+    progress: &tokio::sync::Notify,
+) -> Result<(), u16> {
+    let mut remaining = crate::http::MAX_STREAM;
+    while let Some(frame) = stream.data().await {
+        let data = frame.map_err(|_| 400u16)?;
+        let n = data.len();
+        if n == 0 {
+            continue;
+        }
+        remaining = remaining.checked_sub(n).ok_or(413u16)?;
+        if tx.send(Some(data)).await.is_err() {
+            return Ok(());
+        }
+        progress.notify_one();
+        stream
+            .flow_control()
+            .release_capacity(n)
+            .map_err(|_| 400u16)?;
+    }
+    stream.trailers().await.map_err(|_| 400u16)?;
+    let _ = tx.send(None).await;
+    Ok(())
 }
 
 async fn serve(
     req: http::Request<h2::RecvStream>,
     mut respond: SendResponse<Bytes>,
     jobs: mpsc::SyncSender<Job>,
+    path: &str,
+    progress: &tokio::sync::Notify,
 ) -> Result<(), h2::Error> {
-    let reply = match read_request(req).await {
-        Ok(request) => {
+    let reply = match read_request(req, path).await {
+        Ok((request, stream)) => {
+            let (tx, body) = tokio::sync::mpsc::channel(1);
             let (reply, rx) = oneshot::channel();
-            if jobs.try_send(Job { request, reply }).is_err() {
+            if jobs
+                .try_send(Job {
+                    request,
+                    reply,
+                    body: stream.is_some().then_some(body),
+                })
+                .is_err()
+            {
                 respond.send_reset(h2::Reason::REFUSED_STREAM);
                 return Ok(());
             }
+            let upload = async move {
+                if let Some(stream) = stream
+                    && let Err(code) = pump(stream, tx, progress).await
+                {
+                    return code;
+                }
+                std::future::pending().await
+            };
             tokio::select! {
+                biased;
                 _ = std::future::poll_fn(|cx| respond.poll_reset(cx)) => return Ok(()),
+                code = upload => Reply::error(code),
                 reply = rx => match reply {
                     Ok(value) => value,
                     Err(_) => return Ok(()),
                 },
             }
         }
-        Err(code) => Reply {
-            status: StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST),
-            binary: false,
-            data: Bytes::new(),
-        },
+        Err(code) => Reply::error(code),
     };
     let mut response = Response::new(());
     *response.status_mut() = reply.status;

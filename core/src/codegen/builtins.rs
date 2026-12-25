@@ -57,6 +57,11 @@ pub struct BuiltinDefinitions {
     pub dlisp_tcp_read_line: FuncId,
     pub dlisp_http_negotiate: FuncId,
     pub dlisp_http2_next: FuncId,
+    pub dlisp_websocket_write: FuncId,
+    pub dlisp_websocket_read: FuncId,
+    pub dlisp_websocket_open: FuncId,
+    pub dlisp_http_body_next: FuncId,
+    pub dlisp_http_body_open: FuncId,
     pub dlisp_http2_reply: FuncId,
     pub dlisp_tls_listen: FuncId,
     pub dlisp_http_read_line: FuncId,
@@ -576,6 +581,21 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
     let http_negotiate_id = module
         .declare_function("dlisp_http_negotiate", Linkage::Import, &read_file_sig)
         .map_err(|e| e.to_string())?;
+    let http_body_open_id = module
+        .declare_function("dlisp_http_body_open", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
+    let http_body_next_id = module
+        .declare_function("dlisp_http_body_next", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
+    let websocket_open_id = module
+        .declare_function("dlisp_websocket_open", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
+    let websocket_read_id = module
+        .declare_function("dlisp_websocket_read", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
+    let websocket_write_id = module
+        .declare_function("dlisp_websocket_write", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
     let http2_next_id = module
         .declare_function("dlisp_http2_next", Linkage::Import, &read_file_sig)
         .map_err(|e| e.to_string())?;
@@ -980,6 +1000,11 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_tcp_read_line: tcp_read_line_id,
         dlisp_http_negotiate: http_negotiate_id,
         dlisp_http2_next: http2_next_id,
+        dlisp_websocket_write: websocket_write_id,
+        dlisp_websocket_read: websocket_read_id,
+        dlisp_websocket_open: websocket_open_id,
+        dlisp_http_body_next: http_body_next_id,
+        dlisp_http_body_open: http_body_open_id,
         dlisp_http2_reply: http2_reply_id,
         dlisp_tls_listen: tls_listen_id,
         dlisp_http_read_line: http_read_line_id,

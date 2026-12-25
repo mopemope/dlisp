@@ -23,6 +23,7 @@ same-file = "1"
 [dev-dependencies]
 h2 = "0.4.20"
 http = "1"
+tungstenite = "0.30"
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 assert_cmd = "2.1.2"
 predicates = "3.1.3"

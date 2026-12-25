@@ -93,6 +93,21 @@ printf 'a\000b' | curl -sS --data-binary @- http://127.0.0.1:8080/echo | od -An 
 # 61 00 62
 ```
 
+`POST /size` は本文を分割して読み、合計バイト数を返します。通常の `/echo` は 64 KiB までです。HTTP/2 では同じ接続の別ストリームを処理しながらアップロードを受け取れます。
+
+```bash
+head -c 262144 /dev/zero | curl -sS -H 'Expect:' --data-binary @- http://127.0.0.1:8080/size
+# 262144
+```
+
+`/ws` はテキストとバイナリをエコーします。ブラウザーの開発者ツールで試す場合はサンプルのトップページを開き、コンソールから接続します。
+
+```js
+const ws = new WebSocket("ws://127.0.0.1:8080/ws")
+ws.onopen = () => ws.send("こんにちは")
+ws.onmessage = event => { console.log(event.data); ws.close() }
+```
+
 Ctrl-C で停止後、同じサンプルを AOT でも実行できます。アドレスを省略すると `127.0.0.1:8080` を使います。
 
 ```bash

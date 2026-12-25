@@ -42,6 +42,11 @@ fn invoke(name: &'static str, args: &[Value]) -> LocalBoxFuture<'static, Result<
                 | "tcp-read-line"
                 | "http-negotiate"
                 | "http2-next"
+                | "websocket-write"
+                | "websocket-read"
+                | "websocket-open"
+                | "http-body-next"
+                | "http-body-open"
                 | "http2-reply"
                 | "tls-listen"
                 | "tcp-close"
@@ -70,7 +75,11 @@ fn invoke(name: &'static str, args: &[Value]) -> LocalBoxFuture<'static, Result<
                         .map(|(k, v)| (Value::String(k), Value::String(v)))
                         .collect(),
                 ),
-                bytes(req.body),
+                if req.streaming {
+                    Value::Nil
+                } else {
+                    bytes(req.body)
+                },
             ]),
             Output::Success => Value::Bool(true),
             Output::Eof => Value::Nil,
@@ -95,6 +104,21 @@ pub fn tcp_read_line(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, St
 }
 pub fn http_negotiate(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     invoke("http-negotiate", args)
+}
+pub fn http_body_open(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("http-body-open", args)
+}
+pub fn http_body_next(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("http-body-next", args)
+}
+pub fn websocket_open(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("websocket-open", args)
+}
+pub fn websocket_read(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("websocket-read", args)
+}
+pub fn websocket_write(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("websocket-write", args)
 }
 pub fn http2_next(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     invoke("http2-next", args)

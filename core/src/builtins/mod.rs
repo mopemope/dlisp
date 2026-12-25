@@ -27,7 +27,7 @@ pub mod sys;
 pub mod type_ops;
 pub mod vector;
 
-pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 23] = [
+pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 28] = [
     ("script-args", Value::NativeFunc(sys::get_script_args)),
     ("read-line", Value::NativeFunc(io::read_line)),
     ("read-stdin", Value::NativeFunc(io::read_stdin)),
@@ -37,6 +37,11 @@ pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 23] = [
     ("tcp-read-line", Value::NativeFunc(net::tcp_read_line)),
     ("http-negotiate", Value::NativeFunc(net::http_negotiate)),
     ("http2-next", Value::NativeFunc(net::http2_next)),
+    ("websocket-write", Value::NativeFunc(net::websocket_write)),
+    ("websocket-read", Value::NativeFunc(net::websocket_read)),
+    ("websocket-open", Value::NativeFunc(net::websocket_open)),
+    ("http-body-next", Value::NativeFunc(net::http_body_next)),
+    ("http-body-open", Value::NativeFunc(net::http_body_open)),
     ("http2-reply", Value::NativeFunc(net::http2_reply)),
     ("tls-listen", Value::NativeFunc(net::tls_listen)),
     ("http-read-line", Value::NativeFunc(net::http_read_line)),
@@ -112,6 +117,26 @@ pub fn install(env: &mut Environment) {
         Value::NativeFunc(net::http_negotiate),
     );
     env.set("http2-next".to_string(), Value::NativeFunc(net::http2_next));
+    env.set(
+        "websocket-write".to_string(),
+        Value::NativeFunc(net::websocket_write),
+    );
+    env.set(
+        "websocket-read".to_string(),
+        Value::NativeFunc(net::websocket_read),
+    );
+    env.set(
+        "websocket-open".to_string(),
+        Value::NativeFunc(net::websocket_open),
+    );
+    env.set(
+        "http-body-next".to_string(),
+        Value::NativeFunc(net::http_body_next),
+    );
+    env.set(
+        "http-body-open".to_string(),
+        Value::NativeFunc(net::http_body_open),
+    );
     env.set(
         "http2-reply".to_string(),
         Value::NativeFunc(net::http2_reply),

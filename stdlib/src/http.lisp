@@ -1,5 +1,5 @@
 ;; HTTP/1.1 and HTTP/2 share the same application handler.
-(defun http-length (text)
+(defun http-parse-length (text limit)
   (let ((size (string-length text)))
     (when (= size 0) (throw 400))
     (when (> size 20) (throw 413))
@@ -8,8 +8,10 @@
         (let ((digit (char-at text i)))
           (unless (string-contains? "0123456789" digit) (throw 400))
           (let ((next (+ (* n 10) (string->number digit))))
-            (when (> next 65536) (throw 413))
+            (when (> next limit) (throw 413))
             (recur (+ i 1) next)))))))
+
+(defun http-length (text) (http-parse-length text 65536))
 
 (defun http-header-name? (key)
   (let ((size (string-length key)))
@@ -50,22 +52,28 @@
                 (http-reject-headers client remaining))
               (recur (assoc headers key value) (- remaining 1))))))))
 
-(defun http-read-body (client method headers)
+(defun http-framing (method headers limit)
   (if (contains? headers "transfer-encoding")
       (progn
         (when (or (contains? headers "content-length") (= method "GET")
                   (/= (string-lower (get headers "transfer-encoding")) "chunked"))
           (throw 400))
-        (let ((body (http-read-chunks client)))
-          (if (nil? body) (throw 413) body)))
+        "chunked")
       (progn
         (when (and (= method "POST") (not (contains? headers "content-length")))
           (throw 411))
-        (let ((length (http-length (get headers "content-length" "0"))))
+        (let ((length (http-parse-length (get headers "content-length" "0") limit)))
           (when (and (= method "GET") (> length 0)) (throw 400))
-          (tcp-read-bytes client length)))))
+          length))))
 
-(defun http-read-request (client)
+(defun http-read-body (client method headers)
+  (let ((size (http-framing method headers 65536)))
+    (if (= size "chunked")
+        (let ((body (http-read-chunks client)))
+          (if (nil? body) (throw 413) body))
+        (tcp-read-bytes client size))))
+
+(defun http-request (client path)
   (let ((line (http-read-line client)))
     (unless (nil? line)
       (let ((parts (string-split line " ")))
@@ -75,8 +83,12 @@
                        (string-starts-with? target "/") (= (nth parts 2) "HTTP/1.1"))
             (throw 400))
           (let ((headers (http-read-headers client)))
-            (hash-map :method method :target target :headers headers
-                      :body (http-read-body client method headers))))))))
+            (let ((base (hash-map :method method :target target :headers headers)))
+              (if (and (= method "POST") (= path target))
+                  (assoc base :body-stream (http-body-open client (http-framing method headers 1073741824)))
+                  (assoc base :body (http-read-body client method headers))))))))))
+
+(defun http-read-request (client) (http-request client ""))
 
 (defun http-chunked-response (status chunks)
   (hash-map :status status :body chunks :chunked true))
@@ -124,23 +136,46 @@
   (let ((tokens (string-split (string-lower (get headers "connection" "")) ",")))
     (not (some (lambda (token) (= (string-trim token) "close")) tokens))))
 
-(defun http-dispatch (client handler)
+(defun websocket-response (callback)
+  (hash-map :websocket callback))
+
+(defun http-upgrade (client request callback)
+  (let ((headers (get request :headers)))
+    (unless (and (= (get request :method) "GET")
+                 (= (string-lower (get headers "upgrade" "")) "websocket")
+                 (= (get headers "sec-websocket-version" "") "13")
+                 (http-persistent? headers)
+                 (some (lambda (token) (= (string-trim token) "upgrade"))
+                       (string-split (string-lower (get headers "connection" "")) ",")))
+      (throw 400))
+    (let ((ws (websocket-open client (get headers "sec-websocket-key" ""))))
+      ;; After 101, errors must never write an HTTP response.
+      (try (callback ws) (catch err nil))
+      (try (tcp-close ws) (catch err nil))
+      nil)))
+
+(defun http-dispatch (client handler path)
   (try
-    (let ((request (http-read-request client)))
+    (let ((request (http-request client path)))
       (when request
-        (try
-          (let ((response (handler request)))
-            (unless (map? response) (throw 500))
-            (assoc response :persistent (http-persistent? (get request :headers))))
-          (catch err (http-response 500 (http-reason 500))))))
+        (let ((stream (get request :body-stream))
+              (response (try (handler request) (catch err nil))))
+          (let ((state (if stream (http-body-next stream "status") 200)))
+            (when stream (tcp-close stream))
+            (cond
+              ((= state 400) (http-response 400 (http-reason 400)))
+              ((not (map? response)) (http-response 500 (http-reason 500)))
+              ((get response :websocket) (http-upgrade client request (get response :websocket)))
+              (true (assoc response :persistent
+                      (and (= state 200) (http-persistent? (get request :headers))))))))))
     (catch err
       (let ((code (error-value err)))
         (if (http-reason code)
             (http-response code (http-reason code))
             (http-response 400 (http-reason 400)))))))
 
-(defun http-exchange (client handler remaining)
-  (let ((response (http-dispatch client handler)))
+(defun http-exchange (client handler remaining path)
+  (let ((response (http-dispatch client handler path)))
     (when response
       (let ((persistent (and (> remaining 1) (get response :persistent false))))
         (try
@@ -152,38 +187,78 @@
               (http-write-response client (http-response 500 (http-reason 500))))
             false))))))
 
-;; The driver delivers complete requests in readiness order. HTTP/2
-;; transports response parts as DATA, never HTTP/1.1 chunk framing.
-(defun http2-serve (client handler)
-  (loop [n 0]
-    (let ((fields (http2-next client)))
+(defun http2-handle (stream handler)
+  (try
+    (let ((fields (http2-next stream)))
       (when fields
-        (try
-          (let ((request (hash-map :method (nth fields 0) :target (nth fields 1)
-                                   :headers (nth fields 2) :body (nth fields 3))))
-            (let ((response (handler request)))
-              (unless (map? response) (throw 500))
-              (let ((status (get response :status)) (body (get response :body)))
-                (unless (http-reason status) (throw 500))
-                (http2-reply client status (if (get response :chunked false) body (vector body))))))
-          (catch err (http2-reply client 500 ["Internal Server Error"])))
-        (recur (+ n 1))))))
+        (let ((base (hash-map :method (nth fields 0) :target (nth fields 1)
+                              :headers (nth fields 2))))
+          (let ((response (handler (if (nil? (nth fields 3))
+                                      (assoc base :body-stream stream)
+                                      (assoc base :body (nth fields 3))))))
+            (unless (map? response) (throw 500))
+            (let ((status (if (get response :websocket) 400 (get response :status)))
+                  (body (if (get response :websocket) "Bad Request" (get response :body))))
+              (unless (http-reason status) (throw 500))
+              (http2-reply stream status (if (get response :chunked false) body (vector body))))))))
+    (catch err (http2-reply stream 500 ["Internal Server Error"]))))
 
-(defun http-serve-one (listener handler)
+(defun http2-process (stream handler)
+  (try (http2-handle stream handler) (catch err nil))
+  (try (tcp-close stream) (catch closed nil)))
+
+;; Only integer handles cross the worker queue. A permit stays with a
+;; stream until its handler has returned, even if the client cancels.
+(defun http2-worker (handler jobs permits stopped)
+  (loop [n 0]
+    (let ((stream (recv jobs)))
+      (if stream
+          (progn
+            (http2-process stream handler)
+            (send permits true)
+            (recur 0))
+          (send stopped true)))))
+
+(defun http2-pool (handler path)
+  (let ((jobs (chan)) (permits (chan)) (stopped (chan)))
+    (dotimes (i 8)
+      (send permits true)
+      (spawn http2-worker handler jobs permits stopped))
+    (vector jobs permits stopped path)))
+
+(defun http2-stop (pool)
+  (close (nth pool 0))
+  (dotimes (i 8) (recv (nth pool 2))))
+
+(defun http2-serve (client handler pool)
+  (loop [n 0]
+    (let ((stream (http2-next client "stream")))
+      (when stream
+        (if pool
+            (progn
+              (recv (nth pool 1))
+              (send (nth pool 0) stream))
+            (http2-process stream handler))
+        (recur 0)))))
+
+(defun http-accept (listener handler pool)
   (let ((client (tcp-accept listener)))
     (try
-      (if (= (http-negotiate client) "h2")
-          (http2-serve client handler)
+      (if (= (http-negotiate client (if pool (nth pool 3) "")) "h2")
+          (http2-serve client handler pool)
           (loop [remaining 100]
-            (when (http-exchange client handler remaining)
+            (when (http-exchange client handler remaining (if pool (nth pool 3) ""))
               (recur (- remaining 1)))))
       (catch err nil))
     (tcp-close client)))
 
-(defun http-worker (listener handler done)
+(defun http-serve-one (listener handler)
+  (http-accept listener handler nil))
+
+(defun http-worker (listener handler done pool)
   (try
     (loop [n 0]
-      (http-serve-one listener handler)
+      (http-accept listener handler pool)
       (recur 0))
     (catch err
       ;; One worker closes a failed listener. A listener already closed
@@ -191,12 +266,15 @@
       (let ((failed (try (tcp-close listener) (catch closed false))))
         (send done (if failed (error-value err) nil))))))
 
-(defun http-serve (listener handler)
+(defun http-serve-stream (listener path handler)
+  (unless (string? path) (throw "expected streaming path"))
   (tcp-local-addr listener)
-  (let ((done (chan)))
-    (dotimes (i 4) (spawn http-worker listener handler done))
+  (let ((done (chan)) (pool (http2-pool handler path)))
+    (dotimes (i 4) (spawn http-worker listener handler done pool))
     (loop [remaining 4 failure nil]
       (if (= remaining 0)
-          (when failure (throw failure))
+          (progn (http2-stop pool) (when failure (throw failure)))
           (let ((result (recv done)))
             (recur (- remaining 1) (if (nil? result) failure result)))))))
+
+(defun http-serve (listener handler) (http-serve-stream listener "" handler))

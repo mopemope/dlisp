@@ -12,6 +12,9 @@ tokio = { workspace = true, features = ["net", "sync"] }
 h2 = "0.4.20"
 http = "1"
 bytes = "1"
+tungstenite = "0.30"
+base64 = "0.22"
+futures = { workspace = true }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 libc = { workspace = true }
 serde = "1"

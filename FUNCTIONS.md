@@ -53,6 +53,8 @@
 - `tls-listen`, `tcp-listen`, `tcp-local-addr`, `tcp-accept`, `tcp-read-line`, `tcp-read-bytes`, `tcp-write-bytes`, `tcp-write`, `tcp-write-line`, `tcp-close` は全経路で利用できる
 - `tls-listen` の第 4 引数にクライアント CA ファイルを渡すと証明書認証が必須になる
 - `http-negotiate`, `http2-next`, `http2-reply` は接続のプロトコル選択と HTTP/2 の受信・応答を扱う
+- `http-body-open`, `http-body-next` は本文を分割して読み取る
+- `websocket-open`, `websocket-read`, `websocket-write` は HTTP/1.1 の Upgrade とメッセージ送受信を扱う
 - `http-read-line`, `http-read-chunks`, `http-write-chunk` は HTTP の行とチャンクを扱う
 - `string-byte-length` は文字列の UTF-8 バイト数を返す
 - `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh`, `exec`

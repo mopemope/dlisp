@@ -356,6 +356,26 @@ impl JIT {
             dlisp_runtime::dlisp_http_negotiate as *const u8,
         );
         builder.symbol(
+            "dlisp_http_body_open",
+            dlisp_runtime::dlisp_http_body_open as *const u8,
+        );
+        builder.symbol(
+            "dlisp_http_body_next",
+            dlisp_runtime::dlisp_http_body_next as *const u8,
+        );
+        builder.symbol(
+            "dlisp_websocket_open",
+            dlisp_runtime::dlisp_websocket_open as *const u8,
+        );
+        builder.symbol(
+            "dlisp_websocket_read",
+            dlisp_runtime::dlisp_websocket_read as *const u8,
+        );
+        builder.symbol(
+            "dlisp_websocket_write",
+            dlisp_runtime::dlisp_websocket_write as *const u8,
+        );
+        builder.symbol(
             "dlisp_http2_next",
             dlisp_runtime::dlisp_http2_next as *const u8,
         );

@@ -2087,3 +2087,181 @@ fn https_requires_trusted_client_when_ca_configured() {
             .stdout(predicates::str::starts_with("HTTP/1.1 200 OK"));
     });
 }
+
+fn http_socket(addr: std::net::SocketAddr) -> std::net::TcpStream {
+    let socket = std::net::TcpStream::connect(addr).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(6)))
+        .unwrap();
+    socket
+        .set_write_timeout(Some(Duration::from_secs(6)))
+        .unwrap();
+    socket
+}
+
+fn verify_websocket<S: Read + Write + std::fmt::Debug>(stream: S) {
+    use tungstenite::Message;
+    let (mut client, resp) = tungstenite::client("ws://localhost/ws", stream).unwrap();
+    assert_eq!(resp.status(), 101);
+    for msg in [
+        Message::text("こんにちは"),
+        Message::binary(vec![0, 1, 255]),
+        Message::binary(Vec::new()),
+    ] {
+        client.send(msg.clone()).unwrap();
+        assert_eq!(client.read().unwrap(), msg);
+    }
+    client.send(Message::Ping(vec![42].into())).unwrap();
+    assert_eq!(client.read().unwrap(), Message::Pong(vec![42].into()));
+    client.close(None).unwrap();
+    assert!(matches!(client.read().unwrap(), Message::Close(_)));
+}
+
+#[test]
+fn http_streaming_and_websocket() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../example-lisp/http_server.lisp");
+    with_http_server(&source, &[], |mode, addr, _| {
+        verify_websocket(http_socket(addr));
+        for (headers, body, expected) in [
+            ("Content-Length: 131072", vec![255; 131072], "131072"),
+            (
+                "Transfer-Encoding: chunked",
+                [
+                    &b"20000\r\n"[..],
+                    &vec![0; 131072],
+                    b"\r\n0\r\nX-End: true\r\n\r\n",
+                ]
+                .concat(),
+                "131072",
+            ),
+            ("Content-Length: 0", vec![], "0"),
+        ] {
+            let mut socket = http_socket(addr);
+            write!(
+                socket,
+                "POST /size HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n\r\n"
+            )
+            .unwrap();
+            socket.write_all(&body).unwrap();
+            socket
+                .write_all(b"GET /missing HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            let mut reply = String::new();
+            socket.read_to_string(&mut reply).unwrap();
+            assert!(
+                reply.contains(&format!("\r\n\r\n{expected}HTTP/1.1 404")),
+                "{mode}: {reply}"
+            );
+        }
+        for bad in [
+            "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: bad\r\n\r\n",
+            "POST /size HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx!!",
+        ]{
+            let mut socket=http_socket(addr);
+            socket.write_all(bad.as_bytes()).unwrap();
+            let mut reply=String::new();
+            socket.read_to_string(&mut reply).unwrap();
+            assert!(reply.starts_with("HTTP/1.1 400"),"{mode}: {reply}");
+        }
+    });
+    let dir = TempDir::new().unwrap();
+    let (cert, key) = localhost_identity(&dir);
+    with_http_server(&source, &[&cert, &key], |_, addr, _| {
+        use tokio_rustls::rustls;
+        let mut config = h2_client_config(&cert).with_no_client_auth();
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let tls =
+            rustls::ClientConnection::new(config.into(), "localhost".try_into().unwrap()).unwrap();
+        verify_websocket(rustls::StreamOwned::new(tls, http_socket(addr)));
+    });
+}
+
+#[test]
+fn http2_handlers_overlap_during_streamed_upload() {
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("streams.lisp");
+    let (cert, key) = localhost_identity(&dir);
+    fs::write(
+        &source,
+        r#"
+    (require "http")
+    (defun consume (stream ready)
+      (let ((first (http-body-next stream)))
+        (send ready true)
+        (loop [n (count first)]
+          (let ((part (http-body-next stream)))
+            (if (nil? part) (if (nil? (http-body-next stream)) (http-response 200 (str n)) (throw 500))
+                (recur (+ n (count part))))))))
+    (defun main ()
+      (let ((args (script-args)) (ready (chan)))
+        (let ((listener (tls-listen (nth args 0) (nth args 1) (nth args 2))))
+          (print (tcp-local-addr listener))
+          (http-serve-stream listener "/upload"
+            (lambda (req)
+              (if (= (get req :target) "/upload")
+                  (if (contains? (get req :headers) "x-stop")
+                      (progn (tcp-close listener) (tcp-close (get req :body-stream)))
+                      (consume (get req :body-stream) ready))
+                  (progn (recv ready) (http-response 200 "started"))))))))
+    "#,
+    )
+    .unwrap();
+    with_http_server(&source, &[&cert, &key], |mode, addr, child| {
+        let mut config = h2_client_config(&cert).with_no_client_auth();
+        config.alpn_protocols = vec![b"h2".to_vec()];
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(8), async {
+                let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config));
+                let socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+                let tls = connector
+                    .connect("localhost".try_into().unwrap(), socket)
+                    .await
+                    .unwrap();
+                let (mut client, driver) = h2::client::handshake(tls).await.unwrap();
+                let task = tokio::spawn(driver);
+                let req = http::Request::post("https://localhost/upload")
+                    .body(())
+                    .unwrap();
+                let (post, mut upload) = client.send_request(req, false).unwrap();
+                upload.send_data(vec![255].into(), false).unwrap();
+                // No clock-based race: the second handler waits for the first
+                // to read data, and only its reply lets the first reach EOF.
+                let req = http::Request::get("https://localhost/ready")
+                    .body(())
+                    .unwrap();
+                let (get, _) = client.send_request(req, true).unwrap();
+                assert_eq!(h2_body(get.await.unwrap()).await, b"started", "{mode}");
+                upload.send_data(vec![0; 262144].into(), true).unwrap();
+                assert_eq!(h2_body(post.await.unwrap()).await, b"262145", "{mode}");
+                // A handler closing its handle early must not strand a
+                // worker or prevent server shutdown.
+                let req = http::Request::post("https://localhost/upload")
+                    .header("x-stop", "yes")
+                    .body(())
+                    .unwrap();
+                let (stop, _) = client.send_request(req, true).unwrap();
+                assert!(stop.await.is_err());
+                task.abort();
+            })
+            .await
+            .unwrap();
+        });
+        drop(rt);
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success(), "{mode} {status}");
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(4),
+                "{mode} failed to stop"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    });
+}

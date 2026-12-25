@@ -27,6 +27,7 @@ pub mod task;
 mod tls;
 pub mod value;
 pub mod vectors;
+mod websocket;
 
 mod verify_tests;
 
@@ -72,6 +73,8 @@ pub use maps::{
     dlisp_contains, dlisp_dissoc, dlisp_keys, dlisp_make_map, dlisp_map_assoc, dlisp_map_get,
     dlisp_merge, dlisp_select_keys, dlisp_vals,
 };
+pub use net::dlisp_http_body_next;
+pub use net::dlisp_http_body_open;
 pub use net::dlisp_http_negotiate;
 pub use net::dlisp_http_read_chunks;
 pub use net::dlisp_http_read_line;
@@ -89,6 +92,9 @@ pub use net::dlisp_tcp_write;
 pub use net::dlisp_tcp_write_bytes;
 pub use net::dlisp_tcp_write_line;
 pub use net::dlisp_tls_listen;
+pub use net::dlisp_websocket_open;
+pub use net::dlisp_websocket_read;
+pub use net::dlisp_websocket_write;
 pub use predicates::{
     dlisp_is_empty, dlisp_keyword_p, dlisp_list_p, dlisp_map_p, dlisp_nil_p, dlisp_number_p,
     dlisp_string_p, dlisp_symbol_p, dlisp_type_of, dlisp_vector_p,
