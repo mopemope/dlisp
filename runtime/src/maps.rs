@@ -202,7 +202,7 @@ pub unsafe extern "C" fn dlisp_map_get(
         if map_val.is_null() || (*map_val).type_ != ValueType::Map {
             return dlisp_make_nil();
         }
-        map_lookup((*map_val).payload.map_val, key).unwrap_or_else(|| dlisp_make_nil())
+        map_lookup((*map_val).payload.map_val, key).unwrap_or_else(crate::constructors::nil_value)
     }
 }
 

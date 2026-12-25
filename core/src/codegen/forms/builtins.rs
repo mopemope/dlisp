@@ -30,6 +30,22 @@ pub fn compile_builtin<M: Module>(
         "read-file" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_read_file),
         "read-line" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_read_line),
         "read-stdin" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_read_stdin),
+        "tcp-listen" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_tcp_listen),
+        "tcp-local-addr" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_tcp_local_addr)
+        }
+        "tcp-accept" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_tcp_accept),
+        "tcp-read-line" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_tcp_read_line)
+        }
+        "tcp-write" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_tcp_write),
+        "tcp-write-line" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_tcp_write_line)
+        }
+        "tcp-close" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_tcp_close),
+        "string-byte-length" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_string_byte_length)
+        }
         "write-file" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_write_file),
         "json-parse" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_json_parse),
         "json-stringify" => {

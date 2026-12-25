@@ -228,3 +228,9 @@ pub extern "C" fn dlisp_make_nil() -> *mut DlispValue {
         ptr
     }
 }
+
+// Rust ABI adapter for Option fallbacks on toolchains where extern "C"
+// function items do not implement FnOnce.
+pub(crate) fn nil_value() -> *mut DlispValue {
+    dlisp_make_nil()
+}

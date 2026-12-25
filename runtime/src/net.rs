@@ -1,0 +1,266 @@
+//! Process-local TCP handles shared by the evaluator and compiled code.
+//! Never hold the handle table lock across socket operations.
+use crate::errors::{gc_string, raise_message};
+use crate::lists::list_to_vec;
+use crate::value::{DlispValue, ValueType};
+use crate::{dlisp_make_bool, dlisp_make_int, dlisp_make_nil};
+use std::collections::HashMap;
+use std::ffi::CStr;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
+
+enum Socket {
+    Listener(TcpListener),
+    Stream {
+        reader: Mutex<BufReader<TcpStream>>,
+        writer: Mutex<TcpStream>,
+    },
+}
+
+#[derive(Default)]
+struct Table {
+    next: i64,
+    sockets: HashMap<i64, Arc<Socket>>,
+}
+
+static TABLE: LazyLock<Mutex<Table>> = LazyLock::new(Mutex::default);
+
+fn insert(socket: Socket) -> Result<Output, String> {
+    let mut table = TABLE.lock().unwrap();
+    let id = table.next.checked_add(1).ok_or("TCP handles exhausted")?;
+    table.next = id;
+    table.sockets.insert(id, Arc::new(socket));
+    Ok(Output::Int(id))
+}
+
+fn lookup(id: i64) -> Result<Arc<Socket>, String> {
+    TABLE
+        .lock()
+        .unwrap()
+        .sockets
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| "invalid TCP handle".into())
+}
+
+pub enum Arg {
+    Text(String),
+    Int(i64),
+    Other,
+}
+
+pub enum Output {
+    Text(String),
+    Int(i64),
+    Success,
+    Eof,
+}
+
+fn read_line(reader: &mut impl BufRead) -> Result<Output, String> {
+    const LIMIT: u64 = 8192;
+    let mut line = Vec::new();
+    let n = reader
+        .take(LIMIT + 1)
+        .read_until(b'\n', &mut line)
+        .map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Ok(Output::Eof);
+    }
+    if n as u64 > LIMIT {
+        return Err("line exceeds 8192 bytes".into());
+    }
+    if line.contains(&0) {
+        return Err("line contains NUL".into());
+    }
+    if line.last() == Some(&b'\n') {
+        line.pop();
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+    }
+    String::from_utf8(line)
+        .map(Output::Text)
+        .map_err(|e| e.to_string())
+}
+
+pub fn call(name: &str, args: &[Arg]) -> Result<Output, String> {
+    dispatch(name, args).map_err(|error| format!("{name}: {error}"))
+}
+
+fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
+    use Arg::{Int, Text};
+    let io_error = |e: std::io::Error| e.to_string();
+    match (name, args) {
+        ("string-byte-length", [Text(s)]) => Ok(Output::Int(s.len() as i64)),
+        ("tcp-listen", [Text(addr)]) => {
+            let addr = addr.parse::<SocketAddr>().map_err(|e| e.to_string())?;
+            let listener = TcpListener::bind(addr).map_err(io_error)?;
+            listener.set_nonblocking(true).map_err(io_error)?;
+            insert(Socket::Listener(listener))
+        }
+        ("tcp-local-addr", [Int(id)]) => {
+            let socket = lookup(*id)?;
+            let Socket::Listener(listener) = socket.as_ref() else {
+                return Err("expected listener".into());
+            };
+            Ok(Output::Text(
+                listener.local_addr().map_err(io_error)?.to_string(),
+            ))
+        }
+        ("tcp-accept", [Int(id)]) => {
+            // Reacquire the handle on every attempt so close can release the
+            // listener even when no peer ever connects. IDs are never reused.
+            let stream = loop {
+                let socket = lookup(*id)?;
+                let Socket::Listener(listener) = socket.as_ref() else {
+                    return Err("expected listener".into());
+                };
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        drop(socket);
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e.to_string()),
+                }
+            };
+            stream.set_nonblocking(false).map_err(io_error)?;
+            let timeout = Some(Duration::from_secs(5));
+            stream.set_read_timeout(timeout).map_err(io_error)?;
+            stream.set_write_timeout(timeout).map_err(io_error)?;
+            insert(Socket::Stream {
+                reader: Mutex::new(BufReader::new(stream.try_clone().map_err(io_error)?)),
+                writer: Mutex::new(stream),
+            })
+        }
+        ("tcp-read-line", [Int(id)]) => {
+            let socket = lookup(*id)?;
+            let Socket::Stream { reader, .. } = socket.as_ref() else {
+                return Err("expected stream".into());
+            };
+            read_line(&mut *reader.lock().unwrap())
+        }
+        ("tcp-write" | "tcp-write-line", [Int(id), Text(text)]) => {
+            let socket = lookup(*id)?;
+            let Socket::Stream { writer, .. } = socket.as_ref() else {
+                return Err("expected stream".into());
+            };
+            let mut stream = writer.lock().unwrap();
+            stream.write_all(text.as_bytes()).map_err(io_error)?;
+            if name == "tcp-write-line" {
+                stream.write_all(b"\r\n").map_err(io_error)?;
+            }
+            Ok(Output::Success)
+        }
+        ("tcp-close", [Int(id)]) => {
+            let socket = TABLE.lock().unwrap().sockets.remove(id);
+            socket.ok_or("invalid TCP handle")?;
+            Ok(Output::Success)
+        }
+        _ => Err("invalid arguments".into()),
+    }
+}
+
+unsafe fn compiled(name: &str, args: *mut DlispValue) -> *mut DlispValue {
+    let args = unsafe { list_to_vec(args) }.unwrap_or_default();
+    let args: Vec<_> = args
+        .into_iter()
+        .map(|ptr| unsafe {
+            match ptr.as_ref() {
+                Some(v) if v.type_ == ValueType::Int => Arg::Int(v.payload.int_val),
+                Some(v) if v.type_ == ValueType::String && !v.payload.str_val.is_null() => {
+                    Arg::Text(
+                        CStr::from_ptr(v.payload.str_val)
+                            .to_string_lossy()
+                            .into_owned(),
+                    )
+                }
+                _ => Arg::Other,
+            }
+        })
+        .collect();
+    match call(name, &args) {
+        Ok(Output::Int(n)) => dlisp_make_int(n),
+        Ok(Output::Text(text)) => gc_string(&text),
+        Ok(Output::Success) => dlisp_make_bool(true),
+        Ok(Output::Eof) => dlisp_make_nil(),
+        Err(error) => raise_message(&error),
+    }
+}
+
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_tcp_listen(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("tcp-listen", args) }
+}
+
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_tcp_local_addr(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("tcp-local-addr", args) }
+}
+
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_tcp_accept(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("tcp-accept", args) }
+}
+
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_tcp_read_line(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("tcp-read-line", args) }
+}
+
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_tcp_write(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("tcp-write", args) }
+}
+
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_tcp_write_line(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("tcp-write-line", args) }
+}
+
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_tcp_close(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("tcp-close", args) }
+}
+
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_string_byte_length(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("string-byte-length", args) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_preserve_boundaries_and_reject_unrepresentable_input() {
+        let mut input = &b"one\r\n\nlast"[..];
+        for expected in ["one", "", "last"] {
+            assert!(matches!(read_line(&mut input), Ok(Output::Text(s)) if s == expected));
+        }
+        assert!(matches!(read_line(&mut input), Ok(Output::Eof)));
+        assert!(read_line(&mut &b"\xff"[..]).is_err());
+        assert!(read_line(&mut &b"\0"[..]).is_err());
+        assert!(read_line(&mut &[b'x'; 8192][..]).is_ok());
+        assert!(read_line(&mut &[b'x'; 8193][..]).is_err());
+    }
+}

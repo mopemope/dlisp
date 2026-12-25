@@ -29,9 +29,10 @@ unsafe fn arithmetic(a: *mut DlispValue, b: *mut DlispValue, op: Op) -> *mut Dli
                 Op::Div => a.checked_div(b),
                 Op::Mod => a.checked_rem(b),
             };
-            return result
-                .map(|value| dlisp_make_int(value))
-                .unwrap_or_else(|| raise_message("Integer overflow"));
+            return match result {
+                Some(value) => dlisp_make_int(value),
+                None => raise_message("Integer overflow"),
+            };
         }
         let number = |value: *mut DlispValue| match (*value).type_ {
             ValueType::Int => Some((*value).payload.int_val as f64),

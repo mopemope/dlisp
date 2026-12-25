@@ -51,6 +51,14 @@ pub struct BuiltinDefinitions {
     pub dlisp_read_file: FuncId,
     pub dlisp_read_line: FuncId,
     pub dlisp_read_stdin: FuncId,
+    pub dlisp_tcp_listen: FuncId,
+    pub dlisp_tcp_local_addr: FuncId,
+    pub dlisp_tcp_accept: FuncId,
+    pub dlisp_tcp_read_line: FuncId,
+    pub dlisp_tcp_write: FuncId,
+    pub dlisp_tcp_write_line: FuncId,
+    pub dlisp_tcp_close: FuncId,
+    pub dlisp_string_byte_length: FuncId,
     pub dlisp_write_file: FuncId,
     pub dlisp_json_parse: FuncId,
     pub dlisp_json_parse_function: FuncId,
@@ -544,6 +552,30 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
     let read_stdin_id = module
         .declare_function("dlisp_read_stdin", Linkage::Import, &read_file_sig)
         .map_err(|e| e.to_string())?;
+    let tcp_listen_id = module
+        .declare_function("dlisp_tcp_listen", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
+    let tcp_local_addr_id = module
+        .declare_function("dlisp_tcp_local_addr", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
+    let tcp_accept_id = module
+        .declare_function("dlisp_tcp_accept", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
+    let tcp_read_line_id = module
+        .declare_function("dlisp_tcp_read_line", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
+    let tcp_write_id = module
+        .declare_function("dlisp_tcp_write", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
+    let tcp_write_line_id = module
+        .declare_function("dlisp_tcp_write_line", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
+    let tcp_close_id = module
+        .declare_function("dlisp_tcp_close", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
+    let string_byte_length_id = module
+        .declare_function("dlisp_string_byte_length", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
     let write_file_id = module
         .declare_function("dlisp_write_file", Linkage::Import, &read_file_sig)
         .map_err(|e| e.to_string())?;
@@ -906,6 +938,14 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_read_file: read_file_id,
         dlisp_read_line: read_line_id,
         dlisp_read_stdin: read_stdin_id,
+        dlisp_tcp_listen: tcp_listen_id,
+        dlisp_tcp_local_addr: tcp_local_addr_id,
+        dlisp_tcp_accept: tcp_accept_id,
+        dlisp_tcp_read_line: tcp_read_line_id,
+        dlisp_tcp_write: tcp_write_id,
+        dlisp_tcp_write_line: tcp_write_line_id,
+        dlisp_tcp_close: tcp_close_id,
+        dlisp_string_byte_length: string_byte_length_id,
         dlisp_write_file: write_file_id,
         dlisp_json_parse: json_parse_id,
         dlisp_json_parse_function: json_parse_function_id,

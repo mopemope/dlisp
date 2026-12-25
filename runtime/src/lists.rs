@@ -6,7 +6,7 @@ use crate::value::{DlispValue, ValueType};
 /// The caller must ensure that `list` points to a valid `DlispValue` struct.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_car(list: *mut DlispValue) -> *mut DlispValue {
-    unsafe { list_cell(list).map_or_else(|| dlisp_make_nil(), |(car, _)| car) }
+    unsafe { list_cell(list).map_or_else(crate::constructors::nil_value, |(car, _)| car) }
 }
 
 /// # Safety
@@ -14,7 +14,7 @@ pub unsafe extern "C" fn dlisp_car(list: *mut DlispValue) -> *mut DlispValue {
 /// The caller must ensure that `list` points to a valid `DlispValue` struct.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_cdr(list: *mut DlispValue) -> *mut DlispValue {
-    unsafe { list_cell(list).map_or_else(|| dlisp_make_nil(), |(_, cdr)| cdr) }
+    unsafe { list_cell(list).map_or_else(crate::constructors::nil_value, |(_, cdr)| cdr) }
 }
 
 // --- Compiled list helpers (used by JIT/AOT codegen) ---
@@ -153,12 +153,18 @@ pub unsafe extern "C" fn dlisp_last(val: *mut DlispValue) -> *mut DlispValue {
         }
         match (*val).type_ {
             ValueType::List => match list_to_vec(val) {
-                Some(elems) => elems.last().copied().unwrap_or_else(|| dlisp_make_nil()),
+                Some(elems) => elems
+                    .last()
+                    .copied()
+                    .unwrap_or_else(crate::constructors::nil_value),
                 None => dlisp_make_nil(),
             },
             ValueType::Vector => {
                 let elems = vector_to_vec(val);
-                elems.last().copied().unwrap_or_else(|| dlisp_make_nil())
+                elems
+                    .last()
+                    .copied()
+                    .unwrap_or_else(crate::constructors::nil_value)
             }
             _ => {
                 eprintln!("Type Error: last requires a list or vector argument");

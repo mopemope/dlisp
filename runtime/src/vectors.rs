@@ -115,7 +115,7 @@ pub unsafe extern "C" fn dlisp_vector_get(
         }
         match (*collection).type_ {
             ValueType::Vector => {
-                vector_element(collection, index).unwrap_or_else(|| dlisp_make_nil())
+                vector_element(collection, index).unwrap_or_else(crate::constructors::nil_value)
             }
             ValueType::List => {
                 let mut current = collection;
