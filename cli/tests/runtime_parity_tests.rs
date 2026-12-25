@@ -3707,7 +3707,8 @@ fn agent_data_helpers_handle_missing_and_invalid_inputs() {
 #[test]
 fn core_presence_macros_ignore_local_predicate_names() {
     let body = r#"(defun shadow ()
-             (let ((not (lambda (x) x)) (nil? (lambda (x) x)))
+             (let ((not (lambda (x) x)) (nil? (lambda (x) x))
+                   (core-binding-present? (lambda (_) false)))
                (print [(if-some [v false] v :missing)
                        (when-some (v 0) (inc v))
                        (some->> 1 inc)

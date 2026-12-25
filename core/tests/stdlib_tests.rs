@@ -678,3 +678,15 @@ stdlib_test!(agent_data_helpers_match_with_and_without_jit, async {
         );
     }
 });
+
+stdlib_test!(evaluated_presence_macros_use_definition_scope, async {
+    let (mut i, mut e) = setup();
+    let result = eval_str(
+        "(let ((nil? (lambda (x) true)))
+           (eval '[(some->> 1 inc) (if-some [x 1] x :missing) (when-some [x 0] x)]))",
+        &mut i,
+        &mut e,
+    )
+    .await;
+    assert_eq!(result, parse("[2 1 0]").unwrap().remove(0));
+});

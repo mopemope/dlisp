@@ -576,6 +576,12 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             return self.make_nil();
         }
 
+        // Presence macros splice the resolved predicate into the call head.
+        // Lower its identity directly, without a second lexical lookup.
+        if list[0] == Value::NativeFunc(crate::builtins::type_ops::is_nil) {
+            return crate::codegen::forms::builtins::compile_builtin(self, "nil?", list);
+        }
+
         if let Value::Symbol(ref op) = list[0] {
             match op.as_str() {
                 "let" => crate::codegen::forms::let_expr::compile_let(self, list, false),

@@ -635,6 +635,12 @@ impl Analysis<'_> {
                 bindings,
             ),
             Value::List(items) => {
+                // A macro can splice a native predicate into the head.
+                // The result is boolean, but its argument can assign or throw.
+                if let [Value::NativeFunc(_), args @ ..] = items.as_slice() {
+                    self.expressions(args, bindings);
+                    return Sources::new();
+                }
                 let [Value::Symbol(op), args @ ..] = items.as_slice() else {
                     return Sources::new();
                 };

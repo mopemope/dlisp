@@ -71,21 +71,8 @@
                nil
                (some-> ,(thread-first-step (car forms) g) ,@(cdr forms)))))))
 
-;; Test presence outside the expansion site so caller-local predicates
-;; named nil? and not cannot change the branch.
-(defun core-binding-present? (x)
-  (not (nil? x)))
-
-;; Thread into the final argument while preserving false and zero.
-(defmacro some->> (x &rest forms)
-  (if (empty-list? forms)
-      x
-      (let ((g (gensym "#thread-")))
-        `(let ((,g ,x))
-           (if (core-binding-present? ,g)
-               (some->> ,(thread-last-step (car forms) g) ,@(cdr forms))
-               nil)))))
-
+;; Splice the predicate itself from the definition scope. A symbol in
+;; this position would pick up a caller-local binding at the expansion site.
 ;; The initializer runs once. The fallback stays outside the user's binding.
 (defun expand-if-binding (binding yes no nil-only)
   (if (and (or (list? binding) (vector? binding))
@@ -94,10 +81,11 @@
       (let ((g (gensym "#binding-"))
             (name (nth binding 0))
             (expr (nth binding 1)))
-        `(let ((,g ,expr))
-           (if ,(if nil-only `(core-binding-present? ,g) g)
-               (let ((,name ,g)) ,yes)
-               ,no)))
+        (let ((success `(let ((,name ,g)) ,yes)))
+          `(let ((,g ,expr))
+             ,(if nil-only
+                  `(if (,nil? ,g) ,no ,success)
+                  `(if ,g ,success ,no)))))
       (throw "expected a binding (name expression)")))
 
 (defmacro if-let (binding yes no)
@@ -108,6 +96,15 @@
 
 (defmacro when-some (binding body)
   (expand-if-binding binding body nil true))
+
+;; Thread into the final argument while preserving false and zero.
+(defmacro some->> (x &rest forms)
+  (if (empty-list? forms)
+      x
+      (let ((g (gensym "#thread-")))
+        (expand-if-binding (list g x)
+                           `(some->> ,(thread-last-step (car forms) g) ,@(cdr forms))
+                           nil true))))
 
 ;; Iterative range builder: collects [start,end) stepping by step,
 ;; prepending to acc and reversing once at the end.
