@@ -186,7 +186,11 @@ impl Interpreter {
         env: &mut Rc<RefCell<Environment>>,
     ) -> Result<Value, EvalFailure> {
         let depth = self.enter_walk()?;
-        let result = self.eval_inner(val, env).await;
+        let result = if depth == 1 {
+            dlisp_runtime::http_cancel::task_scope(self.eval_inner(val, env)).await
+        } else {
+            self.eval_inner(val, env).await
+        };
         self.walk_depth.set(depth - 1);
         result
     }

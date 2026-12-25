@@ -155,7 +155,20 @@ Unix ではサンプルは Ctrl+C または SIGTERM で新規受付を停止し�
 
 起動後も、ハンドラーや管理用タスクから `(http-reconfigure listener (hash-map :connections 160 :workers 192))` のように変更できます。上限は各 224 です。変更したいキーだけを渡してください。上限を下げても処理中の接続や応答は維持されます。
 
-シグナル登録は Unix の専用プロセス向けです。ほかの処理と同居する場合は登録を省略し、ハンドラーや別タスクから `(http-shutdown listener)` を呼べます。猶予を過ぎると通信を打ち切ります。長いループでは処理の区切りで `(http-check-cancelled request)` を呼ぶと、猶予切れで例外を受け取れます。待機には `(http-cancellable-sleep request 1000)` を使うと、猶予切れで待機を解除できます。通常の sleep や recv は自動では中断されません。
+シグナル登録は Unix の専用プロセス向けです。ほかの処理と同居する場合は登録を省略し、ハンドラーや別タスクから `(http-shutdown listener)` を呼べます。猶予を過ぎると通信を打ち切ります。ハンドラー内の通常の `sleep` と `recv` は、終了猶予切れ、クライアント切断の検知、リクエスト期限切れで中断されます。計算が長く続くループでは区切りごとに `(http-check-cancelled request)` を呼んでください。
+
+`:request-timeout-ms` はハンドラー開始からの制限時間です。既定の 0 は無制限です。次の例では、通常は 2 秒、`/slow` では 5 秒に設定します。応答開始前に期限が切れると 504 を返します。
+
+```lisp
+(http-serve-with listener
+  (lambda (request)
+    (when (= (get request :target) "/slow")
+      (http-request-timeout request 5000))
+    (http-response 200 (recv results)))
+  (hash-map :request-timeout-ms 2000))
+```
+
+ここで `results` は処理結果の文字列を受け取るチャネルです。通信自体の待機には別途 I/O とストリームの期限が適用されます。
 
 ### 応答と WebSocket のストリーミング
 

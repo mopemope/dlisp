@@ -15,6 +15,7 @@ use std::time::Duration;
 
 pub(crate) enum Socket {
     Service(Arc<Server>),
+    Cancellation(Arc<crate::http_cancel::Request>),
     ChunkWriter(Mutex<Option<Arc<Socket>>>),
     WsParts(bool, Mutex<Box<crate::websocket::Parts>>),
     Ws(Mutex<crate::websocket::Session>),
@@ -44,7 +45,7 @@ impl Socket {
             _ => Err("expected listener".into()),
         }
     }
-    fn peer(&self) -> Result<&Peer, String> {
+    fn peer(&self) -> Result<&Arc<Peer>, String> {
         match self {
             Self::Tls(_, _, peer) | Self::Stream { peer, .. } => Ok(peer),
             _ => Err("expected client".into()),
@@ -107,6 +108,10 @@ pub(crate) fn exchange(job: crate::http2::Job) -> Result<Output, String> {
     insert(Socket::Exchange(Mutex::new(crate::http2::Exchange::new(
         job,
     ))))
+}
+
+pub(crate) fn release_request(token: i64) {
+    TABLE.lock().unwrap().sockets.remove(&token);
 }
 
 fn lookup(id: i64) -> Result<Arc<Socket>, String> {
@@ -285,8 +290,14 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                 Int(stream),
                 Int(grace),
                 path,
+                extra @ ..,
             ],
         ) => {
+            let request_ms = match extra {
+                [] => -1,
+                [Int(ms)] => *ms,
+                _ => return Err("invalid request timeout".into()),
+            };
             let start = match mode.as_str() {
                 "start" => true,
                 "update" => false,
@@ -303,6 +314,7 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                 start,
                 [*connections, *workers],
                 [*io, *handshake, *idle, *stream, *grace],
+                request_ms,
                 path,
             )?;
             if start {
@@ -329,12 +341,53 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
             }
             Ok(server.pool(op)?.map_or(Output::Eof, Output::Int))
         }
+        ("http-cancel", [Int(id), Text(mode)]) if mode == "begin" => {
+            use crate::http_cancel::{Request, Source};
+            let socket = lookup(*id)?;
+            let source = match socket.as_ref() {
+                Socket::Exchange(stream) => Source::Stream(stream.lock().unwrap().lifetime.clone()),
+                other => Source::Tcp(other.peer()?.clone()),
+            };
+            let request = Request::new(source);
+            let Output::Int(token) = insert(Socket::Cancellation(request.clone()))? else {
+                unreachable!()
+            };
+            crate::http_cancel::enter(*id, token, request);
+            Ok(Output::Int(token))
+        }
+        ("http-cancel", [Int(id), Text(mode)]) if mode == "end" => {
+            crate::http_cancel::leave(*id);
+            Ok(Output::Success)
+        }
+        ("http-cancel", [Int(id), Text(mode)]) if mode == "expired" || mode == "dispatch" => {
+            let socket = lookup(*id)?;
+            let Socket::Cancellation(r) = socket.as_ref() else {
+                return Err("expected request token".into());
+            };
+            let yes = if mode == "expired" {
+                r.expired()
+            } else {
+                r.can_dispatch()
+            };
+            Ok(if yes { Output::Success } else { Output::Eof })
+        }
+        ("http-cancel", [Int(id), Text(mode), Int(ms)]) if mode == "timeout" => {
+            let socket = lookup(*id)?;
+            let Socket::Cancellation(r) = socket.as_ref() else {
+                return Err("expected request token".into());
+            };
+            r.set_timeout(*ms)?;
+            Ok(Output::Success)
+        }
         ("http-cancel", [Int(id), Int(ms)]) if (0..=86_400_000).contains(ms) => {
             let socket = lookup(*id)?;
-            let Socket::Service(server) = socket.as_ref() else {
-                return Err("expected service".into());
+            let duration = Duration::from_millis(*ms as u64);
+            let cancelled = match socket.as_ref() {
+                Socket::Service(server) => server.cancelled(duration),
+                Socket::Cancellation(r) => r.wait(duration),
+                _ => return Err("expected request token".into()),
             };
-            Ok(if server.cancelled(Duration::from_millis(*ms as u64)) {
+            Ok(if cancelled {
                 Output::Success
             } else {
                 Output::Eof
@@ -629,7 +682,7 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                 let mut table = TABLE.lock().unwrap();
                 if matches!(
                     table.sockets.get(id).map(Arc::as_ref),
-                    Some(Socket::Service(_))
+                    Some(Socket::Service(_) | Socket::Cancellation(_))
                 ) {
                     return Err("cannot close HTTP service as socket".into());
                 }

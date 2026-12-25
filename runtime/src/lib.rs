@@ -14,6 +14,7 @@ pub mod higher_order;
 mod http;
 mod http2;
 mod http3;
+pub mod http_cancel;
 mod http_server;
 pub mod io;
 pub mod json;

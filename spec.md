@@ -190,11 +190,11 @@
 - HTTP/1.1 では Host 必須。ヘッダーは ASCII の最大 64 行、名前は最大 128 文字。WebSocket のサブプロトコル・拡張候補を除くヘッダーの重複と GET の非空本文は 400、Expect は 417。POST は 20 桁以内の十進 Content-Length か Transfer-Encoding: chunked の一方が必要。両方を指定した場合や他の転送符号化、途中 EOF は 400、両方の欠落は 411、通常の受信で桁数超過またはデコード後 65536 バイト超は 413。構文エラー後は接続を閉じる。
 - `(http-read-line client)` は CRLF を必須とし、改行込み 8192 バイトまで。`(http-read-chunks client)` は 16 進のサイズ行、データ、終端、トレーラーまで消費し、バイトベクターを返す。拡張は読み飛ばし、最大 64 行のトレーラーはヘッダーに混ぜず破棄する。本文またはサイズ行合計が 65536 バイトを超えると `nil` を返し、呼び出し側で接続を閉じる。
 - `(http-chunked-response status chunks)` は文字列またはバイトベクターを要素とするベクターを受け取り、空要素を飛ばして順に送信する。文字列だけなら text/plain、それ以外は application/octet-stream。Content-Length は併用しない。`(http-write-chunk client data)` は 1 チャンクを送信し、空データなら終端を送る。
-- handler は `(http-response status body)` で応答を作る。ステータスは 200、201、400、404、411、413、417、500 に対応する。`(http-write-response client response)` は文字列を UTF-8 の text/plain、バイトベクターを application/octet-stream として送る。handler の例外には 500 を返す。
+- handler は `(http-response status body)` で応答を作る。ステータスは 200、201、400、404、411、413、417、500、504 に対応する。`(http-write-response client response)` は文字列を UTF-8 の text/plain、バイトベクターを application/octet-stream として送る。応答開始前の handler の例外には、要求期限切れの場合は 504、それ以外は 500 を返す。
 
 ### サーバー設定と終了処理
 
-`(http-serve-with listener handler options)` は起動時に設定マップを検証してからワーカーを開始する。省略した項目は既定値を使う。未知のキー、型違い、範囲外の値はエラー。接続数とワーカー数は各 1〜224 の整数、時間は 1〜86400000 ミリ秒の整数。
+`(http-serve-with listener handler options)` は起動時に設定マップを検証してからワーカーを開始する。省略した項目は既定値を使う。未知のキー、型違い、範囲外の値はエラー。接続数とワーカー数は各 1〜224 の整数、時間は 1〜86400000 ミリ秒の整数。リクエスト期限だけは 0 も指定できる。
 
 | キー | 既定値 | 対象 |
 |---|---:|---|
@@ -205,21 +205,24 @@
 | :handshake-timeout-ms | 5000 | TLS、QUIC、HTTP/2・HTTP/3 の接続確立の各段階 |
 | :idle-timeout-ms | 10000 | HTTP/2・HTTP/3 に処理中のストリームがない時間 |
 | :stream-timeout-ms | 10000 | HTTP/2・HTTP/3 のストリームごとの転送進捗がない時間 |
+| :request-timeout-ms | 0 | ハンドラー開始からの経過時間。0 は無制限 |
 | :shutdown-timeout-ms | 10000 | 終了要求から通信を打ち切るまでの猶予 |
 
 - `(http-reconfigure listener options)` は稼働中の常駐サーバーに上表のキーを部分指定して変更し、true を返す。未指定の設定は維持する。検証失敗時は全項目を変更せずエラーにする。起動前、終了要求後、http-serve-one は対象外。
 - 接続とストリームは新しい上限まで受け付ける。引き下げ時は既存の処理を継続し、空きができるまで新しい処理を待たせる。タスクは必要時に生成し、上限変更後も終了まで再利用する。コンパイル実行時には待機中のタスクもスレッドを使うため、複数サーバーや他の spawn と併用する場合はプロセス全体の余裕を確保する。
 - 期限の変更は各タイマーを次に開始・更新するときから適用する。TCP の I/O 期限は接続受付時と HTTP/1.1 の要求行を読み始めるときに設定する。待機中の読み取りや既存 WebSocket には遡及しない。ストリーミング対象は HTTP/1.1 の POST ヘッダー受信時、HTTP/2・HTTP/3 のストリーム受付時に決める。
 - `(http-shutdown listener)` は待受ハンドルを消費し、終了を要求して true を返す。ハンドラー内からも呼べる。HTTP/1.1 は次の要求待ちを解除し、進行中の応答を送ったら接続を閉じる。HTTP/2・HTTP/3 は GOAWAY を送り、新しいストリームを処理しない。受け付け済みの処理と WebSocket には猶予を与える。通常のタイムアウトも引き続き有効。
-- 常駐サーバーは要求マップに内部用の `:cancel-token` を付ける。ハンドラーとその応答コールバックの実行中に使える。`(http-cancelled? request)` は終了猶予が切れると true、それまでは nil。`(http-check-cancelled request)` は猶予切れで "HTTP handler cancelled" を throw する。`(http-cancellable-sleep request ms)` は 0〜86400000 ミリ秒待機し、猶予切れなら待機を解除して同じ例外を送出する。通常のクライアント切断ではキャンセルしない。
-- 猶予期限で残った通信を切断する。接続の終了と全ワーカーの復帰を待ってサーバー関数が戻る。実行中の Lisp コードや独自のチャネル待ちを強制停止しないため、関数が戻るまでの上限時間ではない。
+- 要求ごとにハンドラーの呼び出し時点の `:request-timeout-ms` を使う。`(http-request-timeout request ms)` でその要求だけ 0〜86400000 ミリ秒に変更できる。起点はハンドラー開始時点のまま。期限切れ後の延長はエラー。通常の本文受信や処理枠の待機は含まない。応答生成前に期限が切れた場合はハンドラー復帰時に 504 を返す。送信開始後は新しいステータスを送らない。
+- `(http-serve-one listener handler)` を含め、要求マップの内部用 `:cancel-token` はハンドラーとその応答コールバックが戻るまで有効。終了猶予切れ、切断の検知、リクエスト期限切れで `(http-cancelled? request)` は true になり、`(http-check-cancelled request)` は "HTTP handler cancelled" を throw する。`(http-cancellable-sleep request ms)` は 0〜86400000 ミリ秒待機できる。
+- ハンドラーとその応答コールバックの `sleep`、`recv`、`(http-cancellable-sleep request ms)` は待機中に約 10 ミリ秒以下の間隔で確認し、キャンセル時に同じ例外を送出する。別の `spawn` には自動継承しない。計算中は明示的な確認が必要。ネットワーク I/O はそれぞれの通信期限に従う。サーバーは全ワーカーの復帰を待つ。
+- Linux の HTTP/1.1 では TCP の受信終了も待機時のキャンセル対象になる。送信側だけを閉じて即時応答を読むことはできるが、待機を伴う処理では接続を維持すること。他の Unix では未読データの後で EOF を検知し、非 Unix ではソケットエラーを確認する。HTTP/2・HTTP/3 はストリーム処理の終了を検知する。HTTP/2 のリセットはそのストリームだけが対象。HTTP/3 では接続終了や送受信失敗で検知し、送信待ち中の STOP_SENDING 単独では即時検知できない場合がある。
 - Unix では `(http-shutdown listener "signals")` で SIGINT・SIGTERM による終了を登録できる。Tokio のシグナル処理はプロセス全体に作用し、受付終了後も OS の既定動作に戻らない。専用プロセスでのみ登録する。Unix 以外ではこの登録呼び出しは nil を返し、待ち受けを継続する。
-- 低水準の `(http-timeouts listener io handshake idle stream grace)` は上表の 5 種類の期限を一度だけ設定する。常駐サーバーでは代わりに内部の `http-settings` で設定し、`http-pool` で処理枠を管理し、`http-cancel` で猶予切れを検知する。`(http-read-line client "request")` は HTTP/1.1 要求行の待機を終了時に解除する。`(http-draining client)` は接続元のサーバーが終了処理中なら true、それ以外なら nil を返す。
+- 低水準の `(http-timeouts listener io handshake idle stream grace)` は上表の 5 種類の期限を一度だけ設定する。常駐サーバーでは代わりに内部の `http-settings` で設定し、`http-pool` で処理枠を管理し、`http-cancel` で要求ごとのキャンセルを管理する。`(http-read-line client "request")` は HTTP/1.1 要求行の待機を終了時に解除する。`(http-draining client)` は接続元のサーバーが終了処理中なら true、それ以外なら nil を返す。
 
 ### HTTP/2
 
 - `(http-serve-one listener handler)` は最初に `(http-negotiate client)` を呼ぶ。TLS の ALPN で h2 を優先し、HTTP/1.1 または ALPN なしなら `http/1.1` を選ぶ。平文は HTTP/1.1 のみ。TLS ハンドシェイクの期限は既定で 5 秒。
-- HTTP/2 は接続ごとに同時 16 ストリーム、合計 100 件まで。既定では常駐サーバー全体でストリーム用の Lisp ワーカー 8 個を共有し、同じ接続のハンドラーも並列に実行する。応答順序はリクエスト順に依存しない。ストリームの入出力処理には既定で 10 秒の期限があり、分割受信のデータをワーカーへ渡したときと DATA 送信が進んだときに更新する。処理中のストリームがない状態が既定で 10 秒続くと接続を閉じる。実行中の Lisp ハンドラーは中断しない。
+- HTTP/2 は接続ごとに同時 16 ストリーム、合計 100 件まで。既定では常駐サーバー全体でストリーム用の Lisp ワーカー 8 個を共有し、同じ接続のハンドラーも並列に実行する。応答順序はリクエスト順に依存しない。ストリームの入出力処理には既定で 10 秒の期限があり、分割受信のデータをワーカーへ渡したときと DATA 送信が進んだときに更新する。処理中のストリームがない状態が既定で 10 秒続くと接続を閉じる。ストリーム終了時には対応するハンドラーにキャンセルを通知する。
 - `(http2-next client)` は `[method target headers body]`、接続終了時は `nil` を返す。標準ライブラリは HTTP/1.1 と同じキーを持つリクエストマップを作る。`:authority` は `"host"` に対応する。ヘッダーリストの上限は 32768 バイト、通常のヘッダーは最大 64 行。複数の Cookie は受信順にセミコロンと空白で連結する。POST は Content-Length なしでも受信し、通常の本文は最大 65536 バイト。
 - `(http2-reply client status parts)` は直前に受け取ったストリームに応答する。第 3 引数は文字列やバイトベクターを並べたベクター。`(http-chunked-response status chunks)` の各要素も連結して DATA フレームで送る。Connection と Transfer-Encoding は送らない。
 - `(http2-next client "stream")` はストリーム専用ハンドルを返す。これを引数に `(http2-next stream)` で一度だけリクエストを取得し、`(http2-reply stream status parts)` で応答したら `(tcp-close stream)` で解放する。キャンセル済みならリクエストは nil。標準ライブラリがこの手順を管理する。

@@ -109,7 +109,8 @@ pub fn recv(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
         let addr = require_channel(&args[0], "recv")?;
         // Yield only on timeout so a queued nil is delivered exactly once.
         loop {
-            let received = unsafe { dlisp_runtime::concurrency::poll_channel(handle_ptr(addr), 1) };
+            dlisp_runtime::http_cancel::check()?;
+            let received = unsafe { dlisp_runtime::concurrency::poll_recv(handle_ptr(addr), 1) };
             if let Some((value, _)) = received {
                 return unsafe { from_runtime(value) };
             }

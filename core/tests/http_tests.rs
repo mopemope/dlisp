@@ -27,6 +27,10 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
             "http-write-response",
             "http-persistent?",
             "http-send",
+            "http-invoke",
+            "http-exchange-inner",
+            "http-validate-timeout",
+            "http-request-timeout",
             "http-exchange",
             "http-dispatch",
             "http2-handle",
@@ -254,6 +258,41 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
         let mut reply = Vec::new();
         streamed.read_to_end(&mut reply).unwrap();
         assert!(reply.ends_with(b"2\r\n\x00\xff\r\n3\r\nend\r\n0\r\n\r\n"));
+        // A request can still receive its response after a TCP half-close.
+        let mut half = std::net::TcpStream::connect(&addr).unwrap();
+        half.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        half.shutdown(std::net::Shutdown::Write).unwrap();
+        interpreter
+            .eval(eval("(http-serve-one listener route)"), &mut env)
+            .await
+            .unwrap();
+        let mut reply = String::new();
+        half.read_to_string(&mut reply).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200 "), "{compiled} {reply}");
+
+        for wait in ["(sleep 3000)", "(recv (chan))"] {
+            let mut socket = std::net::TcpStream::connect(&addr).unwrap();
+            socket
+                .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            let call = format!(
+                "(http-serve-one listener (lambda (r) (http-request-timeout r 40) {wait} (http-response 200 \"late\")))"
+            );
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                interpreter.eval(eval(&call), &mut env),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let mut reply = String::new();
+            socket.read_to_string(&mut reply).unwrap();
+            assert!(
+                reply.starts_with("HTTP/1.1 504 "),
+                "{compiled} {wait} {reply}"
+            );
+        }
         interpreter
             .eval(eval("(tcp-close listener)"), &mut env)
             .await

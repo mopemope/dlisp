@@ -70,6 +70,7 @@ impl Reply {
 }
 
 pub(crate) struct Job {
+    pub(crate) lifetime: tokio::sync::watch::Receiver<Arc<Server>>,
     pub(crate) request: Request,
     pub(crate) reply: oneshot::Sender<Reply>,
     pub(crate) body: Option<Body>,
@@ -118,6 +119,7 @@ impl Session {
 pub(crate) type Body = tokio::sync::mpsc::Receiver<Option<Bytes>>;
 
 pub(crate) struct Exchange {
+    pub(crate) lifetime: tokio::sync::watch::Receiver<Arc<Server>>,
     tunnel: bool,
     output: Option<Writer>,
     finished: bool,
@@ -130,6 +132,7 @@ pub(crate) struct Exchange {
 impl Exchange {
     pub(crate) fn new(job: Job) -> Self {
         Self {
+            lifetime: job.lifetime,
             tunnel: job.request.method == "CONNECT",
             output: None,
             finished: false,
@@ -446,7 +449,7 @@ async fn drive(
                 let advertisement = advertisement.clone();
                 tasks.spawn(async move {
                     let progress = tokio::sync::Notify::new();
-                    let exchange = serve(req, respond, jobs, &path, &progress, advertisement);
+                    let exchange = serve(req, respond, jobs, &path, &progress, advertisement,server.clone());
                     tokio::pin!(exchange);
                     loop {
                         tokio::select! {
@@ -626,7 +629,9 @@ async fn serve(
     path: &str,
     progress: &tokio::sync::Notify,
     advertisement: Option<crate::http3::Advertisement>,
+    server: Arc<Server>,
 ) -> Result<(), h2::Error> {
+    let (_guard, lifetime) = tokio::sync::watch::channel(server);
     match read_request(req, path, progress).await {
         Ok((request, stream)) => {
             let tunnel = request.method == "CONNECT";
@@ -634,6 +639,7 @@ async fn serve(
             let (reply, rx) = oneshot::channel();
             if jobs
                 .try_send(Job {
+                    lifetime,
                     request,
                     reply,
                     body: stream.is_some().then_some(body),

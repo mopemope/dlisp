@@ -176,7 +176,14 @@ pub unsafe extern "C" fn dlisp_sleep(val: *mut DlispValue) -> *mut DlispValue {
             std::process::abort();
         }
         let ms = (*val).payload.int_val as u64;
-        std::thread::sleep(std::time::Duration::from_millis(ms));
+        let delay = std::time::Duration::from_millis(ms);
+        if let Some(request) = crate::http_cancel::current() {
+            if request.wait(delay) {
+                return crate::errors::raise_message(crate::http_cancel::CANCELLED);
+            }
+        } else {
+            std::thread::sleep(delay);
+        }
         dlisp_make_int(0) // return nil
     }
 }
