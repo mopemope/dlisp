@@ -19,6 +19,14 @@ def module(name):
     return loaded
 
 
+class SymbolIndexTests(unittest.TestCase):
+    def test_multiline_builtin_registration(self):
+        index = module("gen_symbol_index")
+        lines = ["env.set(", '    "print-str".to_string(),', "    Value::NativeFunc(print::print_str_fn),", ");"]
+        with patch.object(index, "read_lines", return_value=lines):
+            self.assertEqual(index.builtins({"print-str"}), [("print-str [compiled]", "core/src/builtins/mod.rs:2")])
+
+
 class ValidationPlanTests(unittest.TestCase):
     def test_docs_do_not_require_cargo(self):
         plan = module("agent_check").plan(["docs/ai/README.md"])

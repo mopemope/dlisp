@@ -68,9 +68,9 @@ Builtins absent from `COMPILED_BUILTINS` are interpreter-only. The JIT gate
 keeps such functions on the interpreter automatically; AOT compilation fails
 with an explicit error naming the function and builtin.
 
-Still interpreter-only examples include `sort`, `format`,
-`gensym`, `exec`, and the numeric helpers `abs`, `min`, `max`, `pow`.
-`error?` and `error-value` are compiled builtins.
+All registered builtins support direct calls. The numeric helpers, `sort`,
+`format`, `gensym`, `print-str`, `println` and `eprintln` use their compiled
+function-value adapters. `exec` uses the same runtime entry as `sh`.
 `range` used to be an interpreter-only builtin; it now lives in the bundled
 stdlib (`stdlib/src/core.lisp`) as Lisp code and compiles on every path.
 

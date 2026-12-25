@@ -30,7 +30,7 @@
 
 高階操作（インタプリタ、JIT、AOT 共通）
 - `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`, `map-indexed`, `sort-by`, `update`, `map-keys`, `map-vals`
-- 全組み込み関数を JIT / AOT の高階操作に渡せる。使用例と直接呼び出しとの違いは[高階操作の仕様](spec.md#コレクションと高階操作)を参照
+- 全組み込み関数を JIT / AOT の直接呼び出しと高階操作に利用できる。使用例は[高階操作の仕様](spec.md#コレクションと高階操作)を参照
 
 非同期と例外:
 - `spawn`, `try`, `throw` — `try`/`throw` は interpreter / JIT / AOT 全経路で compile 対応(sentinel 伝播)。詳細は spec.md 制御の節
@@ -43,7 +43,7 @@
 
 算術:
 - `+`, `-`, `*`, `/`, `%`, `mod`, `max`, `min`, `abs`, `pow`
-- `abs` の整数オーバーフローは捕捉可能なエラー。`pow` は64ビット整数指数を保持する（詳細と compiled path の制限は [言語仕様](spec.md)）
+- `abs` の整数オーバーフローは捕捉可能なエラー。`pow` は64ビット整数指数を保持する（詳細は [言語仕様](spec.md)）
 - `+`, `-`, `*`, `/`, `%`, `mod` の型エラー・ゼロ除算・整数オーバーフローは全経路で try により捕捉できる。(+) は 0、(*) は 1
 
 比較:
@@ -70,9 +70,9 @@
 - `string-byte-length` は文字列の UTF-8 バイト数を返す
 - `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh`, `exec`
 - `write-file` は HTTP 要求の内外で通常ファイルを一括置換する。Unix では保存先の親ディレクトリまで同期する。[強制終了時の回収と電源断への対応](spec.md#スクリプト引数と入出力)を参照。Unix の要求外では FIFO と文字デバイスに直接書き込む
-- `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh` は全経路で利用でき、型・OS エラーは捕捉可能
+- `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh`, `exec` は全経路で利用でき、型・OS エラーは捕捉可能
 - `read-line` は標準入力の次の行、`read-stdin` は標準入力の残り全文を返す
-- `sh` は status・stdout・stderr を keyword キーとする map を返す。`read-file` の内容と `sh` の出力に NUL が含まれる場合は捕捉可能エラー
+- `sh` と別名の `exec` は status・stdout・stderr を keyword キーとする map を返す。`read-file` の内容と `sh` の出力に NUL が含まれる場合は捕捉可能エラー
 
 環境:
 - `getenv`, `setenv`, `cwd`, `set-cwd`, `args`, `script-args`, `exit`, `sleep`

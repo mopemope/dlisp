@@ -111,7 +111,7 @@ fn decimal_and_unicode_reader_results_match_interpreter_jit_and_aot() {
 }
 
 #[test]
-fn numeric_helper_errors_are_catchable_and_aot_reports_unsupported_helpers() {
+fn numeric_helpers_preserve_errors_and_results_in_compiled_code() {
     let dir = TempDir::new().unwrap();
     let source = dir.path().join("math.lisp");
     for body in [
@@ -132,17 +132,19 @@ fn numeric_helper_errors_are_catchable_and_aot_reports_unsupported_helpers() {
             .success()
             .stdout(expected)
             .stderr("");
+        let binary = dir.path().join("math");
         cargo_bin_cmd!("dlisp")
             .arg("compile")
             .arg(&source)
-            .env("XDG_STATE_HOME", dir.path().join("state"))
-            .timeout(Duration::from_secs(10))
+            .arg("-o")
+            .arg(&binary)
+            .timeout(Duration::from_secs(60))
             .assert()
-            .code(1)
-            .stderr(predicate::str::contains(if body.contains("abs") {
-                "abs"
-            } else {
-                "pow"
-            }));
+            .success();
+        Command::new(binary)
+            .assert()
+            .success()
+            .stdout(expected)
+            .stderr("");
     }
 }

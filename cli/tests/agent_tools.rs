@@ -203,6 +203,13 @@ fn aot_reports_top_level_import_and_callback_locations() {
     let bin = dir.path().join("run");
     for (body, path, line, col, message) in [
         (
+            "(defun main ()\n  (println (abs false)))",
+            &file,
+            2,
+            12,
+            "abs requires a number",
+        ),
+        (
             "(import \"./module.lisp\" :as m)\n(m/nested)",
             &lib,
             5,
@@ -302,6 +309,8 @@ fn catalog_builtin_values_compile_together() {
         .filter(|f| f["kind"] == "builtin")
         .map(|f| {
             assert_eq!(f["compiled_function_value"], true, "{f}");
+            assert_eq!(f["jit"], true, "{f}");
+            assert_eq!(f["aot"], true, "{f}");
             f["name"].as_str().unwrap()
         })
         .collect();
@@ -332,24 +341,4 @@ fn catalog_builtin_values_compile_together() {
     let output = std::process::Command::new(bin).output().unwrap();
     assert!(output.status.success());
     assert_eq!(output.stdout, b"true\n");
-}
-
-#[test]
-fn direct_call_support_is_consistent_in_nested_lambdas() {
-    let dir = TempDir::new().unwrap();
-    let src = dir.path().join("call.lisp");
-    for expr in ["(abs -1)", "(map (lambda (x) (abs x)) [-1])"] {
-        fs::write(&src, format!("(defun main () (print {expr}))")).unwrap();
-        let output = cargo_bin_cmd!("dlisp")
-            .current_dir(dir.path())
-            .arg("compile")
-            .arg(&src)
-            .output()
-            .unwrap();
-        assert!(!output.status.success(), "{expr}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("'abs' has no codegen lowering"),
-            "{output:?}"
-        );
-    }
 }

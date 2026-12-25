@@ -269,7 +269,7 @@ dlisp compile FILE [OPTIONS]
 
 Use `dlisp --api` for a JSON catalog or `dlisp --api reduce-kv` for one entry.
 Each entry includes arguments, return type, an example, module and compilation
-support. All registered builtins can be passed as function values. Check
+support. All registered builtins support direct calls and function values in JIT and AOT. Check
 `compiled_function_value` for a callback such as `(map abs [-2 3])` and
 `jit` or `aot` for a direct call such as `(abs -2)`.
 See [agent_tools.lisp](example-lisp/agent_tools.lisp) for a runnable pipeline.

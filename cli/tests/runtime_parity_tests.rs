@@ -477,7 +477,7 @@ fn spawn_receives_each_iterations_argument_value() {
 }
 
 #[test]
-fn spawn_accepts_builtin_values_without_direct_lowering() {
+fn spawn_accepts_builtin_values() {
     run_case_in_modes(
         "(spawn abs -1) (print 42)",
         "42\n",
@@ -3604,4 +3604,69 @@ fn builtin_callbacks_preserve_local_shadowing_and_sort_order() {
         0,
         &["interpreter", "checked-jit", "aot", "aot-release"],
     );
+}
+
+#[test]
+fn direct_builtin_calls_preserve_results_bindings_and_errors() {
+    run_case_in_modes(
+        r#"(print [(abs -3) (pow 2 10) (min 5 2 3) (max -4 -1) (sort [3 1 2])])
+           (print (map (lambda (x) (abs x)) [-3 2]))
+           (print (let ((abs (lambda (x) (+ x 1)))) (abs 5)))
+           (print (format "{{{}}} {}" "日本" 42))
+           (print (= (gensym "tmp") (gensym "tmp")))
+           (print (type-of (gensym)))
+           (print (try (format "{}") (catch e :caught)))
+           (print (try (min) (catch e (error-value e))))
+           (print (try (abs (throw :early)) (catch e (error-value e))))"#,
+        "[3 1024 2 -1 [1 2 3]]\n[3 2]\n6\n{日本} 42\nfalse\nsymbol\n:caught\nmin requires at least 1 argument\n:early\n",
+        0, &["interpreter","checked-jit","aot","aot-release"],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn direct_builtin_streams_and_exec() {
+    for mode in ["interpreter", "checked-jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let body = r#"(print-str "a" 1) (println "b" 2)
+            (eprintln "note" 3)
+            (let ((r (exec "printf" "%s" "two words")))
+              (println (get r :status) (get r :stdout)))"#;
+        program_command(body, mode, &dir)
+            .current_dir(dir.path())
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .timeout(Duration::from_secs(10))
+            .assert()
+            .success()
+            .stdout("a 1b 2\n0 two words\n")
+            .stderr(if mode == "checked-jit" {
+                "note 3\nJIT main: compiled\n"
+            } else {
+                "note 3\n"
+            });
+    }
+}
+
+#[test]
+fn direct_builtin_gensym_does_not_reuse_macro_symbols() {
+    for mode in ["checked-jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("fresh.lisp");
+        fs::write(
+            &source,
+            r#"
+            (defmacro fresh () (list 'quote (gensym "tmp")))
+            (defun main () (print (= (fresh) (gensym "tmp"))))"#,
+        )
+        .unwrap();
+        source_command(&source, mode, &dir)
+            .assert()
+            .success()
+            .stdout("false\n")
+            .stderr(if mode == "checked-jit" {
+                "JIT main: compiled\n"
+            } else {
+                ""
+            });
+    }
 }
