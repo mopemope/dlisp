@@ -94,9 +94,12 @@
 - `get`
 - `getenv`
 - `hash-map`
+- `http-negotiate`
 - `http-read-chunks`
 - `http-read-line`
 - `http-write-chunk`
+- `http2-next`
+- `http2-reply`
 - `is-dir?`
 - `is-file?`
 - `json-parse`

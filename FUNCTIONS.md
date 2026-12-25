@@ -51,6 +51,8 @@
 
 ファイルと OS:
 - `tls-listen`, `tcp-listen`, `tcp-local-addr`, `tcp-accept`, `tcp-read-line`, `tcp-read-bytes`, `tcp-write-bytes`, `tcp-write`, `tcp-write-line`, `tcp-close` は全経路で利用できる
+- `tls-listen` の第 4 引数にクライアント CA ファイルを渡すと証明書認証が必須になる
+- `http-negotiate`, `http2-next`, `http2-reply` は接続のプロトコル選択と HTTP/2 の受信・応答を扱う
 - `http-read-line`, `http-read-chunks`, `http-write-chunk` は HTTP の行とチャンクを扱う
 - `string-byte-length` は文字列の UTF-8 バイト数を返す
 - `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh`, `exec`
@@ -106,7 +108,7 @@ Concurrency:
 
 `(require "http")` で HTTP サーバー用の関数を読み込む。
 
-- `http-serve`, `http-serve-one` は待受ハンドルとリクエストを処理する関数を受け取る
+- `http-serve`, `http-serve-one` は待受ハンドルとリクエストを処理する関数を受け取る。TLS では HTTP/2 と HTTP/1.1 を自動選択する
 - `http-read-request`, `http-response`, `http-chunked-response`, `http-write-response` はリクエスト読取、応答作成、応答送信用。対応範囲は [HTTP の仕様](spec.md#http) を参照
 
 `test` module （`(require "test")` で読み込み、`dlisp --test FILE` では自動読み込み）:

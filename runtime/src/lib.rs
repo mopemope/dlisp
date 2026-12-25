@@ -12,6 +12,7 @@ pub mod errors;
 pub mod gc;
 pub mod higher_order;
 mod http;
+mod http2;
 pub mod io;
 pub mod json;
 pub mod lists;
@@ -71,9 +72,12 @@ pub use maps::{
     dlisp_contains, dlisp_dissoc, dlisp_keys, dlisp_make_map, dlisp_map_assoc, dlisp_map_get,
     dlisp_merge, dlisp_select_keys, dlisp_vals,
 };
+pub use net::dlisp_http_negotiate;
 pub use net::dlisp_http_read_chunks;
 pub use net::dlisp_http_read_line;
 pub use net::dlisp_http_write_chunk;
+pub use net::dlisp_http2_next;
+pub use net::dlisp_http2_reply;
 pub use net::dlisp_string_byte_length;
 pub use net::dlisp_tcp_accept;
 pub use net::dlisp_tcp_close;

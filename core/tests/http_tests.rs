@@ -29,6 +29,7 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
             "http-send",
             "http-exchange",
             "http-dispatch",
+            "http2-serve",
             "http-serve-one",
             "http-worker",
             "http-serve",

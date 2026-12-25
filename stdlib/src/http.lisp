@@ -1,4 +1,4 @@
-;; HTTP/1.1 with bounded persistent connections.
+;; HTTP/1.1 and HTTP/2 share the same application handler.
 (defun http-length (text)
   (let ((size (string-length text)))
     (when (= size 0) (throw 400))
@@ -152,12 +152,31 @@
               (http-write-response client (http-response 500 (http-reason 500))))
             false))))))
 
+;; The driver delivers complete requests in readiness order. HTTP/2
+;; transports response parts as DATA, never HTTP/1.1 chunk framing.
+(defun http2-serve (client handler)
+  (loop [n 0]
+    (let ((fields (http2-next client)))
+      (when fields
+        (try
+          (let ((request (hash-map :method (nth fields 0) :target (nth fields 1)
+                                   :headers (nth fields 2) :body (nth fields 3))))
+            (let ((response (handler request)))
+              (unless (map? response) (throw 500))
+              (let ((status (get response :status)) (body (get response :body)))
+                (unless (http-reason status) (throw 500))
+                (http2-reply client status (if (get response :chunked false) body (vector body))))))
+          (catch err (http2-reply client 500 ["Internal Server Error"])))
+        (recur (+ n 1))))))
+
 (defun http-serve-one (listener handler)
   (let ((client (tcp-accept listener)))
     (try
-      (loop [remaining 100]
-        (when (http-exchange client handler remaining)
-          (recur (- remaining 1))))
+      (if (= (http-negotiate client) "h2")
+          (http2-serve client handler)
+          (loop [remaining 100]
+            (when (http-exchange client handler remaining)
+              (recur (- remaining 1)))))
       (catch err nil))
     (tcp-close client)))
 

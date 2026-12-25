@@ -27,7 +27,7 @@ pub mod sys;
 pub mod type_ops;
 pub mod vector;
 
-pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 20] = [
+pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 23] = [
     ("script-args", Value::NativeFunc(sys::get_script_args)),
     ("read-line", Value::NativeFunc(io::read_line)),
     ("read-stdin", Value::NativeFunc(io::read_stdin)),
@@ -35,6 +35,9 @@ pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 20] = [
     ("tcp-local-addr", Value::NativeFunc(net::tcp_local_addr)),
     ("tcp-accept", Value::NativeFunc(net::tcp_accept)),
     ("tcp-read-line", Value::NativeFunc(net::tcp_read_line)),
+    ("http-negotiate", Value::NativeFunc(net::http_negotiate)),
+    ("http2-next", Value::NativeFunc(net::http2_next)),
+    ("http2-reply", Value::NativeFunc(net::http2_reply)),
     ("tls-listen", Value::NativeFunc(net::tls_listen)),
     ("http-read-line", Value::NativeFunc(net::http_read_line)),
     ("http-read-chunks", Value::NativeFunc(net::http_read_chunks)),
@@ -103,6 +106,15 @@ pub fn install(env: &mut Environment) {
     env.set(
         "tcp-read-line".to_string(),
         Value::NativeFunc(net::tcp_read_line),
+    );
+    env.set(
+        "http-negotiate".to_string(),
+        Value::NativeFunc(net::http_negotiate),
+    );
+    env.set("http2-next".to_string(), Value::NativeFunc(net::http2_next));
+    env.set(
+        "http2-reply".to_string(),
+        Value::NativeFunc(net::http2_reply),
     );
     env.set("tls-listen".to_string(), Value::NativeFunc(net::tls_listen));
     env.set(
