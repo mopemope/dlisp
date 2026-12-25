@@ -1504,3 +1504,19 @@ async fn collection_callbacks_check_builtins_in_the_callee_environment() {
     let result = interpreter.eval(expr, &mut env).await.unwrap();
     assert_eq!(result, parse("[6 6]").unwrap().remove(0));
 }
+
+#[tokio::test]
+async fn collection_callback_factories_preserve_thrown_functions() {
+    let value = eval_code(
+        r#"(defun choose (x) x)
+           (defun factory () (lambda (i x) (throw (lambda () x))))
+           (defun from-arg ()
+             (map-indexed (choose (lambda (i x) (throw (lambda () x)))) [7]) nil)
+           (defun from-factory () (map-indexed (factory) [8]) nil)
+           (let ((f (try (from-arg) (catch e (error-value e))))
+                 (g (try (from-factory) (catch e (error-value e)))))
+             [(f) (g)])"#,
+    )
+    .await;
+    assert_eq!(value, parse("[7 8]").unwrap().remove(0));
+}
