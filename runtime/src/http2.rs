@@ -1,5 +1,6 @@
 //! Keep GC-managed values on the calling Lisp worker. The HTTP/2 driver
 //! receives streams concurrently and exchanges only owned data with it.
+use crate::http_server::Server;
 use crate::net::{Arg, Output, Request};
 use bytes::Bytes;
 use h2::server::SendResponse;
@@ -9,11 +10,9 @@ use std::sync::{Arc, LazyLock, mpsc};
 use std::time::Duration;
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
-use tokio::time::timeout;
 use tokio_rustls::server::TlsStream;
 
 type Transport = TlsStream<tokio::net::TcpStream>;
-const WAIT: Duration = Duration::from_secs(5);
 pub(crate) const LIMIT: usize = 65536;
 pub(crate) const STREAMS: usize = 16;
 
@@ -329,17 +328,27 @@ pub(crate) fn negotiate(
     config: Arc<rustls::ServerConfig>,
     path: Arc<str>,
     advertisement: Option<crate::http3::Advertisement>,
+    server: Arc<Server>,
 ) -> Result<crate::tls::State, String> {
     let rt = DRIVER.as_ref().map_err(|e| e.to_string())?;
+    let wait = server.timeouts().handshake;
     let (tx, rx) = mpsc::channel();
     rt.spawn(async move {
-        let result = timeout(WAIT, handshake(stream, config, path, advertisement))
+        let result = server
+            .handshake(handshake(
+                stream,
+                config,
+                path,
+                advertisement,
+                server.clone(),
+            ))
             .await
-            .map_err(|_| "TLS timeout".to_string())
+            .ok_or_else(|| "TLS timeout or shutdown".to_string())
             .and_then(|result| result.map_err(|e| e.to_string()));
         let _ = tx.send(result);
     });
-    rx.recv_timeout(WAIT * 2).map_err(|e| e.to_string())?
+    rx.recv_timeout(wait + Duration::from_secs(1))
+        .map_err(|e| e.to_string())?
 }
 
 async fn handshake(
@@ -347,6 +356,7 @@ async fn handshake(
     config: Arc<rustls::ServerConfig>,
     path: Arc<str>,
     advertisement: Option<crate::http3::Advertisement>,
+    server: Arc<Server>,
 ) -> std::io::Result<crate::tls::State> {
     use crate::tls::{State, Tls};
     stream.set_nonblocking(true)?;
@@ -367,7 +377,8 @@ async fn handshake(
     tokio::spawn(async move {
         tokio::select! {
             _ = stopped => (),
-            _ = drive(tls, sender, path, advertisement) => (),
+            _ = server.forced() => (),
+            _ = drive(tls, sender, path, advertisement,server.clone()) => (),
         }
     });
     Ok(State::Http2(Session {
@@ -382,6 +393,7 @@ async fn drive(
     jobs: mpsc::SyncSender<Job>,
     path: Arc<str>,
     advertisement: Option<crate::http3::Advertisement>,
+    server: Arc<Server>,
 ) -> Result<(), h2::Error> {
     let handshake = h2::server::Builder::new()
         .enable_connect_protocol()
@@ -391,21 +403,37 @@ async fn drive(
         .initial_connection_window_size((STREAMS * LIMIT) as u32)
         .max_header_list_size(32768)
         .handshake(tls);
-    let Ok(connection) = timeout(WAIT, handshake).await else {
+    let Some(connection) = server.handshake(handshake).await else {
         return Ok(());
     };
     let mut connection = connection?;
     let mut tasks = tokio::task::JoinSet::new();
+    let settings = server.timeouts();
     let mut accepted = 0;
+    let mut draining = false;
     loop {
         tokio::select! {
             biased;
-            _ = tokio::time::sleep(WAIT * 2), if tasks.is_empty() => return Ok(()),
+            _ = server.stopping(), if !draining => {
+                draining=true;
+                connection.graceful_shutdown();
+            }
+            _ = tokio::time::sleep(settings.idle), if !draining && tasks.is_empty() => {
+                // Idle connections have no in-flight streams. Flush GOAWAY
+                // and TLS close_notify without waiting for a peer round trip.
+                connection.abrupt_shutdown(h2::Reason::NO_ERROR);
+                let close = std::future::poll_fn(|cx| connection.poll_closed(cx));
+                return tokio::time::timeout(settings.io, close).await.unwrap_or(Ok(()));
+            }
             Some(_) = tasks.join_next(), if !tasks.is_empty() => (),
             stream = connection.accept() => {
                 let Some((req, mut respond)) = stream.transpose()? else {
                     return Ok(());
                 };
+                if draining || server.draining() {
+                    respond.send_reset(h2::Reason::REFUSED_STREAM);
+                    continue;
+                }
                 accepted += 1;
                 if accepted == 100 {
                     connection.graceful_shutdown();
@@ -425,7 +453,7 @@ async fn drive(
                         tokio::select! {
                             _ = &mut exchange => break,
                             _ = progress.notified() => (),
-                            _ = tokio::time::sleep(WAIT * 2) => break,
+                            _ = tokio::time::sleep(settings.stream) => break,
                         }
                     }
                 });
@@ -524,6 +552,7 @@ pub(crate) fn validate_method(
 async fn read_request(
     req: http::Request<h2::RecvStream>,
     path: &str,
+    progress: &tokio::sync::Notify,
 ) -> Result<(Request, Option<h2::RecvStream>), u16> {
     let (parts, mut stream) = req.into_parts();
     let tunnel = parts.method == http::Method::CONNECT;
@@ -542,6 +571,9 @@ async fn read_request(
         let data = data.map_err(|_| 400u16)?;
         if data.len() > LIMIT - body.len() {
             return Err(413);
+        }
+        if !data.is_empty() {
+            progress.notify_one();
         }
         body.extend_from_slice(&data);
         stream
@@ -596,7 +628,7 @@ async fn serve(
     progress: &tokio::sync::Notify,
     advertisement: Option<crate::http3::Advertisement>,
 ) -> Result<(), h2::Error> {
-    match read_request(req, path).await {
+    match read_request(req, path, progress).await {
         Ok((request, stream)) => {
             let tunnel = request.method == "CONNECT";
             let (tx, body) = tokio::sync::mpsc::channel(1);

@@ -57,5 +57,6 @@
 
 (defun main ()
   (let ((listener (open-listener (script-args))))
+    (http-shutdown listener "signals")
     (print (tcp-local-addr listener))
     (http-serve-stream listener "/size" route)))

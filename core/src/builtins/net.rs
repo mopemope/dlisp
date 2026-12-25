@@ -43,6 +43,9 @@ fn invoke(name: &'static str, args: &[Value]) -> LocalBoxFuture<'static, Result<
                 | "http-negotiate"
                 | "http2-next"
                 | "http3-listen"
+                | "http-timeouts"
+                | "http-draining"
+                | "http-shutdown"
                 | "http-alt-svc"
                 | "https-listen"
                 | "http-stream-open"
@@ -146,6 +149,15 @@ pub fn http_stream_open(args: &[Value]) -> LocalBoxFuture<'static, Result<Value,
 }
 pub fn http3_listen(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     invoke("http3-listen", args)
+}
+pub fn http_timeouts(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("http-timeouts", args)
+}
+pub fn http_draining(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("http-draining", args)
+}
+pub fn http_shutdown(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("http-shutdown", args)
 }
 pub fn http_alt_svc(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     invoke("http-alt-svc", args)

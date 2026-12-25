@@ -1,6 +1,7 @@
 //! Process-local TCP handles shared by the evaluator and compiled code.
 //! Never hold the handle table lock across socket operations.
 use crate::errors::{gc_string, raise_message};
+use crate::http_server::{Peer, Server};
 use crate::lists::list_to_vec;
 use crate::tls::State;
 use crate::value::{DlispValue, ValueType};
@@ -16,12 +17,13 @@ pub(crate) enum Socket {
     ChunkWriter(Mutex<Option<Arc<Socket>>>),
     WsParts(bool, Mutex<Box<crate::websocket::Parts>>),
     Ws(Mutex<crate::websocket::Session>),
-    Quic(crate::http3::Listener),
-    Listener(TcpListener, Option<Arc<rustls::ServerConfig>>),
-    Tls(Mutex<State>, Option<crate::http3::Advertisement>),
+    Quic(crate::http3::Listener, Arc<Server>),
+    Listener(TcpListener, Option<Arc<rustls::ServerConfig>>, Arc<Server>),
+    Tls(Mutex<State>, Option<crate::http3::Advertisement>, Arc<Peer>),
     Body(Arc<Socket>, Mutex<crate::http::Body>),
     Exchange(Mutex<crate::http2::Exchange>),
     Stream {
+        peer: Arc<Peer>,
         reader: Mutex<BufReader<TcpStream>>,
         writer: Mutex<TcpStream>,
     },
@@ -35,9 +37,22 @@ pub(crate) fn transient_accept(error: &std::io::Error) -> bool {
 }
 
 impl Socket {
+    fn server(&self) -> Result<&Arc<Server>, String> {
+        match self {
+            Self::Listener(_, _, server) | Self::Quic(_, server) => Ok(server),
+            _ => Err("expected listener".into()),
+        }
+    }
+    fn peer(&self) -> Result<&Peer, String> {
+        match self {
+            Self::Tls(_, _, peer) | Self::Stream { peer, .. } => Ok(peer),
+            _ => Err("expected client".into()),
+        }
+    }
+
     pub(crate) fn advertisement(&self) -> Option<String> {
         match self {
-            Self::Tls(_, Some(advertisement)) => advertisement.value(),
+            Self::Tls(_, Some(advertisement), _) => advertisement.value(),
             _ => None,
         }
     }
@@ -48,7 +63,7 @@ impl Socket {
     ) -> Result<Output, String> {
         match self {
             Self::Stream { reader, .. } => f(&mut *reader.lock().unwrap()),
-            Self::Tls(stream, _) => f(stream.lock().unwrap().raw()?),
+            Self::Tls(stream, ..) => f(stream.lock().unwrap().raw()?),
             _ => Err("expected stream".into()),
         }
     }
@@ -59,7 +74,7 @@ impl Socket {
     ) -> Result<Output, String> {
         match self {
             Self::Stream { writer, .. } => f(&mut *writer.lock().unwrap()),
-            Self::Tls(stream, _) => {
+            Self::Tls(stream, ..) => {
                 let mut tls = stream.lock().unwrap();
                 let out = tls.raw()?;
                 f(out).and_then(|()| out.flush())
@@ -172,11 +187,10 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                 _ => return Err("expected address, cert, key and optional client CA".into()),
             };
             let config = crate::tls::config(cert, key, ca)?;
-            insert(Socket::Quic(crate::http3::Listener::new(
-                addr,
-                config,
-                name == "https-listen",
-            )?))
+            insert(Socket::Quic(
+                crate::http3::Listener::new(addr, config, name == "https-listen")?,
+                Server::new(),
+            ))
         }
         ("tcp-listen", [Text(addr)])
         | ("tls-listen", [Text(addr), Text(_), Text(_)])
@@ -191,14 +205,14 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
             let addr = addr.parse::<SocketAddr>().map_err(|e| e.to_string())?;
             let listener = TcpListener::bind(addr).map_err(io_error)?;
             listener.set_nonblocking(true).map_err(io_error)?;
-            insert(Socket::Listener(listener, config))
+            insert(Socket::Listener(listener, config, Server::new()))
         }
         ("tcp-local-addr", [Int(id)]) => {
             let socket = lookup(*id)?;
-            if let Socket::Quic(listener) = socket.as_ref() {
+            if let Socket::Quic(listener, _) = socket.as_ref() {
                 return listener.addr().map(Output::Text);
             }
-            let Socket::Listener(listener, _) = socket.as_ref() else {
+            let Socket::Listener(listener, _, _) = socket.as_ref() else {
                 return Err("expected listener".into());
             };
             Ok(Output::Text(
@@ -208,24 +222,29 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
         ("tcp-accept", [Int(id)]) => {
             // Reacquire the handle on every attempt so close can release the
             // listener even when no peer ever connects. IDs are never reused.
-            let (stream, config, advertisement) = loop {
+            let (stream, config, advertisement, server) = loop {
                 let socket = lookup(*id)?;
-                if let Socket::Quic(listener) = socket.as_ref() {
+                if let Socket::Quic(listener, _) = socket.as_ref() {
+                    let server = socket.server()?;
                     use crate::http3::Accepted;
                     match listener.accept()? {
                         Accepted::Quic(incoming) => {
-                            return insert(Socket::Tls(Mutex::new(State::Quic(incoming)), None));
+                            return insert(Socket::Tls(
+                                Mutex::new(State::Quic(incoming)),
+                                None,
+                                server.attach(None)?,
+                            ));
                         }
                         Accepted::Tcp(stream, config, advertisement) => {
-                            break (stream, Some(config), Some(advertisement));
+                            break (stream, Some(config), Some(advertisement), server.clone());
                         }
                     }
                 }
-                let Socket::Listener(listener, config) = socket.as_ref() else {
+                let Socket::Listener(listener, config, server) = socket.as_ref() else {
                     return Err("expected listener".into());
                 };
                 match listener.accept() {
-                    Ok((stream, _)) => break (stream, config.clone(), None),
+                    Ok((stream, _)) => break (stream, config.clone(), None, server.clone()),
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         drop(socket);
                         std::thread::sleep(Duration::from_millis(5));
@@ -235,19 +254,85 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                 }
             };
             stream.set_nonblocking(false).map_err(io_error)?;
-            let timeout = Some(Duration::from_secs(5));
+            let timeout = Some(server.timeouts().io);
             stream.set_read_timeout(timeout).map_err(io_error)?;
             stream.set_write_timeout(timeout).map_err(io_error)?;
+            let peer = server.attach(Some(&stream))?;
             if let Some(config) = config {
                 return insert(Socket::Tls(
                     Mutex::new(State::Fresh(stream, config)),
                     advertisement,
+                    peer,
                 ));
             }
             insert(Socket::Stream {
+                peer,
                 reader: Mutex::new(BufReader::new(stream.try_clone().map_err(io_error)?)),
                 writer: Mutex::new(stream),
             })
+        }
+        (
+            "http-timeouts",
+            [
+                Int(id),
+                Int(io),
+                Int(handshake),
+                Int(idle),
+                Int(stream),
+                Int(grace),
+            ],
+        ) => {
+            lookup(*id)?
+                .server()?
+                .configure([*io, *handshake, *idle, *stream, *grace])?;
+            Ok(Output::Success)
+        }
+        ("http-draining", [Int(id)]) => Ok(if lookup(*id)?.peer()?.server.draining() {
+            Output::Success
+        } else {
+            Output::Eof
+        }),
+        #[cfg(not(unix))]
+        ("http-shutdown", [Int(id), Text(mode)]) if mode == "signals" => {
+            lookup(*id)?.server()?;
+            Ok(Output::Eof)
+        }
+        #[cfg(unix)]
+        ("http-shutdown", [Int(id), Text(mode)]) if mode == "signals" => {
+            use tokio::signal::unix::{SignalKind, signal};
+            let socket = lookup(*id)?;
+            let mut phase = socket.server()?.subscribe();
+            let rt = crate::http2::DRIVER.as_ref().map_err(|e| e.to_string())?;
+            let _guard = rt.enter();
+            let mut interrupt = signal(SignalKind::interrupt()).map_err(io_error)?;
+            let mut terminate = signal(SignalKind::terminate()).map_err(io_error)?;
+            // Do not hold the listener alive while waiting for process signals.
+            let listener = *id;
+            rt.spawn(async move {
+                tokio::select! {
+                    _ = phase.changed() => return,
+                    Some(()) = interrupt.recv() => (),
+                    Some(()) = terminate.recv() => (),
+                }
+                let _ = dispatch("http-shutdown", &[Arg::Int(listener)]);
+            });
+            Ok(Output::Success)
+        }
+        ("http-shutdown", [Int(id)]) => {
+            let socket = lookup(*id)?;
+            let server = socket.server()?;
+            let rt = crate::http2::DRIVER.as_ref().map_err(|e| e.to_string())?;
+            TABLE
+                .lock()
+                .unwrap()
+                .sockets
+                .remove(id)
+                .ok_or("listener closed")?;
+            server.shutdown(rt);
+            if let Socket::Quic(listener, _) = socket.as_ref() {
+                listener.stop();
+            }
+            Ok(Output::Success)
         }
         ("http-alt-svc", [Int(id)]) => Ok(lookup(*id)?
             .advertisement()
@@ -260,11 +345,11 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
             };
             match lookup(*id)?.as_ref() {
                 Socket::Stream { .. } => Ok(Output::Text("http/1.1".into())),
-                Socket::Tls(state, advertisement) => Ok(Output::Text(
+                Socket::Tls(state, advertisement, peer) => Ok(Output::Text(
                     state
                         .lock()
                         .unwrap()
-                        .negotiate(path, advertisement.clone())?
+                        .negotiate(path, advertisement.clone(), peer.server.clone())?
                         .into(),
                 )),
                 _ => Err("expected stream".into()),
@@ -379,7 +464,7 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                     _ => Err("invalid stream arguments".into()),
                 };
             }
-            let Socket::Tls(state, _) = socket.as_ref() else {
+            let Socket::Tls(state, ..) = socket.as_ref() else {
                 return Err("expected TLS stream".into());
             };
             let mut state = state.lock().unwrap();
@@ -392,6 +477,15 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                 ("http2-reply", [Int(status), Arg::Parts(parts)]) => session.reply(*status, parts),
                 _ => Err("invalid HTTP/2 arguments".into()),
             }
+        }
+        ("http-read-line", [Int(id), Text(mode)]) if mode == "request" => {
+            let socket = lookup(*id)?;
+            socket.read(|reader| {
+                Ok(socket
+                    .peer()?
+                    .request_line(|| crate::http::line(reader))?
+                    .map_or(Output::Eof, Output::Text))
+            })
         }
         ("http-read-line", [Int(id)]) => lookup(*id)?
             .read(|reader| Ok(crate::http::line(reader)?.map_or(Output::Eof, Output::Text))),
@@ -464,7 +558,7 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
         ("tcp-close", [Int(id)]) => {
             let socket = TABLE.lock().unwrap().sockets.remove(id);
             let socket = socket.ok_or("invalid TCP handle")?;
-            if let Socket::Quic(listener) = socket.as_ref() {
+            if let Socket::Quic(listener, _) = socket.as_ref() {
                 listener.stop();
             }
             Ok(Output::Success)
@@ -661,6 +755,24 @@ pub unsafe extern "C" fn dlisp_http_stream_open(args: *mut DlispValue) -> *mut D
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_http3_listen(args: *mut DlispValue) -> *mut DlispValue {
     unsafe { compiled("http3-listen", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_http_timeouts(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("http-timeouts", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_http_draining(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("http-draining", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_http_shutdown(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("http-shutdown", args) }
 }
 /// # Safety
 /// `args` must be null or a valid runtime argument list.

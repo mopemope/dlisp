@@ -66,12 +66,17 @@ impl State {
         &mut self,
         path: &str,
         advertisement: Option<crate::http3::Advertisement>,
+        server: Arc<crate::http_server::Server>,
     ) -> Result<&'static str, String> {
         if matches!(self, Self::Quic(_)) {
             let Self::Quic(incoming) = std::mem::replace(self, Self::Closed) else {
                 unreachable!()
             };
-            *self = Self::Http3(crate::http3::session(*incoming, Arc::from(path))?);
+            *self = Self::Http3(crate::http3::session(
+                *incoming,
+                Arc::from(path),
+                server.clone(),
+            )?);
         }
         if matches!(self, Self::Fresh(..)) {
             let Self::Fresh(stream, mut config) = std::mem::replace(self, Self::Closed) else {
@@ -80,7 +85,8 @@ impl State {
             Arc::make_mut(&mut config)
                 .alpn_protocols
                 .insert(0, b"h2".to_vec());
-            *self = crate::http2::negotiate(stream, config, Arc::from(path), advertisement)?;
+            *self =
+                crate::http2::negotiate(stream, config, Arc::from(path), advertisement, server)?;
         }
         match self {
             Self::Http2(_) => Ok("h2"),

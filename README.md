@@ -134,6 +134,27 @@ curl --http3-only --cacert server.pem https://localhost:8443/
 
 Lisp では `(http-serve (https-listen "127.0.0.1:8443" "server.pem" "server.key") reply)` のようにハンドラーを共有できます。
 
+### 同時接続数、ワーカー数、タイムアウトを設定する
+
+Unix ではサンプルは Ctrl+C または SIGTERM で新規受付を停止し、処理中の応答を待ちます。自分のサーバーでも次のように設定できます。
+
+```lisp
+(require "http")
+(defun reply (request) (http-response 200 "ok"))
+(defun main ()
+  (let ((listener (tcp-listen "127.0.0.1:8080")))
+    (http-shutdown listener "signals")
+    (http-serve-with listener reply
+      (hash-map :connections 12 :workers 8
+                :io-timeout-ms 5000 :handshake-timeout-ms 5000
+                :idle-timeout-ms 15000 :stream-timeout-ms 30000
+                :shutdown-timeout-ms 10000))))
+```
+
+設定は起動時に待ち受けごとに指定します。`:connections` は接続枠、`:workers` は HTTP/2 と HTTP/3 のストリーム処理で共有するワーカー数です。HTTP/1.1 のハンドラーは接続枠で動きます。省略時の値と各期限の意味は [サーバー設定](spec.md#サーバー設定と終了処理) を参照してください。
+
+シグナル登録は Unix の専用プロセス向けです。ほかの処理と同居する場合は登録を省略し、ハンドラーや別タスクから `(http-shutdown listener)` を呼べます。猶予を過ぎると通信を打ち切ります。Lisp コードの実行自体は中断しないため、長時間の処理にはアプリ側でも終了条件を設けてください。
+
 ### 応答と WebSocket のストリーミング
 
 `GET /stream` は Lisp のコールバックからバイナリを順次送ります。HTTP/1.1 では chunked、HTTP/2 では DATA フレームを使います。

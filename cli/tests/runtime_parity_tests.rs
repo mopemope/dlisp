@@ -3133,3 +3133,6 @@ fn https_dual_shutdown_wakes_workers_and_stops_advertising() {
         }
     });
 }
+
+#[path = "runtime_parity_tests/http_lifecycle.rs"]
+mod http_lifecycle;
