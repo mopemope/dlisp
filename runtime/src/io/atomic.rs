@@ -29,6 +29,8 @@ impl Stage {
 struct Prepared {
     stage: Stage,
     destination: PathBuf,
+    #[cfg(unix)]
+    parent: fs::File,
 }
 
 pub(super) fn error(e: std::io::Error) -> String {
@@ -45,35 +47,45 @@ fn prepare(path: String, content: String) -> Result<Prepared, String> {
     let parent = destination
         .parent()
         .ok_or("write-file error: missing directory")?;
+    // Pin the directory used for both the rename and its durability barrier.
+    #[cfg(unix)]
+    let parent_dir = {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(parent)
+            .map_err(error)?
+    };
+    prepare_at(
+        destination,
+        content,
+        #[cfg(unix)]
+        parent_dir,
+    )
+}
+
+fn prepare_at(
+    destination: PathBuf,
+    content: String,
+    #[cfg(unix)] parent_dir: fs::File,
+) -> Result<Prepared, String> {
+    #[cfg(unix)]
+    let parent = &parent_dir;
+    #[cfg(unix)]
+    let existing = stage::existing(parent, &destination)?;
+    #[cfg(not(unix))]
+    let parent = destination.parent().unwrap();
+    #[cfg(not(unix))]
     let existing = match fs::symlink_metadata(&destination) {
-        Ok(info) => {
-            if !info.is_file() {
-                return Err("write-file error: expected regular file".into());
-            }
-            // A writable directory alone does not authorize overwriting a file.
-            let mut options = fs::File::options();
-            options.write(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-            }
-            let metadata = options
+        Ok(info) if info.is_file() => Some(
+            fs::File::options()
+                .write(true)
                 .open(&destination)
                 .and_then(|f| f.metadata())
-                .map_err(error)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                if metadata.nlink() != 1
-                    || metadata.dev() != info.dev()
-                    || metadata.ino() != info.ino()
-                {
-                    return Err("write-file error: linked or changed file".into());
-                }
-            }
-            Some(metadata)
-        }
+                .map_err(error)?,
+        ),
+        Ok(_) => return Err("write-file error: expected regular file".into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(error(e)),
     };
@@ -104,17 +116,28 @@ fn prepare(path: String, content: String) -> Result<Prepared, String> {
     }
     file.sync_all().map_err(error)?;
     // Keep all preparation (including directory locking and linkat) off
-    // the handler. The caller performs only the final check and rename.
+    // the handler. Once renamed, the caller must finish the sync barriers.
     http_cancel::check()?;
     #[cfg(target_os = "linux")]
     stage.finish(parent)?;
-    Ok(Prepared { stage, destination })
+    Ok(Prepared {
+        stage,
+        destination,
+        #[cfg(unix)]
+        parent: parent_dir,
+    })
 }
 
 impl Prepared {
     fn commit(self) -> Result<(), String> {
         // Rename is the commit point. Never report cancellation after it.
         http_cancel::check()?;
+        #[cfg(unix)]
+        {
+            self.stage
+                .publish(&self.parent, &self.destination, fs::File::sync_all)
+        }
+        #[cfg(not(unix))]
         self.stage.publish(&self.destination)
     }
 }
@@ -163,6 +186,32 @@ mod tests {
                 assert!(!target.exists());
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_switch_does_not_redirect_checks_or_staging() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        let link = root.path().join("current");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+        fs::write(first.join("target"), "old").unwrap();
+        fs::write(second.join("target"), "other").unwrap();
+        fs::hard_link(second.join("target"), second.join("alias")).unwrap();
+        symlink(&first, &link).unwrap();
+        let pinned = fs::File::open(&link).unwrap();
+        fs::remove_file(&link).unwrap();
+        symlink(&second, &link).unwrap();
+        let prepared = prepare_at(link.join("target"), "new".into(), pinned).unwrap();
+        assert_eq!(fs::read_dir(&first).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(&second).unwrap().count(), 2);
+        prepared.commit().unwrap();
+        assert_eq!(fs::read_to_string(first.join("target")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(second.join("target")).unwrap(), "other");
+        assert_eq!(fs::read_dir(first).unwrap().count(), 1);
     }
 
     #[cfg(unix)]

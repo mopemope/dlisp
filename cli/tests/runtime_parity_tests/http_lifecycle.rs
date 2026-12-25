@@ -32,6 +32,11 @@ fn http_configuration_rejects_invalid_values_before_starting_workers() {
                (hash-map :request-timeout-ms -1) (hash-map :request-timeout-ms 86400001)
                (hash-map :native-workers 0) (hash-map :native-workers "2")
                (hash-map :native-workers 257) (hash-map :request-timeout-ms "10")])
+            (print (= (http-native-worker-limit) 32))
+            (for-each (lambda (n)
+              (try (http-set-native-worker-limit n) (catch e (print (error? e)))))
+              [0 257 "2"])
+            (print (= (http-native-worker-limit) 32))
             (http-configure listener "start" (hash-map :native-workers 32))
             (print (http-reconfigure listener (hash-map :native-workers 1)))
             (try (http-reconfigure listener (hash-map :native-workers 33))
@@ -51,7 +56,7 @@ fn http_configuration_rejects_invalid_values_before_starting_workers() {
             .timeout(Duration::from_secs(6))
             .assert()
             .success()
-            .stdout("true\n".repeat(15));
+            .stdout("true\n".repeat(20));
     }
 }
 
@@ -907,6 +912,12 @@ fn http_native_worker_budget_can_grow_while_busy() {
                   ((= path "/busy")
                     (progn (http-request-timeout r 150)
                            (http-response 200 (json-stringify [1]))))
+                  ((= path "/shrink")
+                    (progn (http-set-native-worker-limit 1)
+                           (http-response 200 "shrunk")))
+                  ((= path "/expand")
+                    (progn (http-set-native-worker-limit 2)
+                           (http-response 200 (json-stringify [3]))))
                   ((= path "/grow")
                     (progn (http-reconfigure listener (hash-map :native-workers 2))
                            (http-response 200 (json-stringify [2]))))
@@ -943,6 +954,12 @@ fn http_native_worker_budget_can_grow_while_busy() {
             "{mode}"
         );
         assert!(reply(request("grow")).ends_with("[2]"), "{mode}");
+        assert!(reply(request("shrink")).ends_with("shrunk"), "{mode}");
+        assert!(
+            reply(request("busy")).starts_with("HTTP/1.1 504 "),
+            "{mode}"
+        );
+        assert!(reply(request("expand")).ends_with("[3]"), "{mode}");
         writer.write_all(b"done").unwrap();
         drop(writer);
         assert!(reply(held).ends_with("done"), "{mode}");

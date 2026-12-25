@@ -60,7 +60,7 @@ pub fn usage(name: &str) -> &'static str {
         "http-read-line" => "client [mode]",
         "http-draining" | "http-read-chunks" => "client",
         "http-settings" => {
-            "listener mode connections workers io handshake idle stream grace path [request-ms [native-workers]] | client fallback"
+            "listener mode connections workers io handshake idle stream grace path [request-ms [native-workers]] | client fallback | native-workers [limit]"
         }
         "http-pool" => "service operation",
         "http-cancel" => "handle operation [ms] | token milliseconds",
