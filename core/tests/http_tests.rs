@@ -55,6 +55,8 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
             "http-setting",
             "http-configure",
             "http-reconfigure",
+            "http-native-worker-limit",
+            "http-set-native-worker-limit",
             "http-cancelled?",
             "http-check-cancelled",
             "http-cancellable-sleep",

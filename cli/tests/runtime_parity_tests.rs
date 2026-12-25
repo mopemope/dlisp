@@ -3706,14 +3706,26 @@ fn agent_data_helpers_handle_missing_and_invalid_inputs() {
 
 #[test]
 fn core_presence_macros_ignore_local_predicate_names() {
-    run_stdlib_case(
-        r#"(defun shadow ()
+    let body = r#"(defun shadow ()
              (let ((not (lambda (x) x)) (nil? (lambda (x) x)))
                (print [(if-some [v false] v :missing)
                        (when-some (v 0) (inc v))
                        (some->> 1 inc)
                        (some->> nil inc)])))
-           (shadow)"#,
-        "[false 1 2 nil]\n",
+           (shadow)"#;
+    let expected = "[false 1 2 nil]\n";
+    run_stdlib_case(body, expected);
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("shadow.lisp");
+    fs::write(&source, format!("(require \"core\")\n{body}")).unwrap();
+    let run = source_command(&source, "checked-jit", &dir)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(run.stdout, expected.as_bytes());
+    let log = String::from_utf8(run.stderr).unwrap();
+    assert!(
+        log.lines().any(|line| line == "JIT shadow: compiled"),
+        "{log}"
     );
 }
