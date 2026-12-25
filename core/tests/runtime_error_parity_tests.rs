@@ -27,6 +27,30 @@ async fn probe(body: &str, compiled: bool) -> Value {
         .unwrap()
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn atomic_write_keeps_open_reader_on_old_version() {
+    let path = std::env::temp_dir().join(format!("dlisp-atomic-{}", std::process::id()));
+    for compiled in [false, true] {
+        let mut old = std::fs::File::options()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        std::io::Write::write_all(&mut old, b"old").unwrap();
+        let reader = std::fs::File::open(&path).unwrap();
+        let result = probe(
+            &format!(r#"(write-file "{}" "new")"#, path.display()),
+            compiled,
+        )
+        .await;
+        assert_eq!(result, Value::Bool(true));
+        assert_eq!(std::io::read_to_string(reader).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        std::fs::remove_file(&path).unwrap();
+    }
+}
+
 #[tokio::test]
 async fn io_builtins_really_jit_and_match_pure_interpreter() {
     let path = format!("{}/../Cargo.toml", env!("CARGO_MANIFEST_DIR"));

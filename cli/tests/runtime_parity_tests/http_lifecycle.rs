@@ -30,7 +30,12 @@ fn http_configuration_rejects_invalid_values_before_starting_workers() {
                (hash-map :workers "2") (hash-map :io-timeout-ms -1)
                (hash-map :shutdown-timeout-ms 0) (hash-map :bogus 1)
                (hash-map :request-timeout-ms -1) (hash-map :request-timeout-ms 86400001)
-               (hash-map :request-timeout-ms "10")])
+               (hash-map :native-workers 0) (hash-map :native-workers "2")
+               (hash-map :native-workers 257) (hash-map :request-timeout-ms "10")])
+            (http-configure listener "start" (hash-map :native-workers 32))
+            (print (http-reconfigure listener (hash-map :native-workers 1)))
+            (try (http-reconfigure listener (hash-map :native-workers 33))
+                 (catch e (print (error? e))))
             (print (http-shutdown listener))))"#;
     for mode in ["interpreter", "jit", "aot", "aot-release"] {
         let dir = TempDir::new().unwrap();
@@ -42,10 +47,11 @@ fn http_configuration_rejects_invalid_values_before_starting_workers() {
         };
         fs::write(&source, format!("{program}\n{entry}")).unwrap();
         source_command(&source, mode, &dir)
+            .env("DLISP_NATIVE_WORKERS", "32")
             .timeout(Duration::from_secs(6))
             .assert()
             .success()
-            .stdout("true\n".repeat(10));
+            .stdout("true\n".repeat(15));
     }
 }
 
@@ -877,6 +883,76 @@ fn https_cancelled_write_releases_only_worker() {
 
 #[cfg(unix)]
 #[test]
+fn http_native_worker_budget_can_grow_while_busy() {
+    let dir = TempDir::new().unwrap();
+    let fifo = dir.path().join("fifo");
+    assert!(ProcessCommand::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    let source = dir.path().join("budget.lisp");
+    fs::write(
+        &source,
+        r#"
+      (require "http")
+      (defun main ()
+        (let ((listener (tcp-listen (nth (script-args) 0))))
+          (print (tcp-local-addr listener))
+          (http-serve-with listener
+            (lambda (r)
+              (let ((path (get r :target)))
+                (cond
+                  ((= path "/hold") (http-response 200 (read-file (nth (script-args) 1))))
+                  ((= path "/busy")
+                    (progn (http-request-timeout r 150)
+                           (http-response 200 (json-stringify [1]))))
+                  ((= path "/grow")
+                    (progn (http-reconfigure listener (hash-map :native-workers 2))
+                           (http-response 200 (json-stringify [2]))))
+                  (true (http-shutdown listener) (http-response 200 "bye")))))
+            (hash-map :connections 3 :native-workers 1))))"#,
+    )
+    .unwrap();
+    with_http_server(&source, &[&fifo], |mode, addr, child| {
+        let request = |path: &str| {
+            let mut socket = http_socket(addr);
+            write!(
+                socket,
+                "GET /{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            socket
+        };
+        let reply = |mut socket: std::net::TcpStream| {
+            let mut text = String::new();
+            socket.read_to_string(&mut text).unwrap();
+            text
+        };
+        let held = request("hold");
+        // Opening the writer completes only once the handler owns the slot.
+        let (tx, rx) = mpsc::channel();
+        let path = fifo.clone();
+        thread::spawn(move || {
+            tx.send(fs::OpenOptions::new().write(true).open(path))
+                .unwrap()
+        });
+        let mut writer = rx.recv_timeout(Duration::from_secs(4)).unwrap().unwrap();
+        assert!(
+            reply(request("busy")).starts_with("HTTP/1.1 504 "),
+            "{mode}"
+        );
+        assert!(reply(request("grow")).ends_with("[2]"), "{mode}");
+        writer.write_all(b"done").unwrap();
+        drop(writer);
+        assert!(reply(held).ends_with("done"), "{mode}");
+        assert!(reply(request("stop")).ends_with("bye"), "{mode}");
+        exited(mode, child);
+    });
+}
+
+#[cfg(unix)]
+#[test]
 fn http_os_waits_and_atomic_files() {
     let dir = TempDir::new().unwrap();
     let fifo = dir.path().join("fifo");
@@ -903,6 +979,7 @@ fn http_os_waits_and_atomic_files() {
                     ((= path "/verify")
                       (progn
                         (http-request-timeout r 2000)
+                        (http-reconfigure listener (hash-map :native-workers 8))
                         (unless (and (recv done) (recv done) (recv done) (recv done) (recv done))
                           (throw "missing cancellation"))
                         (unless (= (read-file file) "old") (throw "unexpected write"))
@@ -920,7 +997,7 @@ fn http_os_waits_and_atomic_files() {
                             (progn (sleep 5) (http-request-timeout r 1) (write-file file "bad"))))
                         (catch e (send done (= (error-value e) "HTTP handler cancelled"))))
                       (http-response 200 "late")))))
-              (hash-map :connections 1)))))"#,
+              (hash-map :connections 1 :native-workers 4)))))"#,
     )
     .unwrap();
     with_http_server(&source, &[&fifo, &target], |mode, addr, child| {
