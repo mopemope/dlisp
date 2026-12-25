@@ -12,7 +12,7 @@ Cranelift を使った JIT/AOT 対応の Lisp interpreter です。REPL 実行�
 - Rust stable（Cranelift 0.138.1 は Rust 1.97.0 以上が必要）
 - `cc`
 - Boehm GC 開発パッケージ
-- `pkg-config`、CMake、HTTPS テスト用の OpenSSL CLI
+- `pkg-config`、CMake、HTTPS テスト用の OpenSSL 3 以降の CLI
 
 Ubuntu / Debian:
 
@@ -120,6 +120,37 @@ target/debug/dlisp example-lisp/http_server.lisp 127.0.0.1:8443 "$tls_dir/cert.p
 ```
 
 別端末で `tls_dir` に表示されたディレクトリを設定し、`curl --cacert "$tls_dir/cert.pem" https://localhost:8443/chunks` で検証します。AOT では同じ引数を `/tmp/dlisp-http` に渡します。AOT 用 AWS-LC の同梱設定を読み込むため、Cargo はリポジトリ内で実行してください。
+
+### HTTP/2 とクライアント証明書認証
+
+上の HTTPS サーバーは TLS の ALPN で HTTP/2 と HTTP/1.1 を選びます。HTTP/2 対応の curl で実際のバージョンを確認できます。
+
+```bash
+curl --http2 --cacert "$tls_dir/cert.pem" -i https://localhost:8443/chunks
+```
+
+クライアント証明書を必須にするには、信頼するクライアント CA の PEM ファイルを最後に渡します。サーバー証明書を検証するための CA と、クライアント証明書を検証するための CA は別々に指定できます。
+
+```lisp
+(require "http")
+(defun reply (request) (http-response 200 "ok"))
+(defun main ()
+  (http-serve (tls-listen "127.0.0.1:8443" "server.pem" "server.key" "client-ca.pem") reply))
+```
+
+サンプルの起動引数も同じ順です。以下は証明書と鍵を用意した場合の例です。
+
+```bash
+target/debug/dlisp example-lisp/http_server.lisp 127.0.0.1:8443 server.pem server.key client-ca.pem
+# AOT の場合
+/tmp/dlisp-http 127.0.0.1:8443 server.pem server.key client-ca.pem
+```
+
+別の端末で接続します。
+
+```bash
+curl --http2 --cacert server-ca.pem --cert client.pem --key client.key https://localhost:8443/
+```
 
 ## CLI
 

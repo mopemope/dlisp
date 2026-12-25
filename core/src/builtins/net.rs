@@ -2,21 +2,35 @@ use crate::ast::Value;
 use dlisp_runtime::net::{Arg, Output, call};
 use futures::future::LocalBoxFuture;
 
+fn argument(v: &Value) -> Arg {
+    match v {
+        Value::Integer(n) => Arg::Int(*n),
+        Value::String(s) => Arg::Text(s.clone()),
+        Value::Vector(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::Integer(n) => u8::try_from(*n).ok(),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .map_or(Arg::Other, Arg::Bytes),
+        _ => Arg::Other,
+    }
+}
+
+fn bytes(data: Vec<u8>) -> Value {
+    Value::Vector(data.into_iter().map(|b| Value::Integer(b.into())).collect())
+}
+
 fn invoke(name: &'static str, args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     let args: Vec<_> = args
         .iter()
-        .map(|v| match v {
-            Value::Integer(n) => Arg::Int(*n),
-            Value::String(s) => Arg::Text(s.clone()),
-            Value::Vector(items) if matches!(name, "tcp-write-bytes" | "http-write-chunk") => items
-                .iter()
-                .map(|v| match v {
-                    Value::Integer(n) => u8::try_from(*n).ok(),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()
-                .map_or(Arg::Other, Arg::Bytes),
-            _ => Arg::Other,
+        .enumerate()
+        .map(|(i, v)| match (name, i, v) {
+            ("http2-reply", 2, Value::Vector(items)) => {
+                Arg::Parts(items.iter().map(argument).collect())
+            }
+            _ => argument(v),
         })
         .collect();
     Box::pin(async move {
@@ -26,6 +40,9 @@ fn invoke(name: &'static str, args: &[Value]) -> LocalBoxFuture<'static, Result<
                 | "tcp-read-bytes"
                 | "tcp-write-bytes"
                 | "tcp-read-line"
+                | "http-negotiate"
+                | "http2-next"
+                | "http2-reply"
                 | "tls-listen"
                 | "tcp-close"
                 | "http-read-line"
@@ -43,9 +60,18 @@ fn invoke(name: &'static str, args: &[Value]) -> LocalBoxFuture<'static, Result<
         Ok(match result {
             Output::Int(n) => Value::Integer(n),
             Output::Text(s) => Value::String(s),
-            Output::Bytes(data) => {
-                Value::Vector(data.into_iter().map(|b| Value::Integer(b.into())).collect())
-            }
+            Output::Bytes(data) => bytes(data),
+            Output::Request(req) => Value::Vector(vec![
+                Value::String(req.method),
+                Value::String(req.target),
+                Value::Map(
+                    req.headers
+                        .into_iter()
+                        .map(|(k, v)| (Value::String(k), Value::String(v)))
+                        .collect(),
+                ),
+                bytes(req.body),
+            ]),
             Output::Success => Value::Bool(true),
             Output::Eof => Value::Nil,
         })
@@ -66,6 +92,15 @@ pub fn tcp_accept(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, Strin
 
 pub fn tcp_read_line(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     invoke("tcp-read-line", args)
+}
+pub fn http_negotiate(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("http-negotiate", args)
+}
+pub fn http2_next(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("http2-next", args)
+}
+pub fn http2_reply(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("http2-reply", args)
 }
 pub fn tls_listen(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     invoke("tls-listen", args)

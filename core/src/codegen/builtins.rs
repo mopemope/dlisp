@@ -55,6 +55,9 @@ pub struct BuiltinDefinitions {
     pub dlisp_tcp_local_addr: FuncId,
     pub dlisp_tcp_accept: FuncId,
     pub dlisp_tcp_read_line: FuncId,
+    pub dlisp_http_negotiate: FuncId,
+    pub dlisp_http2_next: FuncId,
+    pub dlisp_http2_reply: FuncId,
     pub dlisp_tls_listen: FuncId,
     pub dlisp_http_read_line: FuncId,
     pub dlisp_http_read_chunks: FuncId,
@@ -570,6 +573,15 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
     let tcp_read_line_id = module
         .declare_function("dlisp_tcp_read_line", Linkage::Import, &read_file_sig)
         .map_err(|e| e.to_string())?;
+    let http_negotiate_id = module
+        .declare_function("dlisp_http_negotiate", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
+    let http2_next_id = module
+        .declare_function("dlisp_http2_next", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
+    let http2_reply_id = module
+        .declare_function("dlisp_http2_reply", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
     let tls_listen_id = module
         .declare_function("dlisp_tls_listen", Linkage::Import, &read_file_sig)
         .map_err(|e| e.to_string())?;
@@ -966,6 +978,9 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_tcp_local_addr: tcp_local_addr_id,
         dlisp_tcp_accept: tcp_accept_id,
         dlisp_tcp_read_line: tcp_read_line_id,
+        dlisp_http_negotiate: http_negotiate_id,
+        dlisp_http2_next: http2_next_id,
+        dlisp_http2_reply: http2_reply_id,
         dlisp_tls_listen: tls_listen_id,
         dlisp_http_read_line: http_read_line_id,
         dlisp_http_read_chunks: http_read_chunks_id,

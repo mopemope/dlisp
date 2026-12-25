@@ -1756,9 +1756,7 @@ fn http_chunked_pipeline() {
     });
 }
 
-#[test]
-fn https_verifies_peer_and_preserves_chunk_boundaries() {
-    let dir = TempDir::new().unwrap();
+fn localhost_identity(dir: &TempDir) -> (std::path::PathBuf, std::path::PathBuf) {
     let cert = dir.path().join("localhost.pem");
     let key = dir.path().join("localhost.key");
     Command::new("openssl")
@@ -1774,6 +1772,8 @@ fn https_verifies_peer_and_preserves_chunk_boundaries() {
             "/CN=localhost",
             "-addext",
             "subjectAltName=DNS:localhost",
+            "-addext",
+            "basicConstraints=critical,CA:FALSE",
             "-keyout",
         ])
         .arg(&key)
@@ -1782,8 +1782,20 @@ fn https_verifies_peer_and_preserves_chunk_boundaries() {
         .timeout(Duration::from_secs(15))
         .assert()
         .success();
+    (cert, key)
+}
+
+#[test]
+fn https_verifies_peer_and_preserves_chunk_boundaries() {
+    let dir = TempDir::new().unwrap();
+    let (cert, key) = localhost_identity(&dir);
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../example-lisp/http_server.lisp");
     with_http_server(&source, &[&cert, &key], |mode, addr, _| {
+        verify_http2(
+            addr,
+            h2_client_config(&cert).with_no_client_auth(),
+            mode == "jit",
+        );
         let connect = |host: &str, version: &str| {
             let mut client = Command::new("openssl");
             client
@@ -1820,5 +1832,258 @@ fn https_verifies_peer_and_preserves_chunk_boundaries() {
             expected.extend_from_slice("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n12\r\nこんにちは、\r\n6\r\ndlisp!\r\n0\r\n\r\n".as_bytes());
             assert_eq!(reply.stdout, expected, "{mode} {version}");
         }
+    });
+}
+
+fn h2_client_config(
+    cert: &Path,
+) -> tokio_rustls::rustls::ConfigBuilder<
+    tokio_rustls::rustls::ClientConfig,
+    tokio_rustls::rustls::client::WantsClientCert,
+> {
+    use tokio_rustls::rustls::{
+        self,
+        pki_types::{pem::PemObject, CertificateDer},
+    };
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(CertificateDer::from_pem_file(cert).unwrap())
+        .unwrap();
+    rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+}
+
+fn verify_http2(
+    addr: std::net::SocketAddr,
+    mut config: tokio_rustls::rustls::ClientConfig,
+    check_idle: bool,
+) {
+    config.alpn_protocols = vec![b"h2".to_vec()];
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(24), async {
+            let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config));
+            let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let tls = connector
+                .connect("localhost".try_into().unwrap(), stream)
+                .await
+                .unwrap();
+            assert_eq!(tls.get_ref().1.alpn_protocol(), Some(b"h2".as_slice()));
+            let (mut client, driver) = h2::client::handshake(tls).await.unwrap();
+            let connection = tokio::spawn(driver);
+
+            let reset = http::Request::post("https://localhost/echo")
+                .body(())
+                .unwrap();
+            let (_, mut cancelled) = client.send_request(reset, false).unwrap();
+            cancelled.send_reset(h2::Reason::CANCEL);
+
+            // The GET must complete while another stream awaits its body.
+            let request = http::Request::post("https://localhost/echo")
+                .body(())
+                .unwrap();
+            let (post, mut upload) = client.send_request(request, false).unwrap();
+            let request = http::Request::get("https://localhost/chunks")
+                .header("cookie", "a=1")
+                .header("cookie", "b=2")
+                .body(())
+                .unwrap();
+            let (get, _) = client.send_request(request, true).unwrap();
+            let response = get.await.unwrap();
+            assert_eq!(response.status(), 200);
+            assert!(!response.headers().contains_key("transfer-encoding"));
+            assert!(!response.headers().contains_key("connection"));
+            assert_eq!(h2_body(response).await, "こんにちは、dlisp!".as_bytes());
+
+            // Larger than the default flow-control window in both directions.
+            let bytes: Vec<u8> = (0..=255).cycle().take(65536).collect();
+            upload.send_data(bytes.clone().into(), true).unwrap();
+            let response = post.await.unwrap();
+            assert_eq!(response.status(), 200);
+            assert_eq!(h2_body(response).await, bytes);
+
+            let request = http::Request::post("https://localhost/echo")
+                .body(())
+                .unwrap();
+            let (post, mut upload) = client.send_request(request, false).unwrap();
+            upload.send_data(vec![42; 65537].into(), true).unwrap();
+            assert_eq!(post.await.unwrap().status(), 413);
+
+            // Start after six idle seconds. The upload has its own deadline.
+            if check_idle {
+                tokio::time::sleep(Duration::from_secs(6)).await;
+                let req = http::Request::post("https://localhost/echo")
+                    .body(())
+                    .unwrap();
+                let (delayed, mut slow) = client.send_request(req, false).unwrap();
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                slow.send_data(vec![1].into(), true).unwrap();
+                assert_eq!(delayed.await.unwrap().status(), 200);
+            }
+            let request = http::Request::get("https://localhost/missing")
+                .body(())
+                .unwrap();
+            let (get, _) = client.send_request(request, true).unwrap();
+            assert_eq!(get.await.unwrap().status(), 404);
+            connection.abort();
+        })
+        .await
+        .expect("HTTP/2 exchange did not finish");
+    });
+}
+
+async fn h2_body(response: http::Response<h2::RecvStream>) -> Vec<u8> {
+    let mut body = response.into_body();
+    let mut bytes = Vec::new();
+    while let Some(frame) = body.data().await {
+        let frame = frame.unwrap();
+        bytes.extend_from_slice(&frame);
+        body.flow_control().release_capacity(frame.len()).unwrap();
+    }
+    bytes
+}
+
+#[test]
+fn https_requires_trusted_client_when_ca_configured() {
+    use tokio_rustls::rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+    let dir = TempDir::new().unwrap();
+    let (cert, key) = localhost_identity(&dir);
+    let empty_ca = dir.path().join("empty.pem");
+    fs::write(&empty_ca, "").unwrap();
+    run_case_in_modes(
+        &format!(
+            r#"(try (tls-listen "127.0.0.1:0" "{}" "{}" "{}")
+                     (catch e (print (error? e))))"#,
+            cert.display(),
+            key.display(),
+            empty_ca.display()
+        ),
+        "true\n",
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+    let ca = dir.path().join("ca.pem");
+    let client_cert = dir.path().join("client.pem");
+    let client_key = dir.path().join("client.key");
+    for args in [
+        vec![
+            "-subj",
+            "/CN=TestCA",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-keyout",
+            "ca.key",
+            "-out",
+            "ca.pem",
+        ],
+        vec![
+            "-subj",
+            "/CN=TestClient",
+            "-CA",
+            "ca.pem",
+            "-CAkey",
+            "ca.key",
+            "-addext",
+            "basicConstraints=critical,CA:FALSE",
+            "-addext",
+            "extendedKeyUsage=clientAuth",
+            "-keyout",
+            "client.key",
+            "-out",
+            "client.pem",
+        ],
+    ] {
+        Command::new("openssl")
+            .current_dir(dir.path())
+            .args([
+                "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+            ])
+            .args(args)
+            .timeout(Duration::from_secs(15))
+            .assert()
+            .success();
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../example-lisp/http_server.lisp");
+    with_http_server(&source, &[&cert, &key, &ca], |mode, addr, _| {
+        // The server's self-signed certificate is unrelated to the client CA.
+        for protocol in ["http/1.1", "h2"] {
+            for identity in [None, Some((&cert, &key))] {
+                let mut client = Command::new("openssl");
+                client
+                    .args([
+                        "s_client",
+                        "-connect",
+                        &addr.to_string(),
+                        "-quiet",
+                        "-ign_eof",
+                        "-verify_return_error",
+                        "-verify_hostname",
+                        "localhost",
+                        "-servername",
+                        "localhost",
+                        "-alpn",
+                        protocol,
+                        "-CAfile",
+                    ])
+                    .arg(&cert);
+                if let Some((cert, key)) = identity {
+                    client.arg("-cert").arg(cert).arg("-key").arg(key);
+                }
+                let result = client
+                    .write_stdin("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                    .timeout(Duration::from_secs(8))
+                    .output()
+                    .unwrap();
+                assert!(
+                    !result.status.success() && result.stdout.is_empty(),
+                    "{mode} {protocol}: {result:?}"
+                );
+                assert!(
+                    String::from_utf8_lossy(&result.stderr).contains("alert"),
+                    "{mode}: {result:?}"
+                );
+            }
+        }
+        let config = h2_client_config(&cert)
+            .with_client_auth_cert(
+                vec![CertificateDer::from_pem_file(&client_cert).unwrap()],
+                PrivateKeyDer::from_pem_file(&client_key).unwrap(),
+            )
+            .unwrap();
+        verify_http2(addr, config, false);
+        Command::new("openssl")
+            .args([
+                "s_client",
+                "-connect",
+                &addr.to_string(),
+                "-quiet",
+                "-ign_eof",
+                "-verify_return_error",
+                "-verify_hostname",
+                "localhost",
+                "-servername",
+                "localhost",
+                "-alpn",
+                "http/1.1",
+                "-tls1_2",
+                "-CAfile",
+            ])
+            .arg(&cert)
+            .arg("-cert")
+            .arg(&client_cert)
+            .arg("-key")
+            .arg(&client_key)
+            .write_stdin("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .timeout(Duration::from_secs(8))
+            .assert()
+            .success()
+            .stdout(predicates::str::starts_with("HTTP/1.1 200 OK"));
     });
 }

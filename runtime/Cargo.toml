@@ -8,7 +8,11 @@ name = "dlisp_runtime"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["net", "sync"] }
+h2 = "0.4.20"
+http = "1"
+bytes = "1"
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 libc = { workspace = true }
 serde = "1"
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

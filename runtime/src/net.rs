@@ -2,6 +2,7 @@
 //! Never hold the handle table lock across socket operations.
 use crate::errors::{gc_string, raise_message};
 use crate::lists::list_to_vec;
+use crate::tls::State;
 use crate::value::{DlispValue, ValueType};
 use crate::{dlisp_make_bool, dlisp_make_int, dlisp_make_nil};
 use std::collections::HashMap;
@@ -13,7 +14,7 @@ use std::time::Duration;
 
 enum Socket {
     Listener(TcpListener, Option<Arc<rustls::ServerConfig>>),
-    Tls(Box<Mutex<crate::tls::Tls>>),
+    Tls(Mutex<State>),
     Stream {
         reader: Mutex<BufReader<TcpStream>>,
         writer: Mutex<TcpStream>,
@@ -27,7 +28,7 @@ impl Socket {
     ) -> Result<Output, String> {
         match self {
             Self::Stream { reader, .. } => f(&mut *reader.lock().unwrap()),
-            Self::Tls(stream) => f(&mut stream.lock().unwrap().0),
+            Self::Tls(stream) => f(stream.lock().unwrap().raw()?),
             _ => Err("expected stream".into()),
         }
     }
@@ -40,7 +41,8 @@ impl Socket {
             Self::Stream { writer, .. } => f(&mut *writer.lock().unwrap()),
             Self::Tls(stream) => {
                 let mut tls = stream.lock().unwrap();
-                f(&mut tls.0).and_then(|()| tls.0.flush())
+                let out = tls.raw()?;
+                f(out).and_then(|()| out.flush())
             }
             _ => return Err("expected stream".into()),
         }
@@ -75,7 +77,15 @@ fn lookup(id: i64) -> Result<Arc<Socket>, String> {
         .ok_or_else(|| "invalid TCP handle".into())
 }
 
+pub struct Request {
+    pub method: String,
+    pub target: String,
+    pub headers: HashMap<String, String>,
+    pub body: Vec<u8>,
+}
+
 pub enum Arg {
+    Parts(Vec<Arg>),
     Text(String),
     Bytes(Vec<u8>),
     Int(i64),
@@ -83,6 +93,7 @@ pub enum Arg {
 }
 
 pub enum Output {
+    Request(Request),
     Text(String),
     Bytes(Vec<u8>),
     Int(i64),
@@ -126,9 +137,14 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
     let io_error = |e: std::io::Error| e.to_string();
     match (name, args) {
         ("string-byte-length", [Text(s)]) => Ok(Output::Int(s.len() as i64)),
-        ("tcp-listen", [Text(addr)]) | ("tls-listen", [Text(addr), Text(_), Text(_)]) => {
+        ("tcp-listen", [Text(addr)])
+        | ("tls-listen", [Text(addr), Text(_), Text(_)])
+        | ("tls-listen", [Text(addr), Text(_), Text(_), Text(_)]) => {
             let config = match args {
-                [_, Text(cert), Text(key)] => Some(crate::tls::config(cert, key)?),
+                [_, Text(cert), Text(key)] => Some(crate::tls::config(cert, key, None)?),
+                [_, Text(cert), Text(key), Text(ca)] => {
+                    Some(crate::tls::config(cert, key, Some(ca))?)
+                }
                 _ => None,
             };
             let addr = addr.parse::<SocketAddr>().map_err(|e| e.to_string())?;
@@ -175,16 +191,32 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
             stream.set_read_timeout(timeout).map_err(io_error)?;
             stream.set_write_timeout(timeout).map_err(io_error)?;
             if let Some(config) = config {
-                // The first I/O completes the handshake. Peer failures are
-                // connection errors and must not stop the listener.
-                let conn = rustls::ServerConnection::new(config).map_err(|e| e.to_string())?;
-                let tls = crate::tls::Tls(rustls::StreamOwned::new(conn, stream));
-                return insert(Socket::Tls(Box::new(Mutex::new(tls))));
+                return insert(Socket::Tls(Mutex::new(State::Fresh(stream, config))));
             }
             insert(Socket::Stream {
                 reader: Mutex::new(BufReader::new(stream.try_clone().map_err(io_error)?)),
                 writer: Mutex::new(stream),
             })
+        }
+        ("http-negotiate", [Int(id)]) => match lookup(*id)?.as_ref() {
+            Socket::Stream { .. } => Ok(Output::Text("http/1.1".into())),
+            Socket::Tls(state) => Ok(Output::Text(state.lock().unwrap().negotiate()?.into())),
+            _ => Err("expected stream".into()),
+        },
+        ("http2-next" | "http2-reply", [Int(id), rest @ ..]) => {
+            let socket = lookup(*id)?;
+            let Socket::Tls(state) = socket.as_ref() else {
+                return Err("expected TLS stream".into());
+            };
+            let mut state = state.lock().unwrap();
+            let State::Http2(session) = &mut *state else {
+                return Err("expected HTTP/2 session".into());
+            };
+            match (name, rest) {
+                ("http2-next", []) => session.next(),
+                ("http2-reply", [Int(status), Arg::Parts(parts)]) => session.reply(*status, parts),
+                _ => Err("invalid HTTP/2 arguments".into()),
+            }
         }
         ("http-read-line", [Int(id)]) => lookup(*id)?
             .read(|reader| Ok(crate::http::line(reader)?.map_or(Output::Eof, Output::Text))),
@@ -227,48 +259,80 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
     }
 }
 
+unsafe fn argument(ptr: *mut DlispValue) -> Arg {
+    unsafe {
+        match ptr.as_ref() {
+            Some(v) if v.type_ == ValueType::Int => Arg::Int(v.payload.int_val),
+            Some(v) if v.type_ == ValueType::String && !v.payload.str_val.is_null() => Arg::Text(
+                CStr::from_ptr(v.payload.str_val)
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            Some(v) if v.type_ == ValueType::Vector => crate::lists::vector_to_vec(ptr)
+                .into_iter()
+                .map(|elem| {
+                    let v = elem.as_ref()?;
+                    if v.type_ != ValueType::Int {
+                        return None;
+                    }
+                    u8::try_from(v.payload.int_val).ok()
+                })
+                .collect::<Option<Vec<_>>>()
+                .map_or(Arg::Other, Arg::Bytes),
+            _ => Arg::Other,
+        }
+    }
+}
+
+fn byte_vector(bytes: Vec<u8>) -> *mut DlispValue {
+    unsafe {
+        let result = crate::dlisp_make_vector(bytes.len());
+        for byte in bytes {
+            crate::dlisp_vector_push(result, dlisp_make_int(byte.into()));
+        }
+        result
+    }
+}
+
 unsafe fn compiled(name: &str, args: *mut DlispValue) -> *mut DlispValue {
     let args = unsafe { list_to_vec(args) }.unwrap_or_default();
     let args: Vec<_> = args
         .into_iter()
-        .map(|ptr| unsafe {
-            match ptr.as_ref() {
-                Some(v) if v.type_ == ValueType::Int => Arg::Int(v.payload.int_val),
-                Some(v) if v.type_ == ValueType::String && !v.payload.str_val.is_null() => {
-                    Arg::Text(
-                        CStr::from_ptr(v.payload.str_val)
-                            .to_string_lossy()
-                            .into_owned(),
-                    )
-                }
-                Some(v)
-                    if matches!(name, "tcp-write-bytes" | "http-write-chunk")
-                        && v.type_ == ValueType::Vector =>
-                {
+        .enumerate()
+        .map(|(i, ptr)| unsafe {
+            if name == "http2-reply"
+                && i == 2
+                && ptr.as_ref().is_some_and(|v| v.type_ == ValueType::Vector)
+            {
+                Arg::Parts(
                     crate::lists::vector_to_vec(ptr)
                         .into_iter()
-                        .map(|elem| {
-                            let v = elem.as_ref()?;
-                            if v.type_ != ValueType::Int {
-                                return None;
-                            }
-                            u8::try_from(v.payload.int_val).ok()
-                        })
-                        .collect::<Option<Vec<_>>>()
-                        .map_or(Arg::Other, Arg::Bytes)
-                }
-                _ => Arg::Other,
+                        .map(|part| argument(part))
+                        .collect(),
+                )
+            } else {
+                argument(ptr)
             }
         })
         .collect();
     match call(name, &args) {
         Ok(Output::Int(n)) => dlisp_make_int(n),
         Ok(Output::Text(text)) => gc_string(&text),
-        Ok(Output::Bytes(data)) => unsafe {
-            let result = crate::dlisp_make_vector(data.len());
-            for byte in data {
-                crate::dlisp_vector_push(result, dlisp_make_int(byte.into()));
+        Ok(Output::Bytes(data)) => byte_vector(data),
+        Ok(Output::Request(req)) => unsafe {
+            let result = crate::dlisp_make_vector(4);
+            crate::dlisp_vector_push(result, gc_string(&req.method));
+            crate::dlisp_vector_push(result, gc_string(&req.target));
+            let headers = crate::dlisp_make_map();
+            for (key, value) in req.headers {
+                crate::maps::insert(
+                    (*headers).payload.map_val,
+                    gc_string(&key),
+                    gc_string(&value),
+                );
             }
+            crate::dlisp_vector_push(result, headers);
+            crate::dlisp_vector_push(result, byte_vector(req.body));
             result
         },
         Ok(Output::Success) => dlisp_make_bool(true),
@@ -303,6 +367,24 @@ pub unsafe extern "C" fn dlisp_tcp_accept(args: *mut DlispValue) -> *mut DlispVa
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_tcp_read_line(args: *mut DlispValue) -> *mut DlispValue {
     unsafe { compiled("tcp-read-line", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_http_negotiate(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("http-negotiate", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_http2_next(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("http2-next", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_http2_reply(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("http2-reply", args) }
 }
 /// # Safety
 /// `args` must be null or a valid runtime argument list.
