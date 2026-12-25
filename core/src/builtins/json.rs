@@ -4,38 +4,41 @@ use dlisp_runtime::json::{self, check_nesting, check_string, float_number};
 use futures::future::LocalBoxFuture;
 use serde_json::Value as JsonValue;
 
+fn json_error(name: &str, error: String) -> String {
+    if error == CANCELLED {
+        error
+    } else {
+        format!("{name}: {error}")
+    }
+}
+
 pub(crate) fn parse(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
-    let result = match args {
-        [Value::String(text)] => json::parse(text)
-            .and_then(|v| from_json(v, &mut NativeLoop::default()))
-            .map_err(|error| {
-                if error == CANCELLED {
-                    error
-                } else {
-                    format!("json-parse: {error}")
-                }
-            }),
-        [_] => Err("json-parse argument must be a string".into()),
-        _ => Err("json-parse requires exactly 1 argument".into()),
+    let input = match args {
+        [Value::String(text)] => Ok(text.clone()),
+        [_] => Err("json-parse argument must be a string"),
+        _ => Err("json-parse requires exactly 1 argument"),
     };
-    Box::pin(async move { result })
+    Box::pin(async move {
+        let text = input?;
+        dlisp_runtime::native::evaluate(move || json::parse(&text))
+            .await
+            .and_then(|v| from_json(v, &mut NativeLoop::default()))
+            .map_err(|error| json_error("json-parse", error))
+    })
 }
 
 pub(crate) fn stringify(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
-    let result = match args {
-        [value] => to_json(value, 0, &mut NativeLoop::default())
-            .and_then(|value| json::stringify(&value))
-            .map(Value::String)
-            .map_err(|error| {
-                if error == CANCELLED {
-                    error
-                } else {
-                    format!("json-stringify: {error}")
-                }
-            }),
-        _ => Err("json-stringify requires exactly 1 argument".into()),
+    let [value] = args else {
+        return Box::pin(async { Err("json-stringify requires exactly 1 argument".into()) });
     };
-    Box::pin(async move { result })
+    let input = to_json(value, 0, &mut NativeLoop::default());
+    Box::pin(async move {
+        let value = input.map_err(|error| json_error("json-stringify", error))?;
+        dlisp_runtime::native::evaluate(move || json::stringify(&value))
+            .await
+            .map(Value::String)
+            .map_err(|error| json_error("json-stringify", error))
+    })
 }
 
 fn from_json(value: JsonValue, ticks: &mut NativeLoop) -> Result<Value, String> {

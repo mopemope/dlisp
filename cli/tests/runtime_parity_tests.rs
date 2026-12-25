@@ -894,6 +894,40 @@ fn script_io_waits_for_stdin_without_blocking_local_tasks() {
 
 #[cfg(unix)]
 #[test]
+fn script_io_fifo_read_allows_local_writer_to_run() {
+    for reader in ["load-fifo", "indirect"] {
+        let dir = TempDir::new().unwrap();
+        assert!(ProcessCommand::new("mkfifo")
+            .arg(dir.path().join("fifo"))
+            .status()
+            .unwrap()
+            .success());
+        let source = dir.path().join("probe.lisp");
+        fs::write(
+            &source,
+            format!(
+                r#"
+           (defun load-fifo (path) (read-file path))
+           (defun indirect (path) (load-fifo path))
+           (defun writer () (write-file "fifo" "ready"))
+           (spawn writer)
+           (print ({reader} "fifo"))"#
+            ),
+        )
+        .unwrap();
+        source_command(&source, "jit", &dir)
+            .current_dir(dir.path())
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .timeout(Duration::from_secs(5))
+            .assert()
+            .success()
+            .stdout("ready\n")
+            .stderr("");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn script_io_writes_to_a_pipe_without_blocking_local_tasks() {
     let dir = TempDir::new().unwrap();
     assert!(ProcessCommand::new("mkfifo")
@@ -1474,6 +1508,7 @@ fn with_server_args(
                 .args(tls_files)
                 .current_dir(dir.path())
                 .env("XDG_STATE_HOME", dir.path())
+                .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap(),

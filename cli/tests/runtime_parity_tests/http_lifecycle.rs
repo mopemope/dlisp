@@ -864,3 +864,80 @@ fn https_cancelled_write_releases_only_worker() {
         exited(mode, child);
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn http_os_waits_and_atomic_files() {
+    let dir = TempDir::new().unwrap();
+    let fifo = dir.path().join("fifo");
+    assert!(ProcessCommand::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    let target = dir.path().join("target");
+    let source = dir.path().join("io.lisp");
+    fs::write(
+        &source,
+        r#"
+      (require "http")
+      (defun main ()
+        (let ((args (script-args)) (done (chan)))
+          (let ((listener (tcp-listen (nth args 0))) (fifo (nth args 1)) (file (nth args 2)))
+            (print (tcp-local-addr listener))
+            (http-serve-with listener
+              (lambda (r)
+                (let ((path (get r :target)))
+                  (cond
+                    ((= path "/stop") (progn (http-shutdown listener) (http-response 200 "bye")))
+                    ((= path "/verify")
+                      (progn
+                        (http-request-timeout r 2000)
+                        (unless (and (recv done) (recv done) (recv done) (recv done) (recv done))
+                          (throw "missing cancellation"))
+                        (unless (= (read-file file) "old") (throw "unexpected write"))
+                        (write-file file (json-stringify (json-parse "[1,2,3]")))
+                        (http-response 200 (read-line))))
+                    (true
+                      (http-request-timeout r 100)
+                      (try
+                        (cond
+                          ((= path "/fifo") (read-file fifo))
+                          ((= path "/tls") (tls-listen "127.0.0.1:0" fifo fifo))
+                          ((= path "/line") (read-line))
+                          ((= path "/stdin") (read-stdin))
+                          ((= path "/write")
+                            (progn (sleep 5) (http-request-timeout r 1) (write-file file "bad"))))
+                        (catch e (send done (= (error-value e) "HTTP handler cancelled"))))
+                      (http-response 200 "late")))))
+              (hash-map :connections 1)))))"#,
+    )
+    .unwrap();
+    with_http_server(&source, &[&fifo, &target], |mode, addr, child| {
+        fs::write(&target, "old").unwrap();
+        let get = |path: &str| {
+            let mut s = http_socket(addr);
+            write!(
+                s,
+                "GET /{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut reply = String::new();
+            s.read_to_string(&mut reply).unwrap();
+            reply
+        };
+        let stdin = child.stdin.as_mut().unwrap();
+        stdin.write_all(b"par").unwrap();
+        for path in ["fifo", "tls", "line", "stdin", "write"] {
+            let reply = get(path);
+            assert!(reply.starts_with("HTTP/1.1 504 "), "{mode} {path} {reply}");
+        }
+        assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+        stdin.write_all(b"tial\r\n").unwrap();
+        let reply = get("verify");
+        assert!(reply.ends_with("partial"), "{mode} {reply}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "[1,2,3]");
+        assert!(get("stop").ends_with("bye"));
+        exited(mode, child);
+    });
+}

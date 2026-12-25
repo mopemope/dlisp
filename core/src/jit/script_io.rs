@@ -7,6 +7,17 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+// Track the blocking effect only. Registering these for binding fallback
+// would also change how the AOT compiler resolves forward declarations.
+const FILE_WAITS: &[&str] = &[
+    "read-file",
+    "list-dir",
+    "file-exists?",
+    "is-dir?",
+    "is-file?",
+    "delete-file",
+];
+
 #[derive(Clone, Default)]
 struct Dependencies {
     // Effects propagate to callers, but bindings belong to the callee's scope.
@@ -80,6 +91,8 @@ impl ScriptIoBindings {
                             .or_else(|| self.by_name.get(symbol))
                     {
                         used.include(symbol, *code, callee);
+                    } else if let Some(&builtin) = FILE_WAITS.iter().find(|&&name| name == symbol) {
+                        used.builtins.insert(builtin);
                     } else if symbol == "recv" {
                         used.builtins.insert("recv");
                     } else if let Some((builtin, _)) = TRACKED_COMPILED_BUILTINS
@@ -159,44 +172,47 @@ impl ScriptIoBindings {
         if used.builtins.contains("recv") {
             Some(Fallback::LocalReceive)
         } else if used.builtins.iter().any(|&name| {
-            matches!(
-                name,
-                "read-line"
-                    | "read-stdin"
-                    | "write-file"
-                    | "tcp-accept"
-                    | "tcp-read-line"
-                    | "http-negotiate"
-                    | "http2-next"
-                    | "http3-listen"
-                    | "http-settings"
-                    | "http-pool"
-                    | "http-cancel"
-                    | "http-timeouts"
-                    | "http-draining"
-                    | "http-shutdown"
-                    | "http-alt-svc"
-                    | "https-listen"
-                    | "http-stream-open"
-                    | "websocket-write-part"
-                    | "websocket-read-part"
-                    | "http-stream-write"
-                    | "websocket-write"
-                    | "websocket-read"
-                    | "websocket-open"
-                    | "http-body-next"
-                    | "http-body-open"
-                    | "http2-reply"
-                    | "tls-listen"
-                    | "tcp-close"
-                    | "http-read-line"
-                    | "http-read-chunks"
-                    | "http-write-chunk"
-                    | "tcp-read-bytes"
-                    | "tcp-write-bytes"
-                    | "tcp-write"
-                    | "tcp-write-line"
-            )
+            FILE_WAITS.contains(&name)
+                || matches!(
+                    name,
+                    "json-parse"
+                        | "json-stringify"
+                        | "read-line"
+                        | "read-stdin"
+                        | "write-file"
+                        | "tcp-accept"
+                        | "tcp-read-line"
+                        | "http-negotiate"
+                        | "http2-next"
+                        | "http3-listen"
+                        | "http-settings"
+                        | "http-pool"
+                        | "http-cancel"
+                        | "http-timeouts"
+                        | "http-draining"
+                        | "http-shutdown"
+                        | "http-alt-svc"
+                        | "https-listen"
+                        | "http-stream-open"
+                        | "websocket-write-part"
+                        | "websocket-read-part"
+                        | "http-stream-write"
+                        | "websocket-write"
+                        | "websocket-read"
+                        | "websocket-open"
+                        | "http-body-next"
+                        | "http-body-open"
+                        | "http2-reply"
+                        | "tls-listen"
+                        | "tcp-close"
+                        | "http-read-line"
+                        | "http-read-chunks"
+                        | "http-write-chunk"
+                        | "tcp-read-bytes"
+                        | "tcp-write-bytes"
+                        | "tcp-write"
+                        | "tcp-write-line"
+                )
         }) {
             Some(Fallback::LocalTasks)
         } else {
