@@ -24,6 +24,7 @@ libc = { workspace = true }
 serde = "1"
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde_json = { workspace = true }
+tempfile = "3.8"
 
 [build-dependencies]
 pkg-config = "0.3"

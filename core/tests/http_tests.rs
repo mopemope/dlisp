@@ -308,6 +308,10 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
             "(apply (lambda (xs) (reverse xs)) [batch])",
             "(flatten items)",
             "(json-stringify items)",
+            r#"(json-parse "true")"#,
+            r#"(read-file "absent")"#,
+            r#"(file-exists? "absent")"#,
+            r#"(list-dir ".")"#,
             "(reverse items)",
             "(dolist (i items) (+ i 1))",
         ]

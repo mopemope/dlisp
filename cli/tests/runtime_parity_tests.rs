@@ -477,6 +477,16 @@ fn spawn_receives_each_iterations_argument_value() {
 }
 
 #[test]
+fn spawn_accepts_builtin_values_without_direct_lowering() {
+    run_case_in_modes(
+        "(spawn abs -1) (print 42)",
+        "42\n",
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
 fn spawn_propagates_errors_before_starting_a_task() {
     run_case_in_modes(
         r#"(try (spawn (throw "callee")) (catch e (print (error-value e))))
@@ -889,6 +899,41 @@ fn script_io_waits_for_stdin_without_blocking_local_tasks() {
                 "input\n\n"
             },
         );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn script_io_fifo_read_allows_local_writer_to_run() {
+    for reader in ["load-fifo", "indirect", "through read-file"] {
+        let dir = TempDir::new().unwrap();
+        assert!(ProcessCommand::new("mkfifo")
+            .arg(dir.path().join("fifo"))
+            .status()
+            .unwrap()
+            .success());
+        let source = dir.path().join("probe.lisp");
+        fs::write(
+            &source,
+            format!(
+                r#"
+           (defun load-fifo (path) (read-file path))
+           (defun indirect (path) (load-fifo path))
+           (defun through (f path) (f path))
+           (defun writer () (write-file "fifo" "ready"))
+           (spawn writer)
+           (print ({reader} "fifo"))"#
+            ),
+        )
+        .unwrap();
+        source_command(&source, "jit", &dir)
+            .current_dir(dir.path())
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .timeout(Duration::from_secs(5))
+            .assert()
+            .success()
+            .stdout("ready\n")
+            .stderr("");
     }
 }
 
@@ -1474,6 +1519,7 @@ fn with_server_args(
                 .args(tls_files)
                 .current_dir(dir.path())
                 .env("XDG_STATE_HOME", dir.path())
+                .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap(),

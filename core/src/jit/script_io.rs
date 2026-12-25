@@ -191,7 +191,15 @@ impl ScriptIoBindings {
         } else if used.builtins.iter().chain(&callbacks).any(|&name| {
             matches!(
                 name,
-                "read-line"
+                "json-parse"
+                    | "json-stringify"
+                    | "read-file"
+                    | "list-dir"
+                    | "file-exists?"
+                    | "is-dir?"
+                    | "is-file?"
+                    | "delete-file"
+                    | "read-line"
                     | "read-stdin"
                     | "write-file"
                     | "tcp-accept"

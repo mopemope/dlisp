@@ -22,6 +22,7 @@ pub mod io;
 pub mod json;
 pub mod lists;
 pub mod maps;
+pub mod native;
 pub mod net;
 pub mod os;
 pub mod predicates;

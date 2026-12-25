@@ -192,7 +192,7 @@
 - 不存在の場合、`read-file` は `nil`、`file-exists?` / `is-dir?` / `is-file?` / `delete-file` は `false`。それ以外の OS エラーは例外。`list-dir` の列挙順は保証しない。`delete-file` はディレクトリを再帰削除する
 - `sh` は単一文字列なら `sh -c`、複数文字列なら実行ファイルと引数として実行し、`{:status 整数 :stdout 文字列 :stderr 文字列}` を返す。終了コードが非ゼロでも map を返し、直接指定した実行ファイルが存在しない場合は status -1。シグナル終了も status -1
 - `read-file` の内容に NUL が含まれる場合は `read-file result contains NUL`、`sh` の stdout / stderr に NUL が含まれる場合は `sh output contains NUL`。いずれも全経路で捕捉可能エラーとなり、文字列を切り捨てない
-- compiled runtime の I/O は同期処理。`read-line`、`read-stdin`、`write-file`、`tcp-accept`、`tcp-read-line`、`tcp-read-bytes`、`tcp-write-bytes`、`tcp-write`、`tcp-write-line`、`tls-listen`、`tcp-close`、`http-read-line`、`http-read-chunks`、`http-write-chunk`、`http-negotiate`、`http2-next`、`http2-reply` に到達し得る関数は、同じセッションで評価器が起動した `spawn` のタスクが並行する場合、評価器の協調実行を使う。実行経路は関数本体の評価前に選ぶ
+- compiled runtime の I/O は同期処理。`read-file`、`file-exists?`、`is-dir?`、`is-file?`、`list-dir`、`delete-file`、`json-parse`、`json-stringify`、`read-line`、`read-stdin`、`write-file`、`tcp-accept`、`tcp-read-line`、`tcp-read-bytes`、`tcp-write-bytes`、`tcp-write`、`tcp-write-line`、`tls-listen`、`tcp-close`、`http-read-line`、`http-read-chunks`、`http-write-chunk`、`http-negotiate`、`http2-next`、`http2-reply` に到達し得る関数は、同じセッションで評価器が起動した `spawn` のタスクが並行する場合、評価器の協調実行を使う。実行経路は関数本体の評価前に選ぶ
 - `read-line`、`read-stdin`、`write-file`、`script-args`、上記の TCP・TLS・HTTP 組み込み、`string-byte-length`、`json-parse`、`json-stringify` の束縛をユーザー定義で置き換えると、以前コンパイルされた呼び出しも新しい束縛を使う
 
 ## HTTP
@@ -232,7 +232,10 @@
 - 要求内の `spawn` はその時点の要求を子孫タスクに継承する。起動後に変更した期限も共有する。応答終了時（正常終了を含む）にも残った子孫をキャンセルし、実行開始前にキャンセルされた子の本体は実行しない。引数は従来どおり呼び出し元で評価する。子の終了は親や兄弟をキャンセルしない。親は子の完了を待たず、子の例外は親に伝播しない。要求外の `spawn` は独立して動く。
 - 計算ループ（`loop` / `recur`、`while`、`dotimes`、`dolist`）では 256 回の反復を目安にキャンセルを確認し、同じ例外を送出する。ネイティブ処理も次の区切りで確認する。
   - `apply` の引数展開、`sort-by` のキー計算、`map`、`map-indexed`、`filter`、`reduce`、`some`、`every`、`find`、`for-each`、`map-keys`、`map-vals`、`append`、`reverse`、`flatten`、`zip`、JSON の値変換、`string-split`、`string-replace`、`list-dir` の走査は約 256 ステップごと。コンパイル時はリストの `count`、`nth`、`last`、`butlast`、`take`、`drop` などの内部走査も対象。
-  - `read-file`、`write-file` はファイルを開く前と 64 KiB ごと。中断済みの書き込みは巻き戻さない。個々の OS 呼び出し、外部ライブラリの内部、巨大な値の単一コピーなどは完了まで待つことがある。
+  - 要求内のファイル読み取り、属性取得、ディレクトリ列挙、TLS 設定読み込み、JSON 解析・シリアライズ、ファイル書き込みの準備は専用ワーカー（プロセスあたり最大 16）で実行する。処理枠や結果の待機も約 10 ミリ秒ごとにキャンセルを確認する。中断できない OS 呼び出しやライブラリ処理からは復帰を待たずに離れ、結果を破棄する。呼び出し自体は復帰まで枠を使う。任意の FFI、巨大な値の単一コピー、削除開始後の `delete-file` は強制停止しない。
+  - Unix の `read-line`、`read-stdin` と FIFO 読み取りは入力待ちも中断する。標準入力の読みかけのバイト列は次の読み取りで利用できる。
+  - 要求内の `write-file` は同じディレクトリの一時ファイルへ 64 KiB ごとにキャンセルを確認しながら書き、同期後に呼び出し元で再確認して rename で一括反映する。反映前にキャンセルを検出した場合は元ファイルを保持する。未作成なら作成しない。一時ファイルは破棄時に削除を試みる。OS 処理から復帰する前にプロセスが終了した場合や削除に失敗した場合は一時ファイルが残り得る。最終確認後の rename は取り消さない。書き込み成功後の要求キャンセルは反映済みの変更を巻き戻さない。
+  - 保存先は管理下の書き込み可能なディレクトリにある通常ファイルまたは新規パスに限る。シンボリックリンク、特殊ファイル、Unix で複数のハードリンクを持つファイルは拒否する。Unix の既存ファイルでは所有者、グループと通常のアクセス権を引き継ぎ、新規作成は 0600（umask 適用前）。inode は変わり、拡張属性・ACL の保持や電源断時の永続性は保証しない。要求外では従来どおり直接書き込む。
   - `sh` は標準出力・標準エラーの取得と終了待ちを中断し、子プロセスを終了して回収する。要求内では標準入力を閉じる。Unix では専用プロセスグループ全体に終了シグナルを送る。別グループに移ったプロセスは対象外。
 - ハンドラーと応答コールバックの TCP・TLS の読み書き、HTTP/2・HTTP/3 のストリーム入出力待ち、WebSocket の読み書きもキャンセルを確認する。通信固有の期限は引き続き有効。要求期限を過ぎて本文の分割受信を中断した場合、応答開始前なら 504 を返す。HTTP/1.1 では未読の本文が残る接続を再利用しない。
 - Linux の HTTP/1.1 では TCP の受信終了も待機時のキャンセル対象になる。送信側だけを閉じて即時応答を読むことはできるが、待機を伴う処理では接続を維持すること。他の Unix では未読データの後で EOF を検知し、非 Unix ではソケットエラーを確認する。HTTP/2・HTTP/3 はストリーム処理の終了を検知する。HTTP/2 のリセットはそのストリームだけが対象。HTTP/3 では QUIC の STOP_SENDING を応答書き込みと独立して監視する。受信時に対象ストリームの通信処理を終了し、実行中のハンドラーは次のキャンセル確認時に中断する。
