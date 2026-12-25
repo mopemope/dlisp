@@ -608,3 +608,85 @@ stdlib_test!(
         }
     }
 );
+
+stdlib_test!(agent_data_helpers_match_with_and_without_jit, async {
+    let source = r#"
+      (defun data-sample ()
+        (let ((x :outer) (seen 0) (tested 0))
+          [(if-let (x 0) :wrong x)
+           (if-some [x false] x :wrong)
+           (if-some (x nil) :wrong x)
+           (when-some (y (do (setq seen (+ seen 1)) 0)) (inc y))
+           seen
+           (some->> [1 2 3] (map inc) (filter positive?) sum)
+           (some->> nil inc)
+           (get-in-or {:rows [{:a nil}]} [:rows 0 :a] :missing)
+           (get-in-or {:rows []} [:rows 0 :a] :missing)
+           (get-in-or false [] :missing)
+           (get (index-by abs [-1 1 2]) 1)
+           (get (frequencies-by abs [-1 1 2]) 1)
+           (distinct-by abs [-1 1 2 -2])
+           (distinct-by identity '(nil false 0 nil false))
+           (sum nil)
+           (sum-by abs [-2 3])
+           (find-index (lambda (v) (setq tested (+ tested 1)) (= v 0)) [0 1])
+           tested
+           (find-index positive? [-1 0])
+           (split-at 2 [1 2 3])
+           (not-empty [])
+           (not-empty "hi")
+           (string-blank? "　 ")
+           (string-blank? nil)
+           (string-join "・" ["a" 0 false "猫"])
+           (string-join "," nil)
+           (try (sum-by (lambda (x) (throw x)) [42]) (catch e (error-value e)))]))"#;
+    let expected = parse(r#"[:outer false :outer 1 1 9 nil nil :missing false 1 2 [-1 2] (nil false 0) 0 5 0 1 nil [[1 2] [3]] nil "hi" true true "a・0・false・猫" "" 42]"#).unwrap().remove(0);
+    for compiled in [false, true] {
+        let (mut i, mut e) = setup();
+        eval_str(source, &mut i, &mut e).await;
+        for name in [
+            "get-in-or",
+            "index-by",
+            "frequencies-by",
+            "distinct-by",
+            "sum",
+            "sum-by",
+            "find-index",
+            "split-at",
+            "not-empty",
+            "string-blank?",
+            "string-join",
+            "data-sample",
+        ] {
+            let mut function = e
+                .borrow()
+                .get(name)
+                .unwrap_or_else(|| panic!("missing {name}"));
+            let Value::UserFunc { jit_code, .. } = &mut function else {
+                panic!("{name}")
+            };
+            assert!(jit_code.is_some(), "{name} must compile");
+            if !compiled {
+                *jit_code = None;
+                e.borrow_mut().set(name.into(), function);
+            }
+        }
+        assert_eq!(
+            eval_str("(data-sample)", &mut i, &mut e).await,
+            expected,
+            "compiled={compiled}"
+        );
+    }
+});
+
+stdlib_test!(evaluated_presence_macros_use_definition_scope, async {
+    let (mut i, mut e) = setup();
+    let result = eval_str(
+        "(let ((nil? (lambda (x) true)))
+           (eval '[(some->> 1 inc) (if-some [x 1] x :missing) (when-some [x 0] x)]))",
+        &mut i,
+        &mut e,
+    )
+    .await;
+    assert_eq!(result, parse("[2 1 0]").unwrap().remove(0));
+});
