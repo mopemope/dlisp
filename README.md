@@ -265,7 +265,10 @@ dlisp compile FILE [OPTIONS]
 
 Use `dlisp --api` for a JSON catalog or `dlisp --api reduce-kv` for one entry.
 Each entry includes arguments, return type, an example, module and compilation
-support. See [agent_tools.lisp](example-lisp/agent_tools.lisp) for a runnable pipeline.
+support. All registered builtins can be passed as function values. Check
+`compiled_function_value` for a callback such as `(map abs [-2 3])` and
+`jit` or `aot` for a direct call such as `(abs -2)`.
+See [agent_tools.lisp](example-lisp/agent_tools.lisp) for a runnable pipeline.
 
 ```sh
 dlisp --api sort-by
@@ -275,6 +278,10 @@ DLISP_DIAGNOSTICS=json /tmp/agent-tools
 ```
 
 On failure the JSON diagnostic goes to stderr. Application stdout stays separate.
+AOT binaries retain the source path, line, column and UTF-8 byte range of
+failing calls even when the source files are no longer present. This includes
+resolved paths of imported and required files. Generated expressions can point
+to their enclosing source form.
 See the [diagnostic contract](spec.md#実行時の診断).
 
 Run `dlisp --check report.lisp` to check the syntax of one UTF-8 file. It

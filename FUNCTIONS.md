@@ -30,7 +30,7 @@
 
 高階操作（インタプリタ、JIT、AOT 共通）
 - `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`, `map-indexed`, `sort-by`, `update`, `map-keys`, `map-vals`
-- 組み込み関数を直接渡せる。対応する関数名と例は[高階操作の仕様](spec.md#コレクションと高階操作)を参照
+- 全組み込み関数を JIT / AOT の高階操作に渡せる。使用例と直接呼び出しとの違いは[高階操作の仕様](spec.md#コレクションと高階操作)を参照
 
 非同期と例外:
 - `spawn`, `try`, `throw` — `try`/`throw` は interpreter / JIT / AOT 全経路で compile 対応(sentinel 伝播)。詳細は spec.md 制御の節

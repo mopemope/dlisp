@@ -157,9 +157,14 @@ Limitations (compile-time safe, but documented):
 - `dlisp_apply` expands the final collection once, then dispatches through the checked list entry. `dlisp_sort_by` uses the same stable key ordering as the interpreter.
 - Check `cli/tests/agent_tools.rs`, `agent_` cases in `runtime_parity_tests.rs`, and `example-lisp/agent_tools.lisp` for catalog, JSON failures, and collection parity.
 
-- `runtime/src/builtin_values.rs` lists the additional builtins available as
-  function values. Keep them in `TRACKED_COMPILED_BUILTINS` for shadowing
-  and the JIT value bridge. JSON uses its own constructors.
+- `runtime/src/builtin_values.rs` and its adapters cover every registered native
+  function in value position, including names without direct lowering.
+  `TRACKED_COMPILED_BUILTINS` looks up their original interpreter bindings
+  from `install`. JSON uses its own constructors. Check `builtin_value_tests`
+  and `catalog_builtin_values_compile_together` when adding names.
+- AOT source positions travel from `compile_located` to `core/src/codegen/locations.rs`.
+  Check the failure edges for both explicit throws and propagated sentinels.
+  `cli/tests/agent_tools.rs` covers duplicate expressions, catches and modules.
 - `call_callback` checks the callback on the first actual application.
   Rest arguments and arity mismatches use the checked list entry. This
   includes `map-indexed`, `map-keys` and `map-vals`. For `update`, validate with
@@ -276,10 +281,9 @@ other closures. Slot reads and writes are atomic when compiled code runs on
 worker threads. `lambda_binding_parity_tests` covers these cases in the core
 and CLI crates.
 
-## Known limitation: builtin name shadowing
+## Builtin name shadowing
 AOT registers forward signatures for names in `TRACKED_COMPILED_BUILTINS`.
-The JIT checks these bindings before dispatch. Other compiled builtin names
-can still behave differently when redefined. Test lexical shadowing and
+The JIT checks these bindings before dispatch. Test lexical shadowing and
 forward definitions separately.
 
 ## Concurrency builtins (chan / send / recv / try-recv / close, atom family)

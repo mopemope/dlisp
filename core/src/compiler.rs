@@ -3,6 +3,8 @@ use crate::builtins::TRACKED_COMPILED_BUILTINS;
 use crate::codegen::CodeGen;
 use crate::environment::Environment;
 use crate::forms::require;
+use crate::parser::{LocatedForm, SourceId, SyntaxSpan};
+
 use crate::interpreter::{Interpreter, default_env};
 use async_recursion::async_recursion;
 use cranelift::prelude::{Configurable, settings};
@@ -11,6 +13,15 @@ use cranelift_object::{ObjectBuilder, ObjectModule};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+
+type Input = (Value, Option<(SourceId, SyntaxSpan)>);
+
+fn located(form: LocatedForm) -> Input {
+    (form.value, Some((form.span.source_id, form.syntax)))
+}
+fn unlocated(value: Value) -> Input {
+    (value, None)
+}
 
 pub enum OptimizationLevel {
     None,
@@ -106,7 +117,10 @@ impl AOTCompiler {
     }
 
     pub async fn compile(self, ast: Vec<Value>) -> Result<Vec<u8>, String> {
-        Ok(self.compile_impl(ast, None).await?.bytes)
+        Ok(self
+            .compile_impl(ast.into_iter().map(unlocated), None)
+            .await?
+            .bytes)
     }
 
     pub async fn compile_with_base_dir<P: AsRef<Path>>(
@@ -122,13 +136,26 @@ impl AOTCompiler {
         ast: Vec<Value>,
         base_dir: P,
     ) -> Result<CompiledObject, String> {
-        self.compile_impl(ast, Some(base_dir.as_ref().to_path_buf()))
+        self.compile_impl(
+            ast.into_iter().map(unlocated),
+            Some(base_dir.as_ref().to_path_buf()),
+        )
+        .await
+    }
+
+    /// Compile CLI input without losing positions when functions are hoisted.
+    pub async fn compile_located(
+        self,
+        forms: Vec<LocatedForm>,
+        base_dir: &Path,
+    ) -> Result<CompiledObject, String> {
+        self.compile_impl(forms.into_iter().map(located), Some(base_dir.to_path_buf()))
             .await
     }
 
     async fn compile_impl(
         mut self,
-        ast: Vec<Value>,
+        ast: impl Iterator<Item = Input>,
         base_dir: Option<PathBuf>,
     ) -> Result<CompiledObject, String> {
         let sources = Rc::new(RefCell::default());
@@ -166,7 +193,6 @@ impl AOTCompiler {
                     Value::List(args) => args,
                     _ => return Err("defun args must be a list".to_string()),
                 };
-                let body = &l[3..];
 
                 let mut arg_names = Vec::new();
                 let mut rest_param = None;
@@ -221,39 +247,29 @@ impl AOTCompiler {
                 }
                 // A later setq reserves a global slot even for calls that
                 // precede the assignment. Populate it at the definition.
-                functions.push((name, arg_names, rest_param, body.to_vec()));
                 if needs_binding {
-                    init_exprs.push(expr);
+                    init_exprs.push(Value::List(l[..3].to_vec()));
                 }
+                // Keep all expanded list allocations alive while their source
+                // addresses are in use, including during initializer lowering.
+                functions.push((name, arg_names, rest_param, expr));
                 continue;
             }
 
             init_exprs.push(expr);
         }
 
-        let fn_names = functions.iter().map(|(name, ..)| name.clone()).collect();
-        for (name, arg_names, rest_param, body) in functions {
-            for expr in &body {
-                if let Some(offender) = find_uncompiled_builtin(
-                    expr,
-                    &name,
-                    &arg_names,
-                    rest_param.as_ref(),
-                    &fn_names,
-                    &self.env.borrow(),
-                ) {
-                    return Err(format!(
-                        "AOT compilation requires codegen support: function '{}' uses '{}', which has no codegen lowering",
-                        name, offender
-                    ));
-                }
-            }
+        for (name, arg_names, rest_param, definition) in &functions {
+            let Value::List(items) = definition else {
+                unreachable!()
+            };
+            let body = &items[3..];
             self.codegen.compile_with_rest(
                 &mut self.module,
-                &name,
-                &arg_names,
-                rest_param,
-                &body,
+                name,
+                arg_names,
+                rest_param.clone(),
+                body,
             )?;
         }
 
@@ -360,7 +376,7 @@ impl AOTCompiler {
         if require::is_file_module_name(module) {
             let (canonical, key, forms) = {
                 let borrowed = self.env.borrow();
-                require::file_module_forms(module, &borrowed)?
+                require::located_file_module_forms(module, &borrowed)?
             };
 
             if self.env.borrow().has_loaded_module(&key) {
@@ -377,7 +393,11 @@ impl AOTCompiler {
             let mut result = Ok(());
             for form in forms {
                 if let Err(err) = self
-                    .collect_expanded_expr(form, expanded_ast, CompileTimeMode::FileRequire)
+                    .collect_expanded_expr(
+                        located(form),
+                        expanded_ast,
+                        CompileTimeMode::FileRequire,
+                    )
                     .await
                 {
                     result = Err(err);
@@ -400,10 +420,10 @@ impl AOTCompiler {
             return Ok(());
         }
 
-        let forms = require::module_forms(module)?;
+        let forms = require::located_module_forms(module)?;
         self.env.borrow_mut().mark_loaded_module(module);
         for form in forms {
-            self.collect_expanded_expr(form, expanded_ast, CompileTimeMode::EvalAll)
+            self.collect_expanded_expr(located(form), expanded_ast, CompileTimeMode::EvalAll)
                 .await?;
         }
         Ok(())
@@ -412,7 +432,7 @@ impl AOTCompiler {
     #[async_recursion(?Send)]
     async fn collect_expanded_expr(
         &mut self,
-        expr: Value,
+        (expr, source): Input,
         expanded_ast: &mut Vec<Value>,
         compile_time_mode: CompileTimeMode,
     ) -> Result<(), String> {
@@ -428,7 +448,14 @@ impl AOTCompiler {
                     .chain(self.codegen.global_variables.keys()),
             )?;
             let start = expanded_ast.len();
-            plan.collect(&mut self.env.borrow_mut(), expanded_ast)?;
+            plan.collect(&mut self.env.borrow_mut(), expanded_ast, |form| {
+                self.codegen.locations.record(
+                    &mut self.module,
+                    &form.value,
+                    &form.span.source_id,
+                    &form.syntax,
+                )
+            })?;
             for form in &expanded_ast[start..] {
                 self.collect_global_bindings(form, false)?;
             }
@@ -477,6 +504,11 @@ impl AOTCompiler {
         }
 
         self.collect_global_bindings(&expanded, false)?;
+        if let Some((source, syntax)) = source {
+            self.codegen
+                .locations
+                .record(&mut self.module, &expanded, &source, &syntax)?;
+        }
         expanded_ast.push(expanded);
         Ok(())
     }
@@ -485,64 +517,5 @@ impl AOTCompiler {
 impl Default for AOTCompiler {
     fn default() -> Self {
         Self::with_options(CompilerOptions::default())
-    }
-}
-
-/// Finds a call to an interpreter-only builtin inside an AOT function body.
-///
-/// Unlike the JIT gate (`forms::defun::can_jit_compile_expr`), unknown
-/// symbols are not rejected: they may be parameters or `let` bindings
-/// invoked indirectly. Only symbols that resolve to a `NativeFunc` outside
-/// [`crate::codegen::COMPILED_BUILTINS`] are reported.
-fn find_uncompiled_builtin(
-    expr: &Value,
-    current_func: &str,
-    params: &[String],
-    rest_param: Option<&String>,
-    fn_names: &std::collections::HashSet<String>,
-    env: &Environment,
-) -> Option<String> {
-    match expr {
-        Value::List(items) => {
-            if items.is_empty() {
-                return None;
-            }
-
-            if let Value::Symbol(op) = &items[0] {
-                // Quoted data is never called; skip it entirely like the JIT gate.
-                if op == "quote" {
-                    return None;
-                }
-                let callable = op == current_func
-                    || fn_names.contains(op)
-                    || params.iter().any(|p| p == op)
-                    || rest_param == Some(op)
-                    || crate::forms::defun::is_codegen_special_form(op);
-                if !callable
-                    && matches!(env.get(op), Some(Value::NativeFunc(_)))
-                    && !crate::codegen::COMPILED_BUILTINS.contains(&op.as_str())
-                {
-                    return Some(op.clone());
-                }
-                // Interpreter-only special forms have no codegen lowering;
-                // rejecting them up front avoids confusing link failures.
-                if !callable && crate::forms::defun::is_interpreter_only_special_form(op) {
-                    return Some(op.clone());
-                }
-            }
-
-            items.iter().find_map(|item| {
-                find_uncompiled_builtin(item, current_func, params, rest_param, fn_names, env)
-            })
-        }
-        Value::Vector(items) => items.iter().find_map(|item| {
-            find_uncompiled_builtin(item, current_func, params, rest_param, fn_names, env)
-        }),
-        Value::Map(_) | Value::MapLiteral(_) => expr.map_entries().find_map(|(k, v)| {
-            find_uncompiled_builtin(k, current_func, params, rest_param, fn_names, env).or_else(
-                || find_uncompiled_builtin(v, current_func, params, rest_param, fn_names, env),
-            )
-        }),
-        _ => None,
     }
 }

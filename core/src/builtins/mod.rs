@@ -27,76 +27,23 @@ pub mod sys;
 pub mod type_ops;
 pub mod vector;
 
-pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 56] = [
-    ("list", Value::NativeFunc(list::list)),
-    ("vector", Value::NativeFunc(vector::vector)),
-    ("append", Value::NativeFunc(list_ops::append)),
-    ("+", Value::NativeFunc(add::add)),
-    ("-", Value::NativeFunc(sub::sub)),
-    ("*", Value::NativeFunc(mul::mul)),
-    ("str", Value::NativeFunc(string_ops::str_fn)),
-    ("string-upper", Value::NativeFunc(string_ops::string_upper)),
-    ("string-lower", Value::NativeFunc(string_ops::string_lower)),
-    ("string-trim", Value::NativeFunc(string_ops::string_trim)),
-    ("count", Value::NativeFunc(vector::count)),
-    ("nil?", Value::NativeFunc(type_ops::is_nil)),
-    ("string?", Value::NativeFunc(type_ops::is_string)),
-    ("number?", Value::NativeFunc(type_ops::is_number)),
-    ("zip", Value::NativeFunc(list_ops::zip)),
-    ("script-args", Value::NativeFunc(sys::get_script_args)),
-    ("read-line", Value::NativeFunc(io::read_line)),
-    ("read-stdin", Value::NativeFunc(io::read_stdin)),
-    ("tcp-listen", Value::NativeFunc(net::tcp_listen)),
-    ("tcp-local-addr", Value::NativeFunc(net::tcp_local_addr)),
-    ("tcp-accept", Value::NativeFunc(net::tcp_accept)),
-    ("tcp-read-line", Value::NativeFunc(net::tcp_read_line)),
-    ("http-negotiate", Value::NativeFunc(net::http_negotiate)),
-    ("http2-next", Value::NativeFunc(net::http2_next)),
-    ("http3-listen", Value::NativeFunc(net::http3_listen)),
-    ("http-settings", Value::NativeFunc(net::http_settings)),
-    ("http-pool", Value::NativeFunc(net::http_pool)),
-    ("http-cancel", Value::NativeFunc(net::http_cancel)),
-    ("http-timeouts", Value::NativeFunc(net::http_timeouts)),
-    ("http-draining", Value::NativeFunc(net::http_draining)),
-    ("http-shutdown", Value::NativeFunc(net::http_shutdown)),
-    ("http-alt-svc", Value::NativeFunc(net::http_alt_svc)),
-    ("https-listen", Value::NativeFunc(net::https_listen)),
-    ("http-stream-open", Value::NativeFunc(net::http_stream_open)),
-    (
-        "websocket-write-part",
-        Value::NativeFunc(net::websocket_write_part),
-    ),
-    (
-        "websocket-read-part",
-        Value::NativeFunc(net::websocket_read_part),
-    ),
-    (
-        "http-stream-write",
-        Value::NativeFunc(net::http_stream_write),
-    ),
-    ("websocket-write", Value::NativeFunc(net::websocket_write)),
-    ("websocket-read", Value::NativeFunc(net::websocket_read)),
-    ("websocket-open", Value::NativeFunc(net::websocket_open)),
-    ("http-body-next", Value::NativeFunc(net::http_body_next)),
-    ("http-body-open", Value::NativeFunc(net::http_body_open)),
-    ("http2-reply", Value::NativeFunc(net::http2_reply)),
-    ("tls-listen", Value::NativeFunc(net::tls_listen)),
-    ("http-read-line", Value::NativeFunc(net::http_read_line)),
-    ("http-read-chunks", Value::NativeFunc(net::http_read_chunks)),
-    ("http-write-chunk", Value::NativeFunc(net::http_write_chunk)),
-    ("tcp-read-bytes", Value::NativeFunc(net::tcp_read_bytes)),
-    ("tcp-write-bytes", Value::NativeFunc(net::tcp_write_bytes)),
-    ("tcp-write", Value::NativeFunc(net::tcp_write)),
-    ("tcp-write-line", Value::NativeFunc(net::tcp_write_line)),
-    ("tcp-close", Value::NativeFunc(net::tcp_close)),
-    (
-        "string-byte-length",
-        Value::NativeFunc(net::string_byte_length),
-    ),
-    ("write-file", Value::NativeFunc(io::write_file)),
-    ("json-parse", Value::NativeFunc(json::parse)),
-    ("json-stringify", Value::NativeFunc(json::stringify)),
-];
+type Native = fn(&[Value]) -> futures::future::LocalBoxFuture<'static, Result<Value, String>>;
+
+// Derive the original bindings from install once. Keep only function pointers
+// here, since a general Value can hold a thread-local Lisp environment.
+pub(crate) static TRACKED_COMPILED_BUILTINS: std::sync::LazyLock<Vec<(&'static str, Native)>> =
+    std::sync::LazyLock::new(|| {
+        let mut env = Environment::new(None);
+        install(&mut env);
+        dlisp_runtime::builtin_values::names()
+            .map(|name| {
+                let Some(Value::NativeFunc(f)) = env.get(name) else {
+                    panic!("missing builtin {name}");
+                };
+                (name, f)
+            })
+            .collect()
+    });
 
 /// Registers every builtin function into `env` under its source-level name.
 ///

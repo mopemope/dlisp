@@ -35,6 +35,10 @@ impl JIT {
 
         // Register runtime symbols directly so tests and the CLI see the same ABI.
         builder.symbol(
+            "dlisp_record_location",
+            dlisp_runtime::dlisp_record_location as *const u8,
+        );
+        builder.symbol(
             "dlisp_builtin_function",
             dlisp_runtime::dlisp_builtin_function as *const u8,
         );
@@ -654,8 +658,9 @@ impl JIT {
     pub(crate) fn local_task_fallback(
         &self,
         code: usize,
+        args: &[Value],
     ) -> Option<crate::interpreter::explanation::Fallback> {
-        self.script_io_bindings.local_task_fallback(code)
+        self.script_io_bindings.local_task_fallback(code, args)
     }
 
     pub(crate) fn has_compiled_binding(&self, name: &str, code: usize) -> bool {

@@ -16,7 +16,7 @@ pub fn module_forms(module: &str) -> Result<Vec<Value>, String> {
         .collect())
 }
 
-fn located_module_forms(module: &str) -> Result<Vec<LocatedForm>, String> {
+pub(crate) fn located_module_forms(module: &str) -> Result<Vec<LocatedForm>, String> {
     let source = dlisp_stdlib::get_module(module).ok_or_else(|| {
         let available = dlisp_stdlib::module_names().join(", ");
         format!(
@@ -74,7 +74,7 @@ pub fn file_module_forms(
     ))
 }
 
-fn located_file_module_forms(
+pub(crate) fn located_file_module_forms(
     module: &str,
     env: &Environment,
 ) -> Result<(PathBuf, String, Vec<LocatedForm>), String> {

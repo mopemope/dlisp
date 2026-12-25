@@ -27,12 +27,63 @@ macro_rules! unary {
     };
 }
 
+// Each adapter has the closure ABI (environment, evaluated rest list).
+// Validate the list before calling a fixed-arity runtime entry point.
+macro_rules! fixed {
+    ($name:literal, $handler:path, $error:literal $(, $arg:ident)*) => {
+        ($name, {
+            unsafe extern "C" fn apply(_: Ptr, args: Ptr) -> Ptr {
+                unsafe {
+                    $(let Some(($arg, args)) = list_cell(args) else {
+                        return raise_message(concat!($name, $error));
+                    };)*
+                    if list_cell(args).is_some() {
+                        return raise_message(concat!($name, $error));
+                    }
+                    $handler($($arg),*)
+                }
+            }
+            apply
+        })
+    };
+}
+
+macro_rules! variadic {
+    ($name:literal, $handler:path) => {
+        ($name, {
+            unsafe extern "C" fn apply(_: Ptr, args: Ptr) -> Ptr {
+                unsafe { $handler(args) }
+            }
+            apply
+        })
+    };
+}
+
+macro_rules! custom {
+    ($name:literal) => {
+        ($name, {
+            unsafe extern "C" fn apply(_: Ptr, args: Ptr) -> Ptr {
+                unsafe {
+                    let values = native_try!(collect_sequence(args)).unwrap_or_default();
+                    let result = dispatch($name, &values);
+                    std::hint::black_box(args);
+                    result
+                }
+            }
+            apply
+        })
+    };
+}
+
+pub mod extra;
+use extra::*;
+
 static FUNCTIONS: &[(&str, Entry)] = &[
     ("+", add),
     ("-", subtract),
     ("*", multiply),
     ("str", stringify),
-    ("zip", zip),
+    variadic!("zip", crate::dlisp_zip),
     ("list", list),
     ("vector", vector),
     ("append", append),
@@ -43,9 +94,249 @@ static FUNCTIONS: &[(&str, Entry)] = &[
     unary!("nil?", dlisp_nil_p),
     unary!("string?", dlisp_string_p),
     unary!("number?", dlisp_number_p),
+    unary!("read-file", dlisp_read_file),
+    variadic!("read-line", crate::dlisp_read_line),
+    variadic!("read-stdin", crate::dlisp_read_stdin),
+    variadic!("tcp-listen", crate::dlisp_tcp_listen),
+    variadic!("tcp-local-addr", crate::dlisp_tcp_local_addr),
+    variadic!("tcp-accept", crate::dlisp_tcp_accept),
+    variadic!("tcp-read-line", crate::dlisp_tcp_read_line),
+    variadic!("http-negotiate", crate::dlisp_http_negotiate),
+    variadic!("http2-next", crate::dlisp_http2_next),
+    variadic!("http3-listen", crate::dlisp_http3_listen),
+    variadic!("http-settings", crate::dlisp_http_settings),
+    variadic!("http-pool", crate::dlisp_http_pool),
+    variadic!("http-cancel", crate::dlisp_http_cancel),
+    variadic!("http-timeouts", crate::dlisp_http_timeouts),
+    variadic!("http-draining", crate::dlisp_http_draining),
+    variadic!("http-shutdown", crate::dlisp_http_shutdown),
+    variadic!("http-alt-svc", crate::dlisp_http_alt_svc),
+    variadic!("https-listen", crate::dlisp_https_listen),
+    variadic!("http-stream-open", crate::dlisp_http_stream_open),
+    variadic!("websocket-write-part", crate::dlisp_websocket_write_part),
+    variadic!("websocket-read-part", crate::dlisp_websocket_read_part),
+    variadic!("http-stream-write", crate::dlisp_http_stream_write),
+    variadic!("websocket-write", crate::dlisp_websocket_write),
+    variadic!("websocket-read", crate::dlisp_websocket_read),
+    variadic!("websocket-open", crate::dlisp_websocket_open),
+    variadic!("http-body-next", crate::dlisp_http_body_next),
+    variadic!("http-body-open", crate::dlisp_http_body_open),
+    variadic!("http2-reply", crate::dlisp_http2_reply),
+    variadic!("tls-listen", crate::dlisp_tls_listen),
+    variadic!("http-read-line", crate::dlisp_http_read_line),
+    variadic!("http-read-chunks", crate::dlisp_http_read_chunks),
+    variadic!("http-write-chunk", crate::dlisp_http_write_chunk),
+    variadic!("tcp-read-bytes", crate::dlisp_tcp_read_bytes),
+    variadic!("tcp-write-bytes", crate::dlisp_tcp_write_bytes),
+    variadic!("tcp-write", crate::dlisp_tcp_write),
+    variadic!("tcp-write-line", crate::dlisp_tcp_write_line),
+    variadic!("tcp-close", crate::dlisp_tcp_close),
+    variadic!("string-byte-length", crate::dlisp_string_byte_length),
+    variadic!("write-file", crate::dlisp_write_file),
+    fixed!(
+        "cons",
+        crate::dlisp_cons,
+        " requires exactly 2 arguments",
+        x,
+        y
+    ),
+    fixed!(">", crate::dlisp_gt, " requires exactly 2 arguments", x, y),
+    fixed!("<", crate::dlisp_lt, " requires exactly 2 arguments", x, y),
+    fixed!("=", crate::dlisp_eq, " requires exactly 2 arguments", x, y),
+    fixed!(
+        "nth",
+        crate::dlisp_vector_get,
+        " requires exactly 2 arguments",
+        x,
+        y
+    ),
+    unary!("keys", dlisp_keys),
+    variadic!("vals", crate::dlisp_vals),
+    variadic!("contains?", crate::dlisp_contains),
+    variadic!("dissoc", crate::dlisp_dissoc),
+    variadic!("merge", crate::dlisp_merge),
+    variadic!("select-keys", crate::dlisp_select_keys),
+    fixed!("%", crate::dlisp_mod, " requires exactly 2 arguments", x, y),
+    fixed!(
+        ">=",
+        crate::dlisp_gte,
+        " requires exactly 2 arguments",
+        x,
+        y
+    ),
+    fixed!(
+        "<=",
+        crate::dlisp_lte,
+        " requires exactly 2 arguments",
+        x,
+        y
+    ),
+    fixed!(
+        "/=",
+        crate::dlisp_neq,
+        " requires exactly 2 arguments",
+        x,
+        y
+    ),
+    unary!("string-length", dlisp_string_length),
+    unary!("list?", dlisp_list_p),
+    unary!("symbol?", dlisp_symbol_p),
+    unary!("keyword?", dlisp_keyword_p),
+    unary!("map?", dlisp_map_p),
+    unary!("vector?", dlisp_vector_p),
+    unary!("error?", dlisp_error_p),
+    custom!("error-value"),
+    fixed!(
+        "file-exists?",
+        crate::io::dlisp_file_exists,
+        " requires exactly 1 argument",
+        x
+    ),
+    fixed!(
+        "is-dir?",
+        crate::io::dlisp_is_dir,
+        " requires exactly 1 argument",
+        x
+    ),
+    fixed!(
+        "is-file?",
+        crate::io::dlisp_is_file,
+        " requires exactly 1 argument",
+        x
+    ),
+    fixed!(
+        "list-dir",
+        crate::io::dlisp_list_dir,
+        " requires exactly 1 argument",
+        x
+    ),
+    fixed!(
+        "delete-file",
+        crate::io::dlisp_delete_file,
+        " requires exactly 1 argument",
+        x
+    ),
+    fixed!("cwd", crate::sys::dlisp_cwd, " requires no arguments"),
+    fixed!("args", crate::sys::dlisp_args, " requires no arguments"),
+    variadic!("script-args", crate::dlisp_script_args),
+    unary!("reverse", dlisp_reverse),
+    unary!("flatten", dlisp_flatten),
+    unary!("empty?", dlisp_is_empty),
+    fixed!(
+        "string-split",
+        crate::dlisp_string_split,
+        " requires exactly 2 arguments",
+        x,
+        y
+    ),
+    fixed!(
+        "string-replace",
+        crate::dlisp_string_replace,
+        " requires exactly 3 arguments",
+        x,
+        y,
+        z
+    ),
+    unary!("string-trim-left", dlisp_string_trim_left),
+    unary!("string-trim-right", dlisp_string_trim_right),
+    fixed!(
+        "string-starts-with?",
+        crate::dlisp_string_starts_with,
+        " requires exactly 2 arguments",
+        x,
+        y
+    ),
+    fixed!(
+        "string-ends-with?",
+        crate::dlisp_string_ends_with,
+        " requires exactly 2 arguments",
+        x,
+        y
+    ),
+    fixed!(
+        "string-contains?",
+        crate::dlisp_string_contains,
+        " requires exactly 2 arguments",
+        x,
+        y
+    ),
+    fixed!(
+        "string-index-of",
+        crate::dlisp_string_index_of,
+        " requires exactly 2 arguments",
+        x,
+        y
+    ),
+    unary!("string->number", dlisp_string_to_number),
+    unary!("number->string", dlisp_number_to_string),
+    fixed!(
+        "char-at",
+        crate::dlisp_char_at,
+        " requires exactly 2 arguments",
+        x,
+        y
+    ),
+    fixed!("chan", crate::dlisp_chan_new, " requires no arguments"),
+    custom!("send"),
+    custom!("recv"),
+    custom!("try-recv"),
+    custom!("close"),
+    unary!("channel?", dlisp_channel_p),
+    unary!("atom", dlisp_atom_new),
+    custom!("deref"),
+    custom!("reset!"),
+    unary!("atom?", dlisp_atom_p),
+    custom!("sleep"),
+    custom!("print"),
+    custom!("car"),
+    custom!("cdr"),
+    custom!("not"),
+    custom!("/"),
+    custom!("conj"),
+    custom!("hash-map"),
+    custom!("assoc"),
+    custom!("get"),
+    custom!("string-append"),
+    custom!("substring"),
+    custom!("exit"),
+    variadic!("sh", crate::os::dlisp_sh),
+    custom!("last"),
+    custom!("butlast"),
+    custom!("take"),
+    custom!("drop"),
+    custom!("type-of"),
+    custom!("setenv"),
+    custom!("getenv"),
+    custom!("set-cwd"),
+    custom!("abs"),
+    custom!("pow"),
+    custom!("max"),
+    custom!("min"),
+    custom!("sort"),
+    custom!("format"),
+    custom!("gensym"),
+    custom!("print-str"),
+    custom!("println"),
+    custom!("eprintln"),
 ];
 
+const ALIASES: &[(&str, &str)] = &[
+    ("first", "car"),
+    ("rest", "cdr"),
+    ("mod", "%"),
+    ("exec", "sh"),
+];
+
+pub fn names() -> impl Iterator<Item = &'static str> {
+    FUNCTIONS
+        .iter()
+        .map(|f| f.0)
+        .chain(ALIASES.iter().map(|a| a.0))
+        .chain(["json-parse", "json-stringify"])
+}
+
 pub fn id(name: &str) -> Option<i64> {
+    let name = ALIASES.iter().find(|a| a.0 == name).map_or(name, |a| a.1);
     FUNCTIONS
         .iter()
         .position(|(n, _)| *n == name)
@@ -126,10 +417,6 @@ unsafe extern "C" fn stringify(_: Ptr, mut args: Ptr) -> Ptr {
         }
     }
     gc_string(&result)
-}
-
-unsafe extern "C" fn zip(_: Ptr, args: Ptr) -> Ptr {
-    unsafe { crate::dlisp_zip(args) }
 }
 
 unsafe extern "C" fn list(_: Ptr, args: Ptr) -> Ptr {

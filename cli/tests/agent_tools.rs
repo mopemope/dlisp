@@ -142,3 +142,214 @@ fn catalog_tracks_optional_results_and_parameters() {
         serde_json::json!(["f", "initial", "coll"])
     );
 }
+
+#[test]
+fn aot_reports_the_innermost_uncaught_expression_without_source_files() {
+    for release in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("start.lisp");
+        let lib = dir.path().join("lib.lisp");
+        let out = dir.path().join("app");
+        let source =
+            "(defun broken (x)\n  (try (throw :caught) (catch e nil))\n  (str \"日本\" (/ 1 x)))";
+        fs::write(&lib, source).unwrap();
+        fs::write(
+            &file,
+            "(require \"./lib.lisp\")\n(defun main () (broken 0))",
+        )
+        .unwrap();
+        let mut cmd = cargo_bin_cmd!("dlisp");
+        cmd.arg("compile");
+        if release {
+            cmd.arg("--release");
+        }
+        cmd.arg(&file).arg("-o").arg(&out).assert().success();
+        let path = lib.canonicalize().unwrap();
+        fs::remove_file(lib).unwrap();
+        fs::remove_file(file).unwrap();
+        let result = std::process::Command::new(&out)
+            .env("DLISP_DIAGNOSTICS", "json")
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        let report: Value = serde_json::from_slice(&result.stderr).unwrap();
+        let d = &report["diagnostics"][0];
+        assert_eq!(report["file"], path.to_str().unwrap());
+        assert_eq!(d["phase"], "aot");
+        assert_eq!(d["message"], "Division by zero");
+        assert_eq!(d["line"], 3);
+        assert_eq!(d["column"], 13);
+        let start = source.find("(/").unwrap();
+        assert_eq!(d["byte_start"], start);
+        assert_eq!(d["byte_end"], start + "(/ 1 x)".len());
+        let plain = std::process::Command::new(&out)
+            .env_remove("DLISP_DIAGNOSTICS")
+            .output()
+            .unwrap();
+        let msg = String::from_utf8_lossy(&plain.stderr);
+        assert!(
+            msg.contains("lib.lisp:3:13") && msg.contains("Division by zero"),
+            "{msg}"
+        );
+    }
+}
+
+#[test]
+fn aot_reports_top_level_import_and_callback_locations() {
+    let dir = TempDir::new().unwrap();
+    let lib = dir.path().join("module.lisp");
+    fs::write(&lib, "(defun fail ()\n  (throw :imported))\n(defun ident (x) x)\n(defun nested () (ident\n    (/ 1 0)))\n(export fail nested)").unwrap();
+    let file = dir.path().join("test.lisp");
+    let bin = dir.path().join("run");
+    for (body, path, line, col, message) in [
+        (
+            "(import \"./module.lisp\" :as m)\n(m/nested)",
+            &lib,
+            5,
+            5,
+            "Division by zero",
+        ),
+        (
+            "(defmacro bad () '[(throw :oops)])\n(bad)",
+            &file,
+            2,
+            1,
+            ":oops",
+        ),
+        (
+            "(defmacro bad () '(defun main () (throw :oops)))\n(bad)",
+            &file,
+            2,
+            1,
+            ":oops",
+        ),
+        (
+            "\n(progn (try (throw :caught) (catch e nil))\n  (throw :outer))",
+            &file,
+            3,
+            3,
+            ":outer",
+        ),
+        (
+            "(import \"./module.lisp\" :as m)\n(m/fail)",
+            &lib,
+            2,
+            3,
+            ":imported",
+        ),
+        (
+            "(defun main ()\n  (map (lambda (x)\n         (throw x)) [:callback]))",
+            &file,
+            3,
+            10,
+            ":callback",
+        ),
+        (
+            "(defun main ()\n (try (throw :caught) (catch e\n  (throw :again))))",
+            &file,
+            3,
+            3,
+            ":again",
+        ),
+        (
+            "(defun main ()\n  (if false (/ 1 0)\n    (/ 1 0)))",
+            &file,
+            3,
+            5,
+            "Division by zero",
+        ),
+        (
+            "(defun main ()\n  (apply / [1 0]))",
+            &file,
+            2,
+            3,
+            "Division by zero",
+        ),
+    ] {
+        fs::write(&file, body).unwrap();
+        cargo_bin_cmd!("dlisp")
+            .arg("compile")
+            .arg(&file)
+            .arg("-o")
+            .arg(&bin)
+            .assert()
+            .success();
+        let output = std::process::Command::new(&bin)
+            .env("DLISP_DIAGNOSTICS", "json")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{body}");
+        let report: Value = serde_json::from_slice(&output.stderr).unwrap();
+        let d = &report["diagnostics"][0];
+        assert_eq!(report["file"], path.to_str().unwrap(), "{body}");
+        assert_eq!(d["message"], message, "{body}");
+        assert_eq!(d["line"], line, "{body}");
+        assert_eq!(d["column"], col, "{body}");
+    }
+}
+
+#[test]
+fn catalog_builtin_values_compile_together() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("catalog.lisp");
+    let bin = dir.path().join("run");
+    let output = cargo_bin_cmd!("dlisp").arg("--api").output().unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let names: Vec<_> = report["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["kind"] == "builtin")
+        .map(|f| {
+            assert_eq!(f["compiled_function_value"], true, "{f}");
+            f["name"].as_str().unwrap()
+        })
+        .collect();
+    assert!(names.len() >= 147);
+    fs::write(
+        &file,
+        format!(
+            "(defun main () (print (every (lambda (x) (= (type-of x) \"function\")) [{}])))",
+            names.join(" ")
+        ),
+    )
+    .unwrap();
+    cargo_bin_cmd!("dlisp")
+        .arg("--explain-jit")
+        .arg(&file)
+        .assert()
+        .success()
+        .stdout("true\n")
+        .stderr("JIT main: compiled\n");
+    cargo_bin_cmd!("dlisp")
+        .arg("compile")
+        .arg("--release")
+        .arg(&file)
+        .arg("-o")
+        .arg(&bin)
+        .assert()
+        .success();
+    let output = std::process::Command::new(bin).output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"true\n");
+}
+
+#[test]
+fn direct_call_support_is_consistent_in_nested_lambdas() {
+    let dir = TempDir::new().unwrap();
+    let src = dir.path().join("call.lisp");
+    for expr in ["(abs -1)", "(map (lambda (x) (abs x)) [-1])"] {
+        fs::write(&src, format!("(defun main () (print {expr}))")).unwrap();
+        let output = cargo_bin_cmd!("dlisp")
+            .current_dir(dir.path())
+            .arg("compile")
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{expr}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("'abs' has no codegen lowering"),
+            "{output:?}"
+        );
+    }
+}

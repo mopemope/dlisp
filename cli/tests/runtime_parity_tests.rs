@@ -477,6 +477,16 @@ fn spawn_receives_each_iterations_argument_value() {
 }
 
 #[test]
+fn spawn_accepts_builtin_values_without_direct_lowering() {
+    run_case_in_modes(
+        "(spawn abs -1) (print 42)",
+        "42\n",
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
 fn spawn_propagates_errors_before_starting_a_task() {
     run_case_in_modes(
         r#"(try (spawn (throw "callee")) (catch e (print (error-value e))))
@@ -895,7 +905,7 @@ fn script_io_waits_for_stdin_without_blocking_local_tasks() {
 #[cfg(unix)]
 #[test]
 fn script_io_fifo_read_allows_local_writer_to_run() {
-    for reader in ["load-fifo", "indirect"] {
+    for reader in ["load-fifo", "indirect", "through read-file"] {
         let dir = TempDir::new().unwrap();
         assert!(ProcessCommand::new("mkfifo")
             .arg(dir.path().join("fifo"))
@@ -909,6 +919,7 @@ fn script_io_fifo_read_allows_local_writer_to_run() {
                 r#"
            (defun load-fifo (path) (read-file path))
            (defun indirect (path) (load-fifo path))
+           (defun through (f path) (f path))
            (defun writer () (write-file "fifo" "ready"))
            (spawn writer)
            (print ({reader} "fifo"))"#
@@ -3493,6 +3504,74 @@ fn agent_apply_propagates_reverse_type_errors() {
     run_case_in_modes(
         "(print (try (apply (lambda (x) (reverse x)) [2]) (catch e (error-value e))))",
         "reverse requires a list or vector\n",
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn builtin_values_in_compiled_callbacks() {
+    run_case_in_modes(
+        r#"(print (map abs [-1 0 2]))
+           (print (filter vector? [1 [2] nil]))
+           (print (reduce max 0 [3 7 2]))
+           (print (map first '((1 2) (3))))
+           (print (sort-by string-length ["abc" "x"]))
+           (print (apply / [24 3 2]))
+           (print (get (apply assoc nil [:a 3 :b 7]) :b))
+           (print (apply get [{:a 1} :x 99]))
+           (print (apply conj [[] 1 2]))
+           (print (apply format ["{}-{}" :ok 9]))
+           (print (apply substring ["日本語" 1 3]))
+           (print (let ((f pow)) (f 2 10)))
+           (print (apply sort [[3 1 2]]))
+           (print (apply not [false]))
+           (print (apply < [1 2]))
+           (print (get (hash-map first true) car))
+           (print (try (apply take [-1 [1]]) (catch e (error? e))))
+           (print (try (map last [42]) (catch e (error? e))))
+           (print (try (apply / [1 0]) (catch e (error-value e))))"#,
+        "[1 0 2]\n[[2]]\n7\n(1 3)\n[x abc]\n4\n7\n99\n[1 2]\n:ok-9\n本語\n1024\n[1 2 3]\ntrue\ntrue\ntrue\ntrue\ntrue\nDivision by zero\n",
+        0, &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn empty_predicate_errors_are_catchable_as_values_and_calls() {
+    run_case_in_modes(
+        "(print (try (map empty? [1]) (catch e (error-value e))))
+         (print (try (empty? 42) (catch e (error-value e))))",
+        &"empty? requires a collection or string\n".repeat(2),
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn builtin_values_validate_handles_and_directory_errors() {
+    run_case_in_modes(
+        r#"(print [(try (apply send [1 2]) (catch e :send))
+                 (try (apply recv [1]) (catch e :recv))
+                 (try (apply try-recv [1]) (catch e :try-recv))
+                 (try (apply close [1]) (catch e :close))
+                 (try (apply deref [1]) (catch e :deref))
+                 (try (apply reset! [1 2]) (catch e :reset))
+                 (try (apply error-value [1]) (catch e :err))
+                 (try (apply set-cwd ["data"]) (catch e :cwd))])"#,
+        "[:send :recv :try-recv :close :deref :reset :err :cwd]\n",
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn builtin_callbacks_preserve_local_shadowing_and_sort_order() {
+    run_case_in_modes(
+        r#"(print (let ((abs abs)) (abs -3)))
+           (print (map (lambda (abs) (abs -5)) [abs]))
+           (print (apply sort [[2 11 "15"]]))
+           (print (apply sort [[9007199254740993 9007199254740992.0]]))"#,
+        "3\n[5]\n[11 15 2]\n[9007199254740992 9007199254740993]\n",
         0,
         &["interpreter", "checked-jit", "aot", "aot-release"],
     );

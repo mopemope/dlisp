@@ -144,11 +144,12 @@
 - `(count xs)` は List / Vector の要素数、Map のキー数、文字列の文字数（`string-length` と同じ Unicode スカラー値の数）を返す。`nil` は 0。それ以外の型は `try` で捕捉できるエラーになる
 - `(zip xs ...)` は各列の同じ位置の要素を引数順にまとめた List の List を返す。List / Vector / `nil` を混在でき、最短の列で終わる。引数なし、空の列、`nil` を含む場合は空 List。型はすべての列について検査する
 - `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`, `map-indexed`, `update`, `map-keys`, `map-vals` は全経路で利用できる特殊形式。コールバックを実際に呼び出すときに引数の数を検査し、`&rest` に残りを渡す。コールバックの引数個数の不一致、数値比較の型エラー、`throw` は処理を直ちに中断し、`try` で捕捉できる
+- `sort` は全要素が数値なら数値順（NaN はエラー）、他の型を含む場合は全要素の表示文字列順で安定ソートする。例は `(apply sort [[2 11 "15"]])`。
 - `(sort-by key-fn xs)` は元の順に各要素のキーを一度だけ計算し、昇順に安定ソートする。キーは数値同士または文字列同士。混在や非対応のキー、NaN は捕捉可能なエラー。List / Vector の種類を保ち、`nil` には `nil` を返す
 - `(map-indexed f xs)` は 0 始まりの位置と要素を順にコールバックに渡す。List / Vector の種類を保ち、`nil` には `nil` を返す
 - `(map-keys f m)` と `(map-vals f m)` はキーまたは値をそれぞれ一度変換し、新しい Map を返す。`nil` には `nil` を返す。列挙順は未規定で、変換後のキーが衝突すると最後に処理した値が残る。どの値が残るかに依存しないこと
 - `(update m key f args...)` は元の Map を変えず、指定キーの値を `(f old args...)` の結果で置き換える。キーがなければ元の値は `nil`。第 1 引数が `nil` なら空 Map から始める。先頭 3 引数を左から一度ずつ評価して Map の型を検査し、成功した場合のみ追加引数を左から評価する
-- 組み込みの `list`, `vector`, `append`, `+`, `-`, `*`, `str`, `zip`, `count`, `nil?`, `number?`, `string?`, `string-upper`, `string-lower`, `string-trim`, `json-parse`, `json-stringify` は JIT / AOT でも関数値として参照できる。例は `(reduce + 0 [1 2 3])` と `(let ((f string-trim)) (f " hello "))`。それ以外の組み込みを渡すには、コンパイルに対応した呼び出しを `lambda` で包む
+- 登録済みのすべての組み込み関数は、interpreter / JIT / AOT で関数値として参照できる。例は `(map abs [-1 2])`、`(reduce max 0 [3 1])`、`(apply format ["{}" 42])`、`(let ((f pow)) (f 2 10))`。マクロや特殊形式は対象外。直接呼び出しのコンパイル対応は別に判定する。たとえば `abs` は関数値として渡せるが、`(abs x)` は直接のコード生成に未対応。
 - `(require "core")` で以下の関数も使える。列の処理は即時評価で、List / Vector / `nil` の種類を保つ
   - `(keep f xs)` は各要素を変換し、結果が `nil` のものだけを除く。`(keep-indexed f xs)` では元の列の 0 始まりの位置も第 1 引数に渡す。どちらも `false` と 0 を残す。`(remove pred xs)` は判定が真となった要素を除く
   - `(count-while pred xs)` は先頭から判定が真の間の要素数を返す。`(take-while pred xs)` はその範囲、`(drop-while pred xs)` は残り、`(split-with pred xs)` は両方を順に並べた Vector を返す。判定は最初に偽になる要素まで各一度。`nil` に対する分割結果は `[nil nil]`
@@ -163,7 +164,7 @@
 - `spawn` は別タスクで関数適用を走らせる。`(spawn f arg...)` は zero-arg thunk に lower される
 - channel: `(chan)` で作る unbounded FIFO。`(send ch v)` は `nil` を含む値を配送できれば `true`、closed なら `false` を返す(例外は投げない)。`(recv ch)` は値が来るまで待ち、closed + drained なら `nil`。`(try-recv ch)` は非ブロック。`(close ch)` は冪等
 - atom: `(atom v)` で作る可変参照セル。`(deref a)` で読み、`(reset! a v)` で書き換える(新しい値を返す)。同一ハンドルの `=` 比較は identity
-- channel / atom は interpreter、JIT、AOT の全経路で同一の意味論を持つ。`send` が `true` を返した値は必ずいずれかの `recv` で受け取れる。待機方法のみ経路差があり、interpreted コードは最大 1ms の timeout poll + yield、compiled コードは OS thread 上で block する。評価器のローカルタスクが並行しているとき、`recv` に到達し得る JIT 関数は本体の実行前に協調実行へ切り替える。別の関数にある送信側のタスクも実行できる
+- channel / atom は interpreter、JIT、AOT の全経路で同一の意味論を持つ。`send` が `true` を返した値は必ずいずれかの `recv` で受け取れる。待機方法のみ経路差があり、interpreted コードは最大 1ms の timeout poll + yield、compiled コードは OS thread 上で block する。評価器のローカルタスクが並行しているとき、`recv` に到達し得る JIT 関数は本体の実行前に協調実行へ切り替える。別の関数にある送信側のタスクも実行できる。このとき、関数値を取り出せる `deref` と `try-recv` も、実行前には値を確定できないため協調実行に切り替える
 - channel / atom オブジェクトは GC に対して process lifetime で pin される(大量生成は避けること)
 - compiled (AOT) `spawn` は、closure wrapper とその record も同様に process lifetime で pin する。
   spawn した closure を無限ループで大量生成すると registry が伸び続ける点は channel / atom と同じ
@@ -299,15 +300,16 @@
 
 `dlisp --api [NAME]` はスクリプトを実行せず、標準出力に `{"version":1,"functions":[...]}` を返す。登録された特殊形式・組み込みと公開標準ライブラリを名前順に列挙する。引数は完全一致で検索し、該当なしは空配列で終了コード 1。`-` から始まる名前は `--api=->` のようにシェルで引用する。
 
-各項目の `"name"`, `"kind"`, `"module"`, `"arguments"`, `"returns"`, `"example"` が契約を表す。引数の `[x]` は任意、`xs...` と `&rest xs` は残りの引数。module が非 null の場合は先に require する。例には外部の変数やファイルを前提にしたものがある。`"interpreter"`, `"jit"`, `"aot"` はその名前の対応可否で、マクロは展開後の式に依存する。`"top_level"` は定義・読み込み用の形式。`"compiled_function_value"` はコンパイル時にその名前を関数値として渡せるかを示す。個々の関数のコンパイル結果は `--explain-jit` で確認する。
+各項目の `"name"`, `"kind"`, `"module"`, `"arguments"`, `"returns"`, `"example"` が契約を表す。引数の `[x]` は任意、`xs...` と `&rest xs` は残りの引数。module が非 null の場合は先に require する。例には外部の変数やファイルを前提にしたものがある。`"interpreter"`, `"jit"`, `"aot"` は直接呼び出しの対応可否で、マクロは展開後の式に依存する。`"top_level"` は定義・読み込み用の形式。`"compiled_function_value"` はコンパイル時にその名前を関数値として渡せるかを示す。個々の関数のコンパイル結果は `--explain-jit` で確認する。
 
 ## 実行時の診断
 
 - `(require "core")` の `(error-data e)` は catch 変数から `:code`（既定 `:runtime-error`）、`:message`（既定は値を文字列化）、`:type`、`:value` を持つ Map を返す。投げた Map の `:code` と `:message` を優先し、元の値はそのまま保持する。エラー以外は nil
-- 環境変数 `DLISP_DIAGNOSTICS=json` を指定するとスクリプト実行、コンパイル、AOT 実行ファイルの未捕捉エラーを標準エラーに JSON 1 行で報告する。終了コードは 1。成功時は診断なし。アプリの出力はそのまま。構文検査と同じ `"version"`, `"file"`, `"diagnostics"` 形式で、先頭のエラーに `"phase"` を追加する。`"code"` は `"read_error"`, `"parse_error"`, `"compile_error"`, `"link_error"`, `"runtime_error"` のいずれか。位置や元のファイル名が不明な場合は null。AOT 実行時は `"phase"` が `"aot"` で位置は付かない。ユーザーコードが標準エラーに出す内容や別タスクの例外、OS による強制終了、従来のランタイムの abort、REPL とテストランナーは対象外。実行失敗時は `--explain-jit` の説明より JSON 診断を優先する
+- 環境変数 `DLISP_DIAGNOSTICS=json` を指定するとスクリプト実行、コンパイル、AOT 実行ファイルの未捕捉エラーを標準エラーに JSON 1 行で報告する。終了コードは 1。成功時は診断なし。アプリの出力はそのまま。構文検査と同じ `"version"`, `"file"`, `"diagnostics"` 形式で、先頭のエラーに `"phase"` を追加する。`"code"` は `"read_error"`, `"parse_error"`, `"compile_error"`, `"link_error"`, `"runtime_error"` のいずれか。位置や元のファイル名が不明な場合は null。AOT 実行時は `"phase"` が `"aot"` になる。ユーザーコードが標準エラーに出す内容や別タスクの例外、OS による強制終了、従来のランタイムの abort、REPL とテストランナーは対象外。実行失敗時は `--explain-jit` の説明より JSON 診断を優先する
 - スクリプトと REPL の未捕捉エラーは、判明した範囲でファイル名、1 起算の行・列、該当行とキャレットを標準エラー出力に表示する。列は Unicode スカラー値、キャレット位置は文字の表示幅で計算する。REPL は入力単位で行を数える
 - トップレベル式と、名前で直接呼び出した関数のインタプリタ実行では、元の定義と対応する本体の式を追跡する。`require` と `load` では読み込んだソースを使う。入れ子やマクロ展開で内側の位置が不明な場合は、追跡できた外側の式を示す
-- JIT 内の失敗は判明している呼出し境界までを示す。自動実行の main 関数などで位置が不明な場合や AOT 実行では位置を省略する。診断のために式を再実行しない。catch 節が受け取る値に位置は含めない
+- CLI が生成する AOT 実行ファイルは、未捕捉の例外が最初に伝わった最も内側の呼び出し式の位置を報告する。ファイル名、1 起算の行・Unicode スカラー値の列、0 起算の UTF-8 バイト範囲（終了位置を含まない）をコンパイル時に記録する。テキスト表示はファイル名と行・列、JSON にはバイト範囲も含む。`require` と `import` の読み込み先は解決後のパス、同梱モジュールは `<stdlib:core>` などの名前で、元ファイルを実行時に読み直さない。展開で対応が失われた式は判明する外側の式を示す。catch 節で捕捉した位置は消去し、再送出では新しい `throw` の位置を使う。位置情報のない AST から生成した部分は位置を省略できる。
+- JIT 内の失敗は判明している呼出し境界までを示す。自動実行の main 関数などで位置が不明な場合は位置を省略する。診断のために式を再実行しない。catch 節が受け取る値に位置は含めない
 
 ## 構文検査
 - `dlisp --check FILE [--format text|json]` は指定した UTF-8 ファイルだけをパースする。マクロ展開、依存先の読み込み、評価、JIT、AOT は行わない。名前解決や型の正しさは保証しない
