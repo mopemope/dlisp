@@ -251,12 +251,27 @@ curl --http2 --cacert server-ca.pem --cert client.pem --key client.key https://l
 dlisp
 dlisp [--explain-jit] FILE [--] [ARG...]
 dlisp [--explain-jit] -- FILE [ARG...]
+dlisp --api [NAME]
 dlisp --check FILE [--modules] [--format text|json]
 dlisp --fmt FILE
 dlisp --fmt-check FILE
 dlisp --test FILE
 dlisp compile FILE [OPTIONS]
 ```
+
+Use `dlisp --api` for a JSON catalog or `dlisp --api reduce-kv` for one entry.
+Each entry includes arguments, return type, an example, module and compilation
+support. See [agent_tools.lisp](example-lisp/agent_tools.lisp) for a runnable pipeline.
+
+```sh
+dlisp --api sort-by
+DLISP_DIAGNOSTICS=json dlisp example-lisp/agent_tools.lisp
+dlisp compile example-lisp/agent_tools.lisp -o /tmp/agent-tools
+DLISP_DIAGNOSTICS=json /tmp/agent-tools
+```
+
+On failure the JSON diagnostic goes to stderr. Application stdout stays separate.
+See the [diagnostic contract](spec.md#実行時の診断).
 
 Run `dlisp --check report.lisp` to check the syntax of one UTF-8 file. It
 skips macro expansion, module loading, evaluation and compilation. It creates

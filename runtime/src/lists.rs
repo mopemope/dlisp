@@ -120,7 +120,7 @@ pub unsafe extern "C" fn dlisp_reverse(val: *mut DlispValue) -> *mut DlispValue 
         if val.is_null() || (*val).type_ == ValueType::Nil {
             return dlisp_make_nil();
         }
-        match (*val).type_ {
+        let result = match (*val).type_ {
             ValueType::List => {
                 let mut elems = list_to_vec(val).unwrap_or_default();
                 elems.reverse();
@@ -135,11 +135,10 @@ pub unsafe extern "C" fn dlisp_reverse(val: *mut DlispValue) -> *mut DlispValue 
                 }
                 rv
             }
-            _ => {
-                eprintln!("Type Error: reverse requires a list or vector");
-                std::process::abort();
-            }
-        }
+            _ => return crate::errors::raise_message("reverse requires a list or vector"),
+        };
+        std::hint::black_box(val);
+        result
     }
 }
 

@@ -46,8 +46,19 @@ extern "C" fn run_user_main_wrapper(_sb: *mut c_void, arg: *mut c_void) -> *mut 
         // process so compiled programs surface errors like the interpreter
         // does (which prints "Error in main:" and exits 1).
         if crate::errors::dlisp_thrown_pending() != 0 {
-            let _thrown = crate::errors::dlisp_take_thrown();
-            eprintln!("\x1b[31mError in main:\x1b[0m DLISP_THROW");
+            let thrown = crate::errors::dlisp_take_thrown();
+            if std::env::var_os("DLISP_DIAGNOSTICS").is_some_and(|v| v == "json") {
+                let message = crate::print::format_lisp_value(thrown);
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"version":1,"file":null,"diagnostics":[{
+                        "code":"runtime_error","phase":"aot","message":message,
+                        "line":null,"column":null,"byte_start":null,"byte_end":null
+                    }]})
+                );
+            } else {
+                eprintln!("\x1b[31mError in main:\x1b[0m DLISP_THROW");
+            }
             std::process::exit(1);
         }
         std::ptr::null_mut()

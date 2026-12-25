@@ -32,6 +32,9 @@ static FUNCTIONS: &[(&str, Entry)] = &[
     ("*", multiply),
     ("str", stringify),
     ("zip", zip),
+    ("list", list),
+    ("vector", vector),
+    ("append", append),
     unary!("count", dlisp_vector_count),
     unary!("string-upper", dlisp_string_upper),
     unary!("string-lower", dlisp_string_lower),
@@ -126,4 +129,44 @@ unsafe extern "C" fn stringify(_: Ptr, mut args: Ptr) -> Ptr {
 
 unsafe extern "C" fn zip(_: Ptr, args: Ptr) -> Ptr {
     unsafe { crate::dlisp_zip(args) }
+}
+
+unsafe extern "C" fn list(_: Ptr, args: Ptr) -> Ptr {
+    if unsafe { list_cell(args) }.is_none() {
+        crate::dlisp_make_empty_list()
+    } else {
+        args
+    }
+}
+
+unsafe extern "C" fn vector(_: Ptr, args: Ptr) -> Ptr {
+    unsafe {
+        let items = crate::lists::list_to_vec(args).unwrap_or_default();
+        let result = crate::dlisp_make_vector(items.len());
+        for item in items {
+            crate::dlisp_vector_push(result, item);
+        }
+        std::hint::black_box(args);
+        result
+    }
+}
+
+unsafe extern "C" fn append(_: Ptr, args: Ptr) -> Ptr {
+    unsafe {
+        let mut items = Vec::new();
+        let mut tail = args;
+        while let Some((value, rest)) = list_cell(tail) {
+            if (*value).type_ == crate::value::ValueType::Vector {
+                items.extend(crate::lists::vector_to_vec(value));
+            } else if let Some(values) = crate::lists::list_to_vec(value) {
+                items.extend(values);
+            } else {
+                return raise_message("append requires lists or vectors");
+            }
+            tail = rest;
+        }
+        let result = crate::lists::build_list(&items);
+        std::hint::black_box(args);
+        result
+    }
 }

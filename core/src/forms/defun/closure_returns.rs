@@ -421,6 +421,31 @@ impl Analysis<'_> {
         args.iter().map(|arg| self.binding(arg, bindings)).collect()
     }
 
+    // A helper can call one of its arguments with any other input. For apply,
+    // retain even the callback's own closure source: the spread tail may hold
+    // both values, or the callee may pass a new closure to a fixed callback.
+    fn forwarded_writes(
+        &mut self,
+        arguments: &[ClosureInfo],
+        spread: bool,
+        bindings: &mut Bindings<'_>,
+    ) {
+        for (i, arg) in arguments.iter().enumerate() {
+            if arg.writes.is_empty() {
+                continue;
+            }
+            let mut callback = arg.clone();
+            callback.signature = None;
+            if spread {
+                self.apply_writes(&callback, arguments, bindings);
+            } else {
+                let mut inputs = arguments.to_vec();
+                inputs.remove(i);
+                self.apply_writes(&callback, &inputs, bindings);
+            }
+        }
+    }
+
     fn apply_writes(
         &mut self,
         binding: &ClosureInfo,
@@ -800,8 +825,8 @@ impl Analysis<'_> {
                         }
                         Sources::new()
                     }
-                    "map-indexed" | "map-keys" | "map-vals" | "update" | "map" | "filter"
-                    | "reduce" | "find" | "some" | "every" | "for-each" => {
+                    "apply" | "sort-by" | "map-indexed" | "map-keys" | "map-vals" | "update"
+                    | "map" | "filter" | "reduce" | "find" | "some" | "every" | "for-each" => {
                         let mut inputs = self.arguments(args, bindings);
                         let index = if op == "update" { 2 } else { 0 };
                         if inputs.len() <= index {
@@ -811,7 +836,21 @@ impl Analysis<'_> {
                         // The output can retain keys, values or callback arguments.
                         let mut result: Sources =
                             inputs.iter().flat_map(|arg| &arg.value).copied().collect();
-                        if op == "map-indexed" {
+                        if op == "apply" {
+                            self.forwarded_writes(&inputs, true, bindings);
+                            // Any element of the spread sequence may supply a fixed or rest argument.
+                            if let (Some(signature), Some(tail)) =
+                                (&callback.signature, inputs.last().cloned())
+                            {
+                                let count = signature.fixed_args
+                                    + usize::from(
+                                        signature.parameters.len() > signature.fixed_args,
+                                    );
+                                if inputs.len() < count {
+                                    inputs.resize(count, tail);
+                                }
+                            }
+                        } else if op == "map-indexed" {
                             inputs.insert(0, ClosureInfo::default());
                         } else if op == "update" {
                             // The old value comes from the map, not the key.
@@ -827,7 +866,7 @@ impl Analysis<'_> {
                         };
                         match op.as_str() {
                             "every" | "for-each" => Sources::new(),
-                            "filter" | "find" => result,
+                            "filter" | "find" | "sort-by" => result,
                             _ => {
                                 result.extend(mapped);
                                 result
@@ -859,19 +898,7 @@ impl Analysis<'_> {
                     }
                 };
                 if let Some((signature, arguments)) = signature.zip(arguments) {
-                    // A named helper may invoke a callback with values from
-                    // any of its inputs. Propagate captured assignments even
-                    // when the helper's return value is discarded.
-                    for (i, arg) in arguments.iter().enumerate() {
-                        if arg.writes.is_empty() {
-                            continue;
-                        }
-                        let mut callback = arg.clone();
-                        callback.signature = None;
-                        let mut inputs = arguments.clone();
-                        inputs.remove(i);
-                        self.apply_writes(&callback, &inputs, bindings);
-                    }
+                    self.forwarded_writes(&arguments, false, bindings);
                     result.extend(self.call(signature, &arguments));
                 }
                 result

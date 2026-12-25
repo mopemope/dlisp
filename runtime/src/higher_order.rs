@@ -366,3 +366,104 @@ pub unsafe extern "C" fn dlisp_for_each(
         dlisp_make_nil()
     }
 }
+
+/// # Safety
+/// `args` is a proper list of evaluated values, including the callable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_apply(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe {
+        let values = list_to_vec(args).unwrap_or_default();
+        let [function, prefix @ .., tail] = values.as_slice() else {
+            return raise_message(
+                "apply requires at least 2 arguments (function and a list of arguments)",
+            );
+        };
+        let Some(spread) = collection_to_elems(*tail) else {
+            return raise_message("apply requires the last argument to be a list or vector");
+        };
+        let mut items = dlisp_make_nil();
+        for value in prefix.iter().chain(&spread).rev() {
+            items = crate::dlisp_make_cons(*value, items);
+        }
+        std::hint::black_box(args);
+        crate::dlisp_call_closure(*function, items, (prefix.len() + spread.len()) as i64)
+    }
+}
+
+/// Both evaluators decorate each item once, then use the same stable ordering.
+pub enum SortKey {
+    Integer(i64),
+    Float(f64),
+    Text(String),
+}
+
+pub const SORT_KEY_ERROR: &str =
+    "sort-by requires all keys to be numbers or all keys to be strings";
+
+pub fn sort_keyed<T>(items: &mut [(SortKey, T)]) -> Result<(), &'static str> {
+    use SortKey::{Float, Integer, Text};
+    let text = matches!(items.first(), Some((Text(_), _)));
+    if items
+        .iter()
+        .any(|(key, _)| matches!(key, Text(_)) != text || matches!(key,Float(x) if x.is_nan()))
+    {
+        return Err(SORT_KEY_ERROR);
+    }
+    // Avoid rounding adjacent large integers into a single f64 key.
+    fn mixed(i: i64, f: f64) -> std::cmp::Ordering {
+        (i as i128)
+            .cmp(&(f as i128))
+            .then_with(|| 0.0_f64.partial_cmp(&f.fract()).unwrap())
+    }
+    items.sort_by(|(a, _), (b, _)| match (a, b) {
+        (Text(x), Text(y)) => x.cmp(y),
+        (Integer(x), Integer(y)) => x.cmp(y),
+        (Float(x), Float(y)) => x.partial_cmp(y).unwrap(),
+        (Integer(x), Float(y)) => mixed(*x, *y),
+        (Float(x), Integer(y)) => mixed(*y, *x).reverse(),
+        _ => unreachable!(),
+    });
+    Ok(())
+}
+
+/// # Safety
+/// Both values must be valid runtime pointers. The callback takes one argument.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_sort_by(
+    func: *mut DlispValue,
+    coll: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe {
+        if coll.is_null() || (*coll).type_ == ValueType::Nil {
+            return dlisp_make_nil();
+        }
+        let Some(items) = collection_to_elems(coll) else {
+            return invalid_collection("sort-by", coll);
+        };
+        let mut keyed = Vec::with_capacity(items.len());
+        for item in items {
+            let key = call_callback(func, &[item]);
+            if is_throw_sentinel(key) {
+                return key;
+            }
+            let key = match (*key).type_ {
+                ValueType::Int => SortKey::Integer((*key).payload.int_val),
+                ValueType::Float => SortKey::Float((*key).payload.float_val),
+                ValueType::String => SortKey::Text(
+                    std::ffi::CStr::from_ptr((*key).payload.str_val)
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
+                _ => return raise_message(SORT_KEY_ERROR),
+            };
+            keyed.push((key, item));
+        }
+        if let Err(error) = sort_keyed(&mut keyed) {
+            return raise_message(error);
+        }
+        let sorted: Vec<_> = keyed.into_iter().map(|(_, item)| item).collect();
+        let result = build_collection((*coll).type_ == ValueType::Vector, &sorted);
+        std::hint::black_box(coll);
+        result
+    }
+}
