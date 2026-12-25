@@ -42,6 +42,10 @@ fn invoke(name: &'static str, args: &[Value]) -> LocalBoxFuture<'static, Result<
                 | "tcp-read-line"
                 | "http-negotiate"
                 | "http2-next"
+                | "http-stream-open"
+                | "websocket-write-part"
+                | "websocket-read-part"
+                | "http-stream-write"
                 | "websocket-write"
                 | "websocket-read"
                 | "websocket-open"
@@ -66,6 +70,11 @@ fn invoke(name: &'static str, args: &[Value]) -> LocalBoxFuture<'static, Result<
             Output::Int(n) => Value::Integer(n),
             Output::Text(s) => Value::String(s),
             Output::Bytes(data) => bytes(data),
+            Output::Part(kind, data, boundary) => Value::Vector(vec![
+                Value::String(kind.into()),
+                bytes(data),
+                Value::String(boundary.into()),
+            ]),
             Output::Request(req) => Value::Vector(vec![
                 Value::String(req.method),
                 Value::String(req.target),
@@ -119,6 +128,18 @@ pub fn websocket_read(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, S
 }
 pub fn websocket_write(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     invoke("websocket-write", args)
+}
+pub fn http_stream_write(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("http-stream-write", args)
+}
+pub fn websocket_read_part(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("websocket-read-part", args)
+}
+pub fn websocket_write_part(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("websocket-write-part", args)
+}
+pub fn http_stream_open(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("http-stream-open", args)
 }
 pub fn http2_next(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     invoke("http2-next", args)

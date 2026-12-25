@@ -108,6 +108,22 @@ ws.onopen = () => ws.send("こんにちは")
 ws.onmessage = event => { console.log(event.data); ws.close() }
 ```
 
+### 応答と WebSocket のストリーミング
+
+`GET /stream` は Lisp のコールバックからバイナリを順次送ります。HTTP/1.1 では chunked、HTTP/2 では DATA フレームを使います。
+
+```lisp
+(defun produce (out)
+  (http-stream-write out "begin")
+  (http-stream-write out [0 255])
+  (http-stream-write out "end"))
+
+(defun reply (request)
+  (http-stream-response 200 produce))
+```
+
+`/ws` はメッセージ単位、`/ws-stream` は最大 16 KiB ずつエコーします。1 MiB を超える場合は `/ws-stream` を使います。どちらも HTTP/1.1 Upgrade と、TLS 上の HTTP/2 拡張 CONNECT に対応します。接続方式はクライアントの対応状況に依存します。[サンプル](example-lisp/http_server.lisp)の `echo-parts` に分割転送の例があります。
+
 Ctrl-C で停止後、同じサンプルを AOT でも実行できます。アドレスを省略すると `127.0.0.1:8080` を使います。
 
 ```bash

@@ -195,21 +195,26 @@
 ### HTTP/2
 
 - `(http-serve-one listener handler)` は最初に `(http-negotiate client)` を呼ぶ。TLS の ALPN で h2 を優先し、HTTP/1.1 または ALPN なしなら `http/1.1` を選ぶ。平文は HTTP/1.1 のみ。TLS ハンドシェイクの期限は 5 秒。
-- HTTP/2 は接続ごとに同時 16 ストリーム、合計 100 件まで。常駐サーバー全体で HTTP/2 用の Lisp ワーカー 8 個を共有し、同じ接続のハンドラーも並列に実行する。応答順序はリクエスト順に依存しない。ストリームの入出力処理には 10 秒の期限があり、分割受信のデータをワーカーへ渡すたびに更新する。処理中のストリームがない状態が 10 秒続くと接続を閉じる。実行中の Lisp ハンドラーは中断しない。
+- HTTP/2 は接続ごとに同時 16 ストリーム、合計 100 件まで。常駐サーバー全体で HTTP/2 用の Lisp ワーカー 8 個を共有し、同じ接続のハンドラーも並列に実行する。応答順序はリクエスト順に依存しない。ストリームの入出力処理には 10 秒の期限があり、分割受信のデータをワーカーへ渡したときと DATA 送信が進んだときに更新する。処理中のストリームがない状態が 10 秒続くと接続を閉じる。実行中の Lisp ハンドラーは中断しない。
 - `(http2-next client)` は `[method target headers body]`、接続終了時は `nil` を返す。標準ライブラリは HTTP/1.1 と同じキーを持つリクエストマップを作る。`:authority` は `"host"` に対応する。ヘッダーリストの上限は 32768 バイト、通常のヘッダーは最大 64 行。複数の Cookie は受信順にセミコロンと空白で連結する。POST は Content-Length なしでも受信し、通常の本文は最大 65536 バイト。
 - `(http2-reply client status parts)` は直前に受け取ったストリームに応答する。第 3 引数は文字列やバイトベクターを並べたベクター。`(http-chunked-response status chunks)` の各要素も連結して DATA フレームで送る。Connection と Transfer-Encoding は送らない。
 - `(http2-next client "stream")` はストリーム専用ハンドルを返す。これを引数に `(http2-next stream)` で一度だけリクエストを取得し、`(http2-reply stream status parts)` で応答したら `(tcp-close stream)` で解放する。キャンセル済みならリクエストは nil。標準ライブラリがこの手順を管理する。
 
 ### 本文のストリーミング
 
-- `(http-serve-stream listener target handler)` はクエリ込みの target に完全一致する POST だけをストリーミングで扱う。ハンドラーは `:body` の代わりに `:body-stream` を受け取り、`(http-body-next stream)` を繰り返して最大 16384 バイトずつ整数ベクターで読む。正常終了は nil、途中切断や不正な形式はエラー。ハンドルはハンドラー内だけで使い、解放はサーバーに任せる。本文は最大 1 GiB。HTTP/1.1 のサイズ行合計にも同じ上限を適用する。
+- `(http-serve-stream listener target handler)` はクエリ込みの target に完全一致する POST だけをストリーミングで扱う。ハンドラーは `:body` の代わりに `:body-stream` を受け取り、`(http-body-next stream)` を繰り返して最大 16384 バイトずつ整数ベクターで読む。正常終了は nil、途中切断や不正な形式はエラー。ハンドルはハンドラーとその応答生成コールバック内だけで使い、解放はサーバーに任せる。本文は最大 1 GiB。HTTP/1.1 のサイズ行合計にも同じ上限を適用する。
 - HTTP/1.1 の `(http-body-open client framing)` は長さの整数または文字列 "chunked" を受け取る。`(http-body-next stream "status")` は読了時 200、未読ありなら 0、読み取り失敗なら 400。未読部分が残る接続は再利用しない。
-- HTTP/2 では `(http-negotiate client target)` で対象を指定し、専用ハンドルで受信する。ストリーミング時はリクエストベクターの本文欄が nil になり、ストリーム専用ハンドルから直接読める。応答本文は従来通りメモリ上で組み立てる。
+- HTTP/2 では `(http-negotiate client target)` で対象を指定し、専用ハンドルで受信する。ストリーミング時はリクエストベクターの本文欄が nil になり、ストリーム専用ハンドルから直接読める。通常の応答本文はメモリ上で組み立てる。
+- `(http-stream-response status producer)` を返すと、ヘッダー送信後に producer が出力ハンドルを受け取る。`(http-stream-write output data)` は UTF-8 文字列またはバイトベクターを application/octet-stream として順次送信する。空要素は無視する。HTTP/1.1 は chunked、HTTP/2 はフロー制御付きの DATA を使い、小さい書き込みはまとめることがある。送信先が遅い場合は書き込みが待機する。
+- HTTP/1.1 では標準ライブラリが専用の出力ハンドルを `(http-stream-open client)` で作成する。producer が正常に戻ると標準ライブラリが `(http-stream-write output)` で終端を送る。終端の再送は無視し、終端後のデータは拒否する。例外時は HTTP/1.1 の接続を閉じるか HTTP/2 の該当ストリームを中断する。出力ハンドルはコールバック内でのみ使う。HTTP/1.1 で応答開始時に未読の本文があるときは応答後に接続を閉じる。
 
 ### WebSocket
 
-- HTTP/1.1 GET のハンドラーから `(websocket-response callback)` を返すと、サーバーは Upgrade、Connection、バージョン 13 とキーを検証し、101 応答後に callback を WebSocket ハンドル付きで呼ぶ。無効な要求や HTTP/2 では 400。Origin の許可判定や認可はハンドラー側で行う。
-- `(websocket-open client key)` が接続を切り替える。`(websocket-read ws)` は文字列またはバイトベクターを返し、Close なら nil。`(websocket-write ws data)` は同じ型を送る。Ping に自動応答し、分割フレームは再構成する。メッセージは最大 1 MiB。NUL を含むデータにはバイナリを使う。読み書きは逐次処理で TCP の 5 秒タイムアウトが適用される。callback 終了時に接続を閉じる。TLS とクライアント証明書認証も利用できる。
+- HTTP/1.1 GET のハンドラーから `(websocket-response callback)` を返すと、サーバーは Upgrade、Connection、バージョン 13 とキーを検証し、101 応答後に callback を WebSocket ハンドル付きで呼ぶ。無効な要求には 400 を返す。Origin の許可判定や認可はハンドラー側で行う。
+- `(websocket-open client key)` が接続を切り替える。`(websocket-read ws)` は文字列またはバイトベクターを返し、Close なら nil。`(websocket-write ws data)` は同じ型を送る。Ping に自動応答し、分割フレームは再構成する。通常モードのメッセージは最大 1 MiB。NUL を含むデータにはバイナリを使う。読み書きは逐次処理で HTTP/1.1 では TCP の 5 秒タイムアウトが適用される。callback 終了時に接続を閉じる。TLS とクライアント証明書認証も利用できる。
+- HTTP/2 では RFC 8441 の拡張 CONNECT を有効にする。メソッドは CONNECT、プロトコルは websocket、スキームは https、バージョンは 13。ハンドラーには `:method` が "CONNECT" の要求を渡す。許可時は 200 を返し、該当ストリームの DATA で WebSocket フレームを転送する。HTTP/1.1 用のキーは使わない。専用ハンドルを使わない従来の `(http2-next client)` は拡張 CONNECT だけに 400 を返し、次の要求を待つ。接続中は HTTP/2 ワーカーを 1 個使用する。
+- `(websocket-stream-response callback)` は分割モードを選ぶ。`(websocket-read-part ws)` は `[kind bytes boundary]` を返す。種別は "text" または "binary"、本文は最大 16384 バイトの整数ベクター、境界は "more" または "final"。Close は nil。単一フレームも分割し、1 メッセージの上限は 1 GiB。UTF-8 の文字境界をまたぐことがある。テキストは逐次検証するので、最後まで正常に受信したことは "final" で確認する。
+- `(websocket-write-part ws kind bytes boundary)` も同じ形式で、最終部分まで同じ種別を指定する。通常モードと分割モードは混在できない。低水準の `(websocket-open client key "parts")` は分割モード用で、HTTP/2 では専用ハンドルと空文字列を渡す。
 
 ## JSON
 

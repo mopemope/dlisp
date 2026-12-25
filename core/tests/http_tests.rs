@@ -38,6 +38,13 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
             "http-parse-length",
             "http-request",
             "http-framing",
+            "http-send-buffered",
+            "http-produce",
+            "http-stream-response",
+            "send-parts",
+            "http-websocket",
+            "websocket-stream-response",
+            "echo-parts",
             "websocket-response",
             "http-upgrade",
             "echo-messages",
@@ -167,6 +174,68 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
             "{messages:?}"
         );
 
+        // A UTF-8 scalar split across fragments, with a Ping between.
+        let mut pieces = std::net::TcpStream::connect(&addr).unwrap();
+        pieces
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut frames=b"GET /ws-stream HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n".to_vec();
+        frames.extend([
+            1,
+            129,
+            1,
+            2,
+            3,
+            4,
+            0xe7 ^ 1,
+            137,
+            129,
+            5,
+            6,
+            7,
+            8,
+            b'x' ^ 5,
+            128,
+            130,
+            9,
+            10,
+            11,
+            12,
+            0x8c ^ 9,
+            0xab ^ 10,
+            136,
+            128,
+            1,
+            2,
+            3,
+            4,
+        ]);
+        pieces.write_all(&frames).unwrap();
+        interpreter
+            .eval(eval("(http-serve-one listener route)"), &mut env)
+            .await
+            .unwrap();
+        let mut reply = Vec::new();
+        pieces.read_to_end(&mut reply).unwrap();
+        assert!(
+            reply.ends_with(b"\x01\x01\xe7\x8a\x01x\x80\x02\x8c\xab\x88\x00"),
+            "{reply:?}"
+        );
+
+        let mut streamed = std::net::TcpStream::connect(&addr).unwrap();
+        streamed
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        streamed
+            .write_all(b"GET /stream HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        interpreter
+            .eval(eval("(http-serve-one listener route)"), &mut env)
+            .await
+            .unwrap();
+        let mut reply = Vec::new();
+        streamed.read_to_end(&mut reply).unwrap();
+        assert!(reply.ends_with(b"2\r\n\x00\xff\r\n3\r\nend\r\n0\r\n\r\n"));
         interpreter
             .eval(eval("(tcp-close listener)"), &mut env)
             .await

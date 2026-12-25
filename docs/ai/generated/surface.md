@@ -99,6 +99,8 @@
 - `http-negotiate`
 - `http-read-chunks`
 - `http-read-line`
+- `http-stream-open`
+- `http-stream-write`
 - `http-write-chunk`
 - `http2-next`
 - `http2-reply`
@@ -178,6 +180,8 @@
 - `vector?`
 - `websocket-open`
 - `websocket-read`
+- `websocket-read-part`
 - `websocket-write`
+- `websocket-write-part`
 - `write-file`
 - `zip`
