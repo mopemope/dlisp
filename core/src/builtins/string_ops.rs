@@ -109,10 +109,12 @@ pub fn string_split(
             _ => return Err("string-split second arg must be a string".to_string()),
         };
 
-        let parts = s
-            .split(&sep)
-            .map(|part| Value::String(part.to_string()))
-            .collect::<Vec<_>>();
+        let mut parts = Vec::new();
+        let mut ticks = 0;
+        for part in s.split(&sep) {
+            dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
+            parts.push(Value::String(part.to_string()));
+        }
         Ok(Value::List(parts))
     })
 }
@@ -140,7 +142,9 @@ pub fn string_replace(
             _ => return Err("string-replace third arg must be a string".to_string()),
         };
 
-        Ok(Value::String(s.replace(&from, &to)))
+        Ok(Value::String(dlisp_runtime::strings::replace(
+            &s, &from, &to,
+        )?))
     })
 }
 

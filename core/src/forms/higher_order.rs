@@ -6,6 +6,16 @@ use futures::future::LocalBoxFuture;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+// Compiled callbacks run after the input was collected, which checks
+// cancellation for each full batch. Match that first check even when
+// some/every/find could short-circuit on the first element.
+fn check_input(len: usize) -> Result<(), String> {
+    if len >= 256 {
+        dlisp_runtime::http_cancel::check()?;
+    }
+    Ok(())
+}
+
 pub fn map_form<'a>(
     interpreter: &'a mut Interpreter,
     args: &'a [Value],
@@ -24,7 +34,10 @@ pub fn map_form<'a>(
         match list_val {
             Value::List(list) => {
                 let mut result = Vec::with_capacity(list.len());
+                check_input(list.len())?;
+                let mut ticks = 0;
                 for item in list {
+                    dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
                     let val = interpreter.apply(func.clone(), vec![item], env).await?;
                     result.push(val);
                 }
@@ -32,7 +45,10 @@ pub fn map_form<'a>(
             }
             Value::Vector(list) => {
                 let mut result = Vec::with_capacity(list.len());
+                check_input(list.len())?;
+                let mut ticks = 0;
                 for item in list {
+                    dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
                     let val = interpreter.apply(func.clone(), vec![item], env).await?;
                     result.push(val);
                 }
@@ -66,7 +82,10 @@ pub fn filter_form<'a>(
         match list_val {
             Value::List(list) => {
                 let mut result = Vec::with_capacity(list.len());
+                check_input(list.len())?;
+                let mut ticks = 0;
                 for item in list {
+                    dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
                     let val = interpreter
                         .apply(func.clone(), vec![item.clone()], env)
                         .await?;
@@ -78,7 +97,10 @@ pub fn filter_form<'a>(
             }
             Value::Vector(list) => {
                 let mut result = Vec::with_capacity(list.len());
+                check_input(list.len())?;
+                let mut ticks = 0;
                 for item in list {
+                    dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
                     let val = interpreter
                         .apply(func.clone(), vec![item.clone()], env)
                         .await?;
@@ -118,7 +140,10 @@ pub fn reduce_form<'a>(
 
         match list_val {
             Value::List(list) | Value::Vector(list) => {
+                check_input(list.len())?;
+                let mut ticks = 0;
                 for item in list {
+                    dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
                     acc = interpreter
                         .apply(func.clone(), vec![acc, item], env)
                         .await?;
@@ -152,7 +177,10 @@ pub fn some_form<'a>(
 
         match list_val {
             Value::List(list) | Value::Vector(list) => {
+                check_input(list.len())?;
+                let mut ticks = 0;
                 for item in list {
+                    dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
                     let val = interpreter.apply(func.clone(), vec![item], env).await?;
                     if val.is_truthy() {
                         return Ok(Some(val));
@@ -187,7 +215,10 @@ pub fn every_form<'a>(
 
         match list_val {
             Value::List(list) | Value::Vector(list) => {
+                check_input(list.len())?;
+                let mut ticks = 0;
                 for item in list {
+                    dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
                     let val = interpreter.apply(func.clone(), vec![item], env).await?;
                     if !val.is_truthy() {
                         return Ok(Some(Value::Bool(false)));
@@ -222,7 +253,10 @@ pub fn find_form<'a>(
 
         match list_val {
             Value::List(list) | Value::Vector(list) => {
+                check_input(list.len())?;
+                let mut ticks = 0;
                 for item in list {
+                    dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
                     let val = interpreter
                         .apply(func.clone(), vec![item.clone()], env)
                         .await?;
@@ -261,7 +295,10 @@ pub fn for_each_form<'a>(
 
         match list_val {
             Value::List(list) | Value::Vector(list) => {
+                check_input(list.len())?;
+                let mut ticks = 0;
                 for item in list {
+                    dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
                     interpreter.apply(func.clone(), vec![item], env).await?;
                 }
                 Ok(Some(Value::Nil))
@@ -294,7 +331,10 @@ pub fn map_indexed_form<'a>(
         match list_val {
             Value::List(list) => {
                 let mut result = Vec::with_capacity(list.len());
+                check_input(list.len())?;
+                let mut ticks = 0;
                 for (i, item) in list.into_iter().enumerate() {
+                    dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
                     let val = interpreter
                         .apply(func.clone(), vec![Value::Integer(i as i64), item], env)
                         .await?;
@@ -304,7 +344,10 @@ pub fn map_indexed_form<'a>(
             }
             Value::Vector(list) => {
                 let mut result = Vec::with_capacity(list.len());
+                check_input(list.len())?;
+                let mut ticks = 0;
                 for (i, item) in list.into_iter().enumerate() {
+                    dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
                     let val = interpreter
                         .apply(func.clone(), vec![Value::Integer(i as i64), item], env)
                         .await?;
@@ -397,7 +440,9 @@ pub fn map_keys_form<'a>(
         match map_val {
             Value::Map(m) => {
                 let mut new_m = std::collections::HashMap::new();
+                let mut ticks = 0;
                 for (k, v) in m {
+                    dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
                     let new_k = interpreter.apply(func.clone(), vec![k], env).await?;
                     new_m.insert(new_k.into_data(), v);
                 }
@@ -434,7 +479,9 @@ pub fn map_vals_form<'a>(
         match map_val {
             Value::Map(m) => {
                 let mut new_m = std::collections::HashMap::new();
+                let mut ticks = 0;
                 for (k, v) in m {
+                    dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
                     let new_v = interpreter.apply(func.clone(), vec![v], env).await?;
                     new_m.insert(k, new_v);
                 }
@@ -472,8 +519,11 @@ pub async fn sort_by_form(
             .into());
         }
     };
+    check_input(values.len())?;
     let mut keyed = Vec::with_capacity(values.len());
+    let mut ticks = 0;
     for item in values {
+        dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
         let key = match interpreter
             .apply(func.clone(), vec![item.clone()], env)
             .await?
@@ -486,6 +536,7 @@ pub async fn sort_by_form(
         keyed.push((key, item));
     }
     sort_keyed(&mut keyed).map_err(EvalFailure::message)?;
+    check_input(keyed.len())?;
     let sorted = keyed.into_iter().map(|(_, value)| value).collect();
     Ok(Some(if vector {
         Value::Vector(sorted)

@@ -1,3 +1,4 @@
+use crate::http_cancel::{NativeLoop, native_try};
 use std::ffi::CStr;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -418,7 +419,9 @@ unsafe fn transform_map(
             }
         };
         let result = dlisp_make_map();
+        let mut ticks = NativeLoop::default();
         for (key, val) in map_entries(data) {
+            native_try!(ticks.step());
             let arg = if keys { key } else { val };
             let out = crate::higher_order::call_callback(func, &[arg]);
             if out == crate::dlisp_throw_sentinel() {

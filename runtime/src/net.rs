@@ -366,7 +366,7 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
             let socket = lookup(*id)?;
             let source = match socket.as_ref() {
                 Socket::Exchange(stream) => Source::Stream(stream.lock().unwrap().lifetime.clone()),
-                other => Source::Tcp(other.peer()?.clone()),
+                other => Source::Tcp(Arc::downgrade(other.peer()?)),
             };
             let request = Request::new(source);
             let Output::Int(token) = insert(Socket::Cancellation(request.clone()))? else {

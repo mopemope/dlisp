@@ -1,7 +1,8 @@
 //! Adapters for builtins used as Lisp values. Direct calls still use their
 //! normal lowering. Each adapter takes (environment, list of Lisp arguments).
 use crate::errors::{gc_string, raise_message};
-use crate::lists::list_cell;
+use crate::http_cancel::{NativeLoop, native_try};
+use crate::lists::{collect_sequence, list_cell, visit_sequence};
 use crate::value::{ClosureData, DlispValue};
 
 type Ptr = *mut DlispValue;
@@ -141,11 +142,8 @@ unsafe extern "C" fn list(_: Ptr, args: Ptr) -> Ptr {
 
 unsafe extern "C" fn vector(_: Ptr, args: Ptr) -> Ptr {
     unsafe {
-        let items = crate::lists::list_to_vec(args).unwrap_or_default();
-        let result = crate::dlisp_make_vector(items.len());
-        for item in items {
-            crate::dlisp_vector_push(result, item);
-        }
+        let items = native_try!(collect_sequence(args)).unwrap_or_default();
+        let result = crate::higher_order::build_collection(true, &items);
         std::hint::black_box(args);
         result
     }
@@ -155,12 +153,12 @@ unsafe extern "C" fn append(_: Ptr, args: Ptr) -> Ptr {
     unsafe {
         let mut items = Vec::new();
         let mut tail = args;
+        let mut ticks = NativeLoop::default();
         while let Some((value, rest)) = list_cell(tail) {
-            if (*value).type_ == crate::value::ValueType::Vector {
-                items.extend(crate::lists::vector_to_vec(value));
-            } else if let Some(values) = crate::lists::list_to_vec(value) {
-                items.extend(values);
-            } else {
+            if !native_try!(visit_sequence(value, &mut ticks, |item, _| {
+                items.push(item);
+                Ok(())
+            })) {
                 return raise_message("append requires lists or vectors");
             }
             tail = rest;

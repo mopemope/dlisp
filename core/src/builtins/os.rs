@@ -19,7 +19,7 @@ pub fn sh(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
             }
         }
 
-        let mut command = if cmd_args.len() == 1 {
+        let command = if cmd_args.len() == 1 {
             // Run via sh -c if it's a single string
             let mut c = Command::new("sh");
             c.arg("-c").arg(&cmd_args[0]);
@@ -31,7 +31,7 @@ pub fn sh(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
             c
         };
 
-        match command.output().await {
+        match dlisp_runtime::os::command_output(command).await? {
             Ok(output) => {
                 if output.stdout.contains(&0) || output.stderr.contains(&0) {
                     return Err("sh output contains NUL".to_string());

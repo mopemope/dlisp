@@ -1,7 +1,82 @@
 use crate::errors::{gc_string, raise_message};
 use crate::value::{DlispValue, ValueType};
 use std::ffi::CStr;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use tokio::io::AsyncReadExt;
+
+// An evaluator LocalSet can be dropped before the cancellation timer
+// wakes. Tokio's kill_on_drop only covers the immediate process.
+struct Shell(tokio::process::Child);
+
+impl Shell {
+    fn kill_group(&self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.0.id() {
+            // SAFETY: this unreaped child leads its own process group.
+            unsafe {
+                libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        self.kill_group();
+    }
+}
+
+/// Drain both pipes concurrently. Keep the child unreaped until the pipes
+/// close, so the process group id cannot be recycled while we may signal it.
+pub async fn command_output(
+    mut command: tokio::process::Command,
+) -> Result<std::io::Result<Output>, String> {
+    let Some(request) = crate::http_cancel::current() else {
+        return Ok(command.output().await);
+    };
+    crate::http_cancel::check()?;
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = match command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+    {
+        Ok(child) => Shell(child),
+        Err(e) => return Ok(Err(e)),
+    };
+    let mut out = child.0.stdout.take().unwrap();
+    let mut err = child.0.stderr.take().unwrap();
+    let result = tokio::select! {
+        biased;
+        _ = crate::http_cancel::cancelled(Some(request)) => Err(crate::http_cancel::CANCELLED.to_string()),
+        result = async {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            tokio::try_join!(out.read_to_end(&mut stdout), err.read_to_end(&mut stderr))?;
+            let status = child.0.wait().await?;
+            Ok(Output { status, stdout, stderr })
+        } => Ok(result),
+    };
+    if !matches!(result, Ok(Ok(_))) {
+        child.kill_group();
+        let _ = child.0.kill().await;
+    }
+    result
+}
+
+fn blocking_output(mut command: Command) -> Result<std::io::Result<Output>, String> {
+    if crate::http_cancel::current().is_none() {
+        return Ok(command.output());
+    }
+    let _enter = crate::http2::DRIVER
+        .as_ref()
+        .map_err(|e| e.to_string())?
+        .enter();
+    futures::executor::block_on(command_output(command.into()))
+}
 
 unsafe fn result_map(status: i64, stdout: &str, stderr: &str) -> *mut DlispValue {
     unsafe {
@@ -47,7 +122,7 @@ pub unsafe extern "C" fn dlisp_sh(val: *mut DlispValue) -> *mut DlispValue {
         if args.is_empty() {
             return raise_message("sh requires at least 1 argument (command)");
         }
-        let mut command = if args.len() == 1 {
+        let command = if args.len() == 1 {
             let mut command = Command::new("sh");
             command.arg("-c").arg(&args[0]);
             command
@@ -56,7 +131,11 @@ pub unsafe extern "C" fn dlisp_sh(val: *mut DlispValue) -> *mut DlispValue {
             command.args(&args[1..]);
             command
         };
-        match command.output() {
+        let output = match blocking_output(command) {
+            Ok(output) => output,
+            Err(error) => return raise_message(&error),
+        };
+        match output {
             Ok(output) => {
                 if output.stdout.contains(&0) || output.stderr.contains(&0) {
                     return raise_message("sh output contains NUL");

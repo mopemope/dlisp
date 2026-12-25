@@ -120,7 +120,9 @@ pub unsafe extern "C" fn dlisp_vector_get(
             ValueType::List => {
                 let mut current = collection;
                 let mut remaining = index;
+                let mut ticks = crate::http_cancel::NativeLoop::default();
                 while !current.is_null() && (*current).type_ == ValueType::List {
+                    crate::http_cancel::native_try!(ticks.step());
                     let cell = (*current).payload.list_val;
                     if cell.is_null() {
                         break;
@@ -167,7 +169,9 @@ pub unsafe extern "C" fn dlisp_vector_count(vec: *mut DlispValue) -> *mut DlispV
             ValueType::List => {
                 let mut len: i64 = 0;
                 let mut current = (*vec).payload.list_val;
+                let mut ticks = crate::http_cancel::NativeLoop::default();
                 while !current.is_null() {
+                    crate::http_cancel::native_try!(ticks.step());
                     len += 1;
                     let cdr = (*current).cdr;
                     if cdr.is_null() || (*cdr).type_ != ValueType::List {

@@ -13,7 +13,21 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
         for form in parse(include_str!("../../example-lisp/http_server.lisp")).unwrap() {
             interpreter.eval(form, &mut env).await.unwrap();
         }
+        for form in parse(
+            r#"
+            (defun slow-native () (sh "sleep 3; echo late"))
+            (defun start-waiter (ready done)
+              (spawn (lambda () (send ready true)
+                     (try (sleep 3000) (catch e (send done (error-value e)))))))
+        "#,
+        )
+        .unwrap()
+        {
+            interpreter.eval(form, &mut env).await.unwrap();
+        }
         for name in [
+            "slow-native",
+            "start-waiter",
             "http-body?",
             "http-chunked-response",
             "http-read-body",
@@ -273,12 +287,50 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
 
         env.borrow_mut()
             .set("items".into(), Value::Vector(vec![Value::Integer(1); 1024]));
-        for wait in [
-            "(sleep 3000)",
-            "(recv (chan))",
-            "(dotimes (i 1000000) (+ i 1))",
-            "(sleep 5) (http-request-timeout r 1) (dolist (i items) (+ i 1))",
-        ] {
+        env.borrow_mut()
+            .set("batch".into(), Value::Vector(vec![Value::Integer(1); 256]));
+        env.borrow_mut()
+            .set("text".into(), Value::String("ab".repeat(1024)));
+        let mut waits = vec![
+            "(slow-native)".to_string(),
+            "(sleep 3000)".into(),
+            "(recv (chan))".into(),
+            "(dotimes (i 1000000) (+ i 1))".into(),
+        ];
+        for (i, body) in [
+            r#"(string-split text "a")"#,
+            r#"(string-replace text "a" "b")"#,
+            "(some (lambda (x) true) items)",
+            "(map (lambda (x) x) items)",
+            "(apply + items)",
+            "(sort-by (lambda (x) x) items)",
+            "(apply append [items])",
+            "(apply (lambda (xs) (reverse xs)) [batch])",
+            "(flatten items)",
+            "(json-stringify items)",
+            "(reverse items)",
+            "(dolist (i items) (+ i 1))",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let name = format!("cancel-probe-{i}");
+            let form = format!("(defun {name} (items text batch) {body})");
+            interpreter.eval(eval(&form), &mut env).await.unwrap();
+            let mut function = env.borrow().get(&name).unwrap();
+            let Value::UserFunc { jit_code, .. } = &mut function else {
+                panic!()
+            };
+            assert!(jit_code.is_some(), "{body} must compile");
+            if !compiled {
+                *jit_code = None;
+                env.borrow_mut().set(name.clone(), function);
+            }
+            waits.push(format!(
+                "(sleep 5) (http-request-timeout r 1) ({name} items text batch)"
+            ));
+        }
+        for wait in waits {
             let mut socket = std::net::TcpStream::connect(&addr).unwrap();
             socket
                 .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
@@ -286,7 +338,7 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
             let caught = interpreter.eval(eval("(chan)"), &mut env).await.unwrap();
             env.borrow_mut().set("caught".into(), caught);
             let call = format!(
-                "(http-serve-one listener (lambda (r) (http-request-timeout r 40) (try (progn {wait}) (catch e (send caught (http-cancelled? r)))) (http-response 200 \"late\")))"
+                "(http-serve-one listener (lambda (r) (http-request-timeout r 40) (try (progn {wait}) (catch e (send caught (and (http-cancelled? r) (= (error-value e) \"HTTP handler cancelled\"))))) (http-response 200 \"late\")))"
             );
             tokio::time::timeout(
                 std::time::Duration::from_secs(2),
@@ -311,6 +363,46 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
                 reply.starts_with("HTTP/1.1 504 "),
                 "{compiled} {wait} {reply}"
             );
+        }
+        // The evaluator and compiled child must both see a deadline
+        // set after the child has started.
+        {
+            let mut socket = std::net::TcpStream::connect(&addr).unwrap();
+            socket
+                .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            let program = if compiled {
+                r#"
+              (let ((ready (chan)) (done (chan)))
+                (http-serve-one listener (lambda (r)
+                  (start-waiter ready done)
+                  (recv ready)
+                  (http-request-timeout r 50)
+                  (sleep 3000)))
+                (= (recv done) "HTTP handler cancelled"))"#
+            } else {
+                r#"
+              (let ((ready (chan)) (result (chan)))
+                (http-serve-one listener (lambda (r)
+                  (spawn (lambda ()
+                    (spawn (lambda ()
+                      (send ready true)
+                      (try (recv (chan))
+                           (catch e (send result (= (error-value e) "HTTP handler cancelled"))))))))
+                  (recv ready)
+                  (http-request-timeout r 50)
+                  (sleep 3000)))
+                (recv result))"#
+            };
+            let tasks = tokio::task::LocalSet::new();
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                tasks.run_until(interpreter.eval(eval(program), &mut env)),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(matches!(result, Value::Bool(true)), "{result:?}");
         }
         interpreter
             .eval(eval("(tcp-close listener)"), &mut env)

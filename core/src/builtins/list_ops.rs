@@ -83,10 +83,15 @@ pub fn append(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> 
     let args = args.to_vec();
     Box::pin(async move {
         let mut result_list = Vec::new();
+        let mut ticks = 0;
         for arg in args {
             match arg {
-                Value::List(l) => result_list.extend(l),
-                Value::Vector(v) => result_list.extend(v),
+                Value::List(items) | Value::Vector(items) => {
+                    for item in items {
+                        dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
+                        result_list.push(item);
+                    }
+                }
                 Value::Nil => {} // treat nil as empty list
                 _ => return Err("append requires lists or vectors".to_string()),
             }
@@ -103,16 +108,21 @@ pub fn reverse(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>>
         if args.len() != 1 {
             return Err("reverse requires exactly 1 argument".to_string());
         }
-        match &args[0] {
-            Value::List(l) => {
-                let mut rev = l.clone();
-                rev.reverse();
-                Ok(Value::List(rev))
-            }
-            Value::Vector(v) => {
-                let mut rev = v.clone();
-                rev.reverse();
-                Ok(Value::Vector(rev))
+        let mut result = args.into_iter().next().unwrap();
+        match &mut result {
+            Value::List(items) | Value::Vector(items) => {
+                let mut ticks = 0;
+                let len = items.len();
+                // Compiled reverse checks a full batch while collecting the
+                // input, even when fewer than 256 swaps are necessary.
+                if len >= 256 {
+                    dlisp_runtime::http_cancel::check()?;
+                }
+                for i in 0..len / 2 {
+                    dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
+                    items.swap(i, len - i - 1);
+                }
+                Ok(result)
             }
             Value::Nil => Ok(Value::Nil),
             _ => Err("reverse requires a list or vector".to_string()),
@@ -211,21 +221,26 @@ pub fn flatten(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>>
     if args.len() != 1 {
         return Box::pin(async { Err("flatten requires exactly 1 argument".to_string()) });
     }
-    fn do_flatten(val: &Value, out: &mut Vec<Value>) {
+    fn do_flatten(
+        val: &Value,
+        out: &mut Vec<Value>,
+        ticks: &mut dlisp_runtime::http_cancel::NativeLoop,
+    ) -> Result<(), String> {
+        ticks.step()?;
         match val {
             Value::List(l) | Value::Vector(l) => {
                 for item in l {
-                    do_flatten(item, out);
+                    do_flatten(item, out, ticks)?;
                 }
             }
             Value::Nil => {}
             atom => out.push(atom.clone()),
         }
+        Ok(())
     }
     let mut out = Vec::new();
-    do_flatten(&args[0], &mut out);
-    let result = Value::List(out);
-    Box::pin(async move { Ok(result) })
+    let result = do_flatten(&args[0], &mut out, &mut Default::default());
+    Box::pin(async move { result.map(|_| Value::List(out)) })
 }
 
 /// (take n list)
@@ -322,9 +337,11 @@ pub fn zip(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
         let min_len = all_lists.iter().map(|l| l.len()).min().unwrap_or(0);
         let mut result = Vec::with_capacity(min_len);
 
+        let mut ticks = 0;
         for i in 0..min_len {
             let mut sublist = Vec::with_capacity(all_lists.len());
             for list in &all_lists {
+                dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
                 sublist.push(list[i].clone());
             }
             result.push(Value::List(sublist));

@@ -1,5 +1,6 @@
 use crate::errors::{gc_string, raise_message};
-use crate::lists::{list_to_vec, vector_to_vec};
+use crate::http_cancel::{CANCELLED, NativeLoop};
+use crate::lists::{collect_sequence, list_to_vec};
 use crate::maps::{insert, map_entries};
 use crate::value::{ClosureData, DlispValue, ValueType};
 use crate::{
@@ -47,10 +48,11 @@ pub fn parse(text: &str) -> Result<Value, String> {
     // Keep number tokens until their DLisp type and range are known. Parsing
     // into serde_json::Value directly can round oversized integers to floats.
     let raw: &RawValue = serde_json::from_str(text).map_err(|error| error.to_string())?;
-    parse_value(raw, 0)
+    parse_value(raw, 0, &mut NativeLoop::default())
 }
 
-fn parse_value(raw: &RawValue, depth: usize) -> Result<Value, String> {
+fn parse_value(raw: &RawValue, depth: usize, ticks: &mut NativeLoop) -> Result<Value, String> {
+    ticks.step()?;
     let text = raw.get();
     match text.as_bytes()[0] {
         b'[' => {
@@ -59,7 +61,7 @@ fn parse_value(raw: &RawValue, depth: usize) -> Result<Value, String> {
                 serde_json::from_str(text).map_err(|error| error.to_string())?;
             items
                 .into_iter()
-                .map(|item| parse_value(item, depth + 1))
+                .map(|item| parse_value(item, depth + 1, ticks))
                 .collect::<Result<_, _>>()
                 .map(Value::Array)
         }
@@ -71,7 +73,7 @@ fn parse_value(raw: &RawValue, depth: usize) -> Result<Value, String> {
                 .into_iter()
                 .map(|(key, item)| {
                     check_string(&key)?;
-                    Ok((key, parse_value(item, depth + 1)?))
+                    Ok((key, parse_value(item, depth + 1, ticks)?))
                 })
                 .collect::<Result<_, _>>()
                 .map(Value::Object)
@@ -150,7 +152,10 @@ unsafe extern "C" fn parse_argument(
         return raise_message("json-parse argument must be a string");
     };
     match unsafe { runtime_string(arg) }.and_then(parse) {
-        Ok(value) => unsafe { into_runtime(value) },
+        Ok(value) => unsafe {
+            into_runtime(value, &mut NativeLoop::default()).unwrap_or_else(|e| raise_message(&e))
+        },
+        Err(error) if error == CANCELLED => raise_message(CANCELLED),
         Err(error) => raise_message(&format!("json-parse: {error}")),
     }
 }
@@ -159,8 +164,11 @@ unsafe extern "C" fn stringify_argument(
     _env: *mut DlispValue,
     arg: *mut DlispValue,
 ) -> *mut DlispValue {
-    match unsafe { from_runtime(arg, 0) }.and_then(|value| stringify(&value)) {
+    match unsafe { from_runtime(arg, 0, &mut NativeLoop::default()) }
+        .and_then(|value| stringify(&value))
+    {
         Ok(text) => gc_string(&text),
+        Err(error) if error == CANCELLED => raise_message(CANCELLED),
         Err(error) => raise_message(&format!("json-stringify: {error}")),
     }
 }
@@ -237,9 +245,10 @@ unsafe fn runtime_string(value: &DlispValue) -> Result<&str, String> {
         .map_err(|_| "string is not valid UTF-8".into())
 }
 
-unsafe fn into_runtime(value: Value) -> *mut DlispValue {
+unsafe fn into_runtime(value: Value, ticks: &mut NativeLoop) -> Result<*mut DlispValue, String> {
+    ticks.step()?;
     unsafe {
-        match value {
+        Ok(match value {
             Value::Null => dlisp_make_nil(),
             Value::Bool(value) => dlisp_make_bool(value),
             Value::Number(value) => match value.as_i64() {
@@ -250,22 +259,31 @@ unsafe fn into_runtime(value: Value) -> *mut DlispValue {
             Value::Array(items) => {
                 let vector = dlisp_make_vector(items.len());
                 for item in items {
-                    dlisp_vector_push(vector, into_runtime(item));
+                    dlisp_vector_push(vector, into_runtime(item, ticks)?);
                 }
                 vector
             }
             Value::Object(entries) => {
                 let map = dlisp_make_map();
                 for (key, item) in entries {
-                    insert((*map).payload.map_val, gc_string(&key), into_runtime(item));
+                    insert(
+                        (*map).payload.map_val,
+                        gc_string(&key),
+                        into_runtime(item, ticks)?,
+                    );
                 }
                 map
             }
-        }
+        })
     }
 }
 
-unsafe fn from_runtime(value: *mut DlispValue, depth: usize) -> Result<Value, String> {
+unsafe fn from_runtime(
+    value: *mut DlispValue,
+    depth: usize,
+    ticks: &mut NativeLoop,
+) -> Result<Value, String> {
+    ticks.step()?;
     unsafe {
         let Some(value_ref) = value.as_ref() else {
             return Ok(Value::Null);
@@ -279,9 +297,10 @@ unsafe fn from_runtime(value: *mut DlispValue, depth: usize) -> Result<Value, St
             ValueType::Vector => {
                 // This also terminates traversal of cyclic FFI collections.
                 check_nesting(depth)?;
-                vector_to_vec(value)
+                collect_sequence(value)?
+                    .unwrap_or_default()
                     .into_iter()
-                    .map(|item| from_runtime(item, depth + 1))
+                    .map(|item| from_runtime(item, depth + 1, ticks))
                     .collect::<Result<_, _>>()
                     .map(Value::Array)
             }
@@ -295,7 +314,7 @@ unsafe fn from_runtime(value: *mut DlispValue, depth: usize) -> Result<Value, St
                         };
                         Ok((
                             runtime_string(key)?.to_owned(),
-                            from_runtime(item, depth + 1)?,
+                            from_runtime(item, depth + 1, ticks)?,
                         ))
                     })
                     .collect::<Result<_, _>>()
