@@ -151,7 +151,13 @@ unsafe extern "C" fn parse_argument(
     let Some(arg) = (unsafe { arg.as_ref() }).filter(|arg| arg.type_ == ValueType::String) else {
         return raise_message("json-parse argument must be a string");
     };
-    match unsafe { runtime_string(arg) }.and_then(parse) {
+    match unsafe { runtime_string(arg) }.and_then(|text| {
+        if crate::http_cancel::current().is_none() {
+            return parse(text);
+        }
+        let owned = text.to_owned();
+        crate::native::run(move || parse(&owned))
+    }) {
         Ok(value) => unsafe {
             into_runtime(value, &mut NativeLoop::default()).unwrap_or_else(|e| raise_message(&e))
         },
@@ -165,7 +171,7 @@ unsafe extern "C" fn stringify_argument(
     arg: *mut DlispValue,
 ) -> *mut DlispValue {
     match unsafe { from_runtime(arg, 0, &mut NativeLoop::default()) }
-        .and_then(|value| stringify(&value))
+        .and_then(|value| crate::native::run(move || stringify(&value)))
     {
         Ok(text) => gc_string(&text),
         Err(error) if error == CANCELLED => raise_message(CANCELLED),

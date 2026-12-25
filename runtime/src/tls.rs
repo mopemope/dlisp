@@ -1,4 +1,5 @@
 //! TLS configuration is loaded once per listener, before binding the port.
+use crate::io::FileReader;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use std::io::Write;
@@ -10,18 +11,35 @@ pub(crate) fn config(
     key_file: &str,
     client_ca: Option<&str>,
 ) -> Result<Arc<ServerConfig>, String> {
-    let certificates = CertificateDer::pem_file_iter(cert_file)
-        .map_err(|_| "cannot open certificate file")?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| "invalid certificate chain")?;
-    let key = PrivateKeyDer::from_pem_file(key_file).map_err(|_| "cannot read PEM private key")?;
+    let cert_file = cert_file.to_string();
+    let key_file = key_file.to_string();
+    let client_ca = client_ca.map(str::to_owned);
+    crate::native::run(move || load_config(&cert_file, &key_file, client_ca.as_deref()))
+}
+
+fn load_config(
+    cert_file: &str,
+    key_file: &str,
+    client_ca: Option<&str>,
+) -> Result<Arc<ServerConfig>, String> {
+    let certificates = CertificateDer::pem_reader_iter(
+        FileReader::open(cert_file).map_err(|_| "cannot open certificate file")?,
+    )
+    .collect::<Result<Vec<_>, _>>()
+    .map_err(|_| "invalid certificate chain")?;
+    let key = PrivateKeyDer::from_pem_reader(
+        FileReader::open(key_file).map_err(|_| "cannot read PEM private key")?,
+    )
+    .map_err(|_| "cannot read PEM private key")?;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let builder = ServerConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?;
     let mut config = if let Some(path) = client_ca {
         let mut roots = rustls::RootCertStore::empty();
-        for cert in CertificateDer::pem_file_iter(path).map_err(|_| "cannot open client CA file")? {
+        for cert in CertificateDer::pem_reader_iter(
+            FileReader::open(path).map_err(|_| "cannot open client CA file")?,
+        ) {
             roots
                 .add(cert.map_err(|_| "invalid client CA certificate")?)
                 .map_err(|_| "invalid client CA certificate")?;
