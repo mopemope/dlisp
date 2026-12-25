@@ -78,10 +78,13 @@ pub use maps::{
 pub use net::dlisp_http_alt_svc;
 pub use net::dlisp_http_body_next;
 pub use net::dlisp_http_body_open;
+pub use net::dlisp_http_cancel;
 pub use net::dlisp_http_draining;
 pub use net::dlisp_http_negotiate;
+pub use net::dlisp_http_pool;
 pub use net::dlisp_http_read_chunks;
 pub use net::dlisp_http_read_line;
+pub use net::dlisp_http_settings;
 pub use net::dlisp_http_shutdown;
 pub use net::dlisp_http_stream_open;
 pub use net::dlisp_http_stream_write;

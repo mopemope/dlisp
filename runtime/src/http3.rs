@@ -179,7 +179,6 @@ async fn drive(
     else {
         return;
     };
-    let settings = server.timeouts();
     let mut tasks = tokio::task::JoinSet::new();
     let mut seen_stream = false;
     let mut draining = false;
@@ -193,7 +192,7 @@ async fn drive(
                 // Keep polling while the peer receives queued QUIC data.
                 // The server-wide grace deadline bounds this wait.
             }
-            _ = tokio::time::sleep(settings.idle), if !draining && tasks.is_empty() => return,
+            _ = tokio::time::sleep(server.timeouts().idle), if !draining && tasks.is_empty() => return,
             Some(_) = tasks.join_next(), if !tasks.is_empty() => (),
             accepted = h3.accept() => {
                 let Ok(Some(mut resolver)) = accepted else { return };
@@ -206,9 +205,10 @@ async fn drive(
                 }
                 seen_stream = true;
                 let jobs = jobs.clone();
-                let path = path.clone();
+                let path = server.path(&path);
+                let server = server.clone();
                 tasks.spawn(async move {
-                    let Ok(Ok((req, stream))) = timeout(settings.stream, resolver.resolve_request()).await else {
+                    let Ok(Ok((req, stream))) = timeout(server.timeouts().stream, resolver.resolve_request()).await else {
                         return;
                     };
                     let (mut send, recv) = stream.split();
@@ -220,7 +220,7 @@ async fn drive(
                             tokio::select! {
                                 result = &mut work => break result,
                                 _ = progress.notified() => (),
-                                _ = tokio::time::sleep(settings.stream) => break Err(Code::H3_INTERNAL_ERROR),
+                                _ = tokio::time::sleep(server.timeouts().stream) => break Err(Code::H3_INTERNAL_ERROR),
                             }
                         }
                     };

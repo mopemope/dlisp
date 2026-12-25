@@ -396,6 +396,18 @@ impl JIT {
             dlisp_runtime::dlisp_http3_listen as *const u8,
         );
         builder.symbol(
+            "dlisp_http_settings",
+            dlisp_runtime::dlisp_http_settings as *const u8,
+        );
+        builder.symbol(
+            "dlisp_http_pool",
+            dlisp_runtime::dlisp_http_pool as *const u8,
+        );
+        builder.symbol(
+            "dlisp_http_cancel",
+            dlisp_runtime::dlisp_http_cancel as *const u8,
+        );
+        builder.symbol(
             "dlisp_http_timeouts",
             dlisp_runtime::dlisp_http_timeouts as *const u8,
         );

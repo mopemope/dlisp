@@ -331,24 +331,23 @@ pub(crate) fn negotiate(
     server: Arc<Server>,
 ) -> Result<crate::tls::State, String> {
     let rt = DRIVER.as_ref().map_err(|e| e.to_string())?;
-    let wait = server.timeouts().handshake;
     let (tx, rx) = mpsc::channel();
+    let pending = server.handshake(handshake(
+        stream,
+        config,
+        path,
+        advertisement,
+        server.clone(),
+    ));
     rt.spawn(async move {
-        let result = server
-            .handshake(handshake(
-                stream,
-                config,
-                path,
-                advertisement,
-                server.clone(),
-            ))
+        let result = pending
             .await
             .ok_or_else(|| "TLS timeout or shutdown".to_string())
             .and_then(|result| result.map_err(|e| e.to_string()));
         let _ = tx.send(result);
     });
-    rx.recv_timeout(wait + Duration::from_secs(1))
-        .map_err(|e| e.to_string())?
+    // The driver owns the sole deadline and drops tx on cancellation.
+    rx.recv().map_err(|e| e.to_string())?
 }
 
 async fn handshake(
@@ -408,7 +407,6 @@ async fn drive(
     };
     let mut connection = connection?;
     let mut tasks = tokio::task::JoinSet::new();
-    let settings = server.timeouts();
     let mut accepted = 0;
     let mut draining = false;
     loop {
@@ -418,12 +416,12 @@ async fn drive(
                 draining=true;
                 connection.graceful_shutdown();
             }
-            _ = tokio::time::sleep(settings.idle), if !draining && tasks.is_empty() => {
+            _ = tokio::time::sleep(server.timeouts().idle), if !draining && tasks.is_empty() => {
                 // Idle connections have no in-flight streams. Flush GOAWAY
                 // and TLS close_notify without waiting for a peer round trip.
                 connection.abrupt_shutdown(h2::Reason::NO_ERROR);
                 let close = std::future::poll_fn(|cx| connection.poll_closed(cx));
-                return tokio::time::timeout(settings.io, close).await.unwrap_or(Ok(()));
+                return tokio::time::timeout(server.timeouts().io, close).await.unwrap_or(Ok(()));
             }
             Some(_) = tasks.join_next(), if !tasks.is_empty() => (),
             stream = connection.accept() => {
@@ -443,7 +441,8 @@ async fn drive(
                     continue;
                 }
                 let jobs = jobs.clone();
-                let path = path.clone();
+                let path = server.path(&path);
+                let server = server.clone();
                 let advertisement = advertisement.clone();
                 tasks.spawn(async move {
                     let progress = tokio::sync::Notify::new();
@@ -453,7 +452,7 @@ async fn drive(
                         tokio::select! {
                             _ = &mut exchange => break,
                             _ = progress.notified() => (),
-                            _ = tokio::time::sleep(settings.stream) => break,
+                            _ = tokio::time::sleep(server.timeouts().stream) => break,
                         }
                     }
                 });

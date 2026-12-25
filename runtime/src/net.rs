@@ -14,6 +14,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 pub(crate) enum Socket {
+    Service(Arc<Server>),
     ChunkWriter(Mutex<Option<Arc<Socket>>>),
     WsParts(bool, Mutex<Box<crate::websocket::Parts>>),
     Ws(Mutex<crate::websocket::Session>),
@@ -269,6 +270,74 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                 peer,
                 reader: Mutex::new(BufReader::new(stream.try_clone().map_err(io_error)?)),
                 writer: Mutex::new(stream),
+            })
+        }
+        (
+            "http-settings",
+            [
+                Int(id),
+                Text(mode),
+                Int(connections),
+                Int(workers),
+                Int(io),
+                Int(handshake),
+                Int(idle),
+                Int(stream),
+                Int(grace),
+                path,
+            ],
+        ) => {
+            let start = match mode.as_str() {
+                "start" => true,
+                "update" => false,
+                _ => return Err("invalid settings operation".into()),
+            };
+            let path = match path {
+                Text(s) => Some(s.as_str()),
+                Int(0) if !start => None,
+                _ => return Err("invalid streaming path".into()),
+            };
+            let socket = lookup(*id)?;
+            let server = socket.server()?;
+            server.configure_service(
+                start,
+                [*connections, *workers],
+                [*io, *handshake, *idle, *stream, *grace],
+                path,
+            )?;
+            if start {
+                insert(Socket::Service(server.clone()))
+            } else {
+                Ok(Output::Success)
+            }
+        }
+        ("http-settings", [Int(id), Text(path)]) => Ok(Output::Text(
+            lookup(*id)?
+                .peer()?
+                .server
+                .path(&path.as_str().into())
+                .to_string(),
+        )),
+        ("http-pool", [Int(id), Text(op)]) => {
+            let socket = lookup(*id)?;
+            let Socket::Service(server) = socket.as_ref() else {
+                return Err("expected service".into());
+            };
+            if op == "finish" {
+                TABLE.lock().unwrap().sockets.remove(id);
+                return Ok(Output::Success);
+            }
+            Ok(server.pool(op)?.map_or(Output::Eof, Output::Int))
+        }
+        ("http-cancel", [Int(id), Int(ms)]) if (0..=86_400_000).contains(ms) => {
+            let socket = lookup(*id)?;
+            let Socket::Service(server) = socket.as_ref() else {
+                return Err("expected service".into());
+            };
+            Ok(if server.cancelled(Duration::from_millis(*ms as u64)) {
+                Output::Success
+            } else {
+                Output::Eof
             })
         }
         (
@@ -556,7 +625,16 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
             Ok(())
         }),
         ("tcp-close", [Int(id)]) => {
-            let socket = TABLE.lock().unwrap().sockets.remove(id);
+            let socket = {
+                let mut table = TABLE.lock().unwrap();
+                if matches!(
+                    table.sockets.get(id).map(Arc::as_ref),
+                    Some(Socket::Service(_))
+                ) {
+                    return Err("cannot close HTTP service as socket".into());
+                }
+                table.sockets.remove(id)
+            };
             let socket = socket.ok_or("invalid TCP handle")?;
             if let Socket::Quic(listener, _) = socket.as_ref() {
                 listener.stop();
@@ -759,6 +837,24 @@ pub unsafe extern "C" fn dlisp_http3_listen(args: *mut DlispValue) -> *mut Dlisp
 /// # Safety
 /// `args` must be null or a valid runtime argument list.
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_http_settings(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("http-settings", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_http_pool(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("http-pool", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_http_cancel(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("http-cancel", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_http_timeouts(args: *mut DlispValue) -> *mut DlispValue {
     unsafe { compiled("http-timeouts", args) }
 }
@@ -879,4 +975,15 @@ mod tests {
         assert!(read_line(&mut &[b'x'; 8192][..]).is_ok());
         assert!(read_line(&mut &[b'x'; 8193][..]).is_err());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn cancellation_token_cannot_be_closed_as_socket() {
+    let Output::Int(id) = insert(Socket::Service(Server::new())).unwrap() else {
+        unreachable!()
+    };
+    assert!(call("tcp-close", &[Arg::Int(id)]).is_err());
+    assert!(call("http-cancel", &[Arg::Int(id), Arg::Int(0)]).is_ok());
+    call("http-pool", &[Arg::Int(id), Arg::Text("finish".into())]).unwrap();
 }
