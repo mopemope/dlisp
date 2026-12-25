@@ -110,6 +110,8 @@ pub const COMPILED_BUILTINS: &[&str] = &[
     "tcp-local-addr",
     "tcp-accept",
     "tcp-read-line",
+    "tcp-read-bytes",
+    "tcp-write-bytes",
     "tcp-write",
     "tcp-write-line",
     "tcp-close",

@@ -157,8 +157,10 @@
 - `tcp-close`
 - `tcp-listen`
 - `tcp-local-addr`
+- `tcp-read-bytes`
 - `tcp-read-line`
 - `tcp-write`
+- `tcp-write-bytes`
 - `tcp-write-line`
 - `try-recv`
 - `type-of`

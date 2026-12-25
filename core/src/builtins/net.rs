@@ -8,13 +8,26 @@ fn invoke(name: &'static str, args: &[Value]) -> LocalBoxFuture<'static, Result<
         .map(|v| match v {
             Value::Integer(n) => Arg::Int(*n),
             Value::String(s) => Arg::Text(s.clone()),
+            Value::Vector(items) if name == "tcp-write-bytes" => items
+                .iter()
+                .map(|v| match v {
+                    Value::Integer(n) => u8::try_from(*n).ok(),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .map_or(Arg::Other, Arg::Bytes),
             _ => Arg::Other,
         })
         .collect();
     Box::pin(async move {
         let result = if matches!(
             name,
-            "tcp-accept" | "tcp-read-line" | "tcp-write" | "tcp-write-line"
+            "tcp-accept"
+                | "tcp-read-bytes"
+                | "tcp-write-bytes"
+                | "tcp-read-line"
+                | "tcp-write"
+                | "tcp-write-line"
         ) {
             tokio::task::spawn_blocking(move || call(name, &args))
                 .await
@@ -25,6 +38,9 @@ fn invoke(name: &'static str, args: &[Value]) -> LocalBoxFuture<'static, Result<
         Ok(match result {
             Output::Int(n) => Value::Integer(n),
             Output::Text(s) => Value::String(s),
+            Output::Bytes(data) => {
+                Value::Vector(data.into_iter().map(|b| Value::Integer(b.into())).collect())
+            }
             Output::Success => Value::Bool(true),
             Output::Eof => Value::Nil,
         })
@@ -45,6 +61,12 @@ pub fn tcp_accept(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, Strin
 
 pub fn tcp_read_line(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     invoke("tcp-read-line", args)
+}
+pub fn tcp_read_bytes(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("tcp-read-bytes", args)
+}
+pub fn tcp_write_bytes(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("tcp-write-bytes", args)
 }
 
 pub fn tcp_write(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {

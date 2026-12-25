@@ -50,7 +50,7 @@
 - `print`, `println`, `print-str`, `eprintln`, `format`, `str`
 
 ファイルと OS:
-- `tcp-listen`, `tcp-local-addr`, `tcp-accept`, `tcp-read-line`, `tcp-write`, `tcp-write-line`, `tcp-close` は全経路で利用できる
+- `tcp-listen`, `tcp-local-addr`, `tcp-accept`, `tcp-read-line`, `tcp-read-bytes`, `tcp-write-bytes`, `tcp-write`, `tcp-write-line`, `tcp-close` は全経路で利用できる
 - `string-byte-length` は文字列の UTF-8 バイト数を返す
 - `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh`, `exec`
 - `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh` は全経路で利用でき、型・OS エラーは捕捉可能
@@ -102,6 +102,11 @@ Concurrency:
 `(require "core")` で同梱標準ライブラリを一度だけ読み込む。
 
 `(require "./lib/foo.lisp")` のように file module も一度だけ読み込める。相対 path は呼び出し元ファイルのディレクトリ、REPL では current working directory を基準に解決する。
+
+`(require "http")` で HTTP サーバー用の関数を読み込む。
+
+- `http-serve`, `http-serve-one` は待受ハンドルとリクエストを処理する関数を受け取る
+- `http-read-request`, `http-response`, `http-write-response` はリクエスト読取、応答作成、応答送信用。対応範囲は [HTTP の仕様](spec.md#http) を参照
 
 `test` module （`(require "test")` で読み込み、`dlisp --test FILE` では自動読み込み）:
 - `(deftest name body...)` はシンボル名と1式以上の本体を持つテストを宣言する

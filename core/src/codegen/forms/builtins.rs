@@ -38,6 +38,12 @@ pub fn compile_builtin<M: Module>(
         "tcp-read-line" => {
             compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_tcp_read_line)
         }
+        "tcp-read-bytes" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_tcp_read_bytes)
+        }
+        "tcp-write-bytes" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_tcp_write_bytes)
+        }
         "tcp-write" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_tcp_write),
         "tcp-write-line" => {
             compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_tcp_write_line)

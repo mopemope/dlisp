@@ -47,12 +47,14 @@ fn lookup(id: i64) -> Result<Arc<Socket>, String> {
 
 pub enum Arg {
     Text(String),
+    Bytes(Vec<u8>),
     Int(i64),
     Other,
 }
 
 pub enum Output {
     Text(String),
+    Bytes(Vec<u8>),
     Int(i64),
     Success,
     Eof,
@@ -123,7 +125,14 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                         drop(socket);
                         std::thread::sleep(Duration::from_millis(5));
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::Interrupted | std::io::ErrorKind::ConnectionAborted
+                        ) =>
+                    {
+                        continue;
+                    }
                     Err(e) => return Err(e.to_string()),
                 }
             };
@@ -135,6 +144,32 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                 reader: Mutex::new(BufReader::new(stream.try_clone().map_err(io_error)?)),
                 writer: Mutex::new(stream),
             })
+        }
+        ("tcp-read-bytes", [Int(id), Int(n)]) => {
+            if !(0..=65536).contains(n) {
+                return Err("length must be between 0 and 65536".into());
+            }
+            let socket = lookup(*id)?;
+            let Socket::Stream { reader, .. } = socket.as_ref() else {
+                return Err("expected stream".into());
+            };
+            // Share the buffered reader with tcp-read-line: the body may
+            // already have arrived in the same packet as the headers.
+            let mut data = vec![0; *n as usize];
+            reader
+                .lock()
+                .unwrap()
+                .read_exact(&mut data)
+                .map_err(io_error)?;
+            Ok(Output::Bytes(data))
+        }
+        ("tcp-write-bytes", [Int(id), Arg::Bytes(data)]) => {
+            let socket = lookup(*id)?;
+            let Socket::Stream { writer, .. } = socket.as_ref() else {
+                return Err("expected stream".into());
+            };
+            writer.lock().unwrap().write_all(data).map_err(io_error)?;
+            Ok(Output::Success)
         }
         ("tcp-read-line", [Int(id)]) => {
             let socket = lookup(*id)?;
@@ -178,6 +213,19 @@ unsafe fn compiled(name: &str, args: *mut DlispValue) -> *mut DlispValue {
                             .into_owned(),
                     )
                 }
+                Some(v) if name == "tcp-write-bytes" && v.type_ == ValueType::Vector => {
+                    crate::lists::vector_to_vec(ptr)
+                        .into_iter()
+                        .map(|elem| {
+                            let v = elem.as_ref()?;
+                            if v.type_ != ValueType::Int {
+                                return None;
+                            }
+                            u8::try_from(v.payload.int_val).ok()
+                        })
+                        .collect::<Option<Vec<_>>>()
+                        .map_or(Arg::Other, Arg::Bytes)
+                }
                 _ => Arg::Other,
             }
         })
@@ -185,6 +233,13 @@ unsafe fn compiled(name: &str, args: *mut DlispValue) -> *mut DlispValue {
     match call(name, &args) {
         Ok(Output::Int(n)) => dlisp_make_int(n),
         Ok(Output::Text(text)) => gc_string(&text),
+        Ok(Output::Bytes(data)) => unsafe {
+            let result = crate::dlisp_make_vector(data.len());
+            for byte in data {
+                crate::dlisp_vector_push(result, dlisp_make_int(byte.into()));
+            }
+            result
+        },
         Ok(Output::Success) => dlisp_make_bool(true),
         Ok(Output::Eof) => dlisp_make_nil(),
         Err(error) => raise_message(&error),
@@ -217,6 +272,18 @@ pub unsafe extern "C" fn dlisp_tcp_accept(args: *mut DlispValue) -> *mut DlispVa
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_tcp_read_line(args: *mut DlispValue) -> *mut DlispValue {
     unsafe { compiled("tcp-read-line", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_tcp_read_bytes(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("tcp-read-bytes", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_tcp_write_bytes(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("tcp-write-bytes", args) }
 }
 
 /// # Safety
