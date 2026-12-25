@@ -74,6 +74,7 @@ pub use maps::{
     dlisp_contains, dlisp_dissoc, dlisp_keys, dlisp_make_map, dlisp_map_assoc, dlisp_map_get,
     dlisp_merge, dlisp_select_keys, dlisp_vals,
 };
+pub use net::dlisp_http_alt_svc;
 pub use net::dlisp_http_body_next;
 pub use net::dlisp_http_body_open;
 pub use net::dlisp_http_negotiate;
@@ -85,6 +86,7 @@ pub use net::dlisp_http_write_chunk;
 pub use net::dlisp_http2_next;
 pub use net::dlisp_http2_reply;
 pub use net::dlisp_http3_listen;
+pub use net::dlisp_https_listen;
 pub use net::dlisp_string_byte_length;
 pub use net::dlisp_tcp_accept;
 pub use net::dlisp_tcp_close;

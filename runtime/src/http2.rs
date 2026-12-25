@@ -41,6 +41,23 @@ pub(crate) struct Reply {
 }
 
 impl Reply {
+    pub(crate) fn response(&mut self) -> Response<()> {
+        let mut response = Response::new(());
+        *response.status_mut() = self.status;
+        *response.headers_mut() = std::mem::take(&mut self.headers);
+        if !self.tunnel {
+            response.headers_mut().insert(
+                "content-type",
+                http::HeaderValue::from_static(if self.binary {
+                    "application/octet-stream"
+                } else {
+                    "text/plain; charset=utf-8"
+                }),
+            );
+        }
+        response
+    }
+
     pub(crate) fn error(code: u16) -> Self {
         Self {
             headers: http::HeaderMap::new(),
@@ -311,11 +328,12 @@ pub(crate) fn negotiate(
     stream: TcpStream,
     config: Arc<rustls::ServerConfig>,
     path: Arc<str>,
+    advertisement: Option<crate::http3::Advertisement>,
 ) -> Result<crate::tls::State, String> {
     let rt = DRIVER.as_ref().map_err(|e| e.to_string())?;
     let (tx, rx) = mpsc::channel();
     rt.spawn(async move {
-        let result = timeout(WAIT, handshake(stream, config, path))
+        let result = timeout(WAIT, handshake(stream, config, path, advertisement))
             .await
             .map_err(|_| "TLS timeout".to_string())
             .and_then(|result| result.map_err(|e| e.to_string()));
@@ -328,6 +346,7 @@ async fn handshake(
     stream: TcpStream,
     config: Arc<rustls::ServerConfig>,
     path: Arc<str>,
+    advertisement: Option<crate::http3::Advertisement>,
 ) -> std::io::Result<crate::tls::State> {
     use crate::tls::{State, Tls};
     stream.set_nonblocking(true)?;
@@ -348,7 +367,7 @@ async fn handshake(
     tokio::spawn(async move {
         tokio::select! {
             _ = stopped => (),
-            _ = drive(tls, sender, path) => (),
+            _ = drive(tls, sender, path, advertisement) => (),
         }
     });
     Ok(State::Http2(Session {
@@ -362,6 +381,7 @@ async fn drive(
     tls: Transport,
     jobs: mpsc::SyncSender<Job>,
     path: Arc<str>,
+    advertisement: Option<crate::http3::Advertisement>,
 ) -> Result<(), h2::Error> {
     let handshake = h2::server::Builder::new()
         .enable_connect_protocol()
@@ -396,9 +416,10 @@ async fn drive(
                 }
                 let jobs = jobs.clone();
                 let path = path.clone();
+                let advertisement = advertisement.clone();
                 tasks.spawn(async move {
                     let progress = tokio::sync::Notify::new();
-                    let exchange = serve(req, respond, jobs, &path, &progress);
+                    let exchange = serve(req, respond, jobs, &path, &progress, advertisement);
                     tokio::pin!(exchange);
                     loop {
                         tokio::select! {
@@ -470,15 +491,12 @@ pub(crate) fn request_head(parts: http::request::Parts, path: &str) -> Result<Re
     })
 }
 
-async fn read_request(
-    req: http::Request<h2::RecvStream>,
-    path: &str,
-) -> Result<(Request, Option<h2::RecvStream>), u16> {
-    let (parts, mut stream) = req.into_parts();
-    let tunnel = parts.method == http::Method::CONNECT;
-    let protocol = parts.extensions.get::<h2::ext::Protocol>();
-    if tunnel {
-        if protocol.map(|p| p.as_str()) != Some("websocket")
+pub(crate) fn validate_method(
+    parts: &http::request::Parts,
+    protocol: Option<&str>,
+) -> Result<(), u16> {
+    if parts.method == http::Method::CONNECT {
+        if protocol != Some("websocket")
             || parts.uri.scheme_str() != Some("https")
             || parts.uri.authority().is_none()
             || parts
@@ -500,6 +518,20 @@ async fn read_request(
     {
         return Err(400);
     }
+    Ok(())
+}
+
+async fn read_request(
+    req: http::Request<h2::RecvStream>,
+    path: &str,
+) -> Result<(Request, Option<h2::RecvStream>), u16> {
+    let (parts, mut stream) = req.into_parts();
+    let tunnel = parts.method == http::Method::CONNECT;
+    let protocol = parts
+        .extensions
+        .get::<h2::ext::Protocol>()
+        .map(|p| p.as_str());
+    validate_method(&parts, protocol)?;
     let mut request = request_head(parts, path)?;
     let streaming = request.streaming;
     if streaming || tunnel {
@@ -562,6 +594,7 @@ async fn serve(
     jobs: mpsc::SyncSender<Job>,
     path: &str,
     progress: &tokio::sync::Notify,
+    advertisement: Option<crate::http3::Advertisement>,
 ) -> Result<(), h2::Error> {
     match read_request(req, path).await {
         Ok((request, stream)) => {
@@ -591,45 +624,41 @@ async fn serve(
             let reply = tokio::select! {
                 biased;
                 _ = std::future::poll_fn(|cx| respond.poll_reset(cx)) => return Ok(()),
-                code = &mut upload => return respond_with(respond,Reply::error(code),progress).await,
+                code = &mut upload => return respond_with(respond, advertisement, Reply::error(code), progress).await,
                 reply = rx => match reply {
                     Ok(value) => value,
                     Err(_) => return Ok(()),
                 },
             };
             if tunnel && !reply.tunnel && reply.status.is_success() {
-                return respond_with(respond, Reply::error(400), progress).await;
+                return respond_with(respond, advertisement, Reply::error(400), progress).await;
             }
             if reply.chunks.is_some() {
                 // Keep the read half progressing while a producer writes.
                 tokio::select! {
                     _ = &mut upload => Ok(()),
-                    result = respond_with(respond,reply,progress) => result,
+                    result = respond_with(respond, advertisement, reply, progress) => result,
                 }
             } else {
-                respond_with(respond, reply, progress).await
+                respond_with(respond, advertisement, reply, progress).await
             }
         }
-        Err(code) => respond_with(respond, Reply::error(code), progress).await,
+        Err(code) => respond_with(respond, advertisement, Reply::error(code), progress).await,
     }
 }
 
 async fn respond_with(
     mut respond: SendResponse<Bytes>,
+    advertisement: Option<crate::http3::Advertisement>,
     reply: Reply,
     progress: &tokio::sync::Notify,
 ) -> Result<(), h2::Error> {
-    let mut response = Response::new(());
-    *response.status_mut() = reply.status;
-    *response.headers_mut() = reply.headers;
-    if !reply.tunnel {
+    let mut reply = reply;
+    let mut response = reply.response();
+    if let Some(value) = advertisement.and_then(|ad| ad.value()) {
         response.headers_mut().insert(
-            "content-type",
-            http::HeaderValue::from_static(if reply.binary {
-                "application/octet-stream"
-            } else {
-                "text/plain; charset=utf-8"
-            }),
+            "alt-svc",
+            http::HeaderValue::from_str(&value).expect("numeric port"),
         );
     }
     let empty = reply.chunks.is_none() && reply.data.is_empty();
@@ -645,11 +674,11 @@ async fn respond_with(
                 biased;
                 _ = std::future::poll_fn(|cx| out.poll_reset(cx)) => return Ok(()),
                 _ = &mut flush, if !batch.is_empty() => {
-                    send_data(&mut out,batch.split().freeze(),false,progress).await?;
+                    send_data(&mut out,batch.split().freeze(),false, progress).await?;
                 }
                 next = chunks.recv() => match next {
                     Some(Some(data)) if batch.is_empty() && (reply.tunnel || data.len()>=16384) => {
-                        send_data(&mut out,data,false,progress).await?;
+                        send_data(&mut out,data,false, progress).await?;
                     }
                     Some(Some(data)) => {
                         if batch.is_empty(){
@@ -657,11 +686,11 @@ async fn respond_with(
                         }
                         batch.extend_from_slice(&data);
                         if batch.len()>=16384 {
-                            send_data(&mut out,batch.split().freeze(),false,progress).await?;
+                            send_data(&mut out,batch.split().freeze(),false, progress).await?;
                         }
                     }
                     Some(None) if batch.is_empty()=>return out.send_data(Bytes::new(),true),
-                    Some(None)=>return send_data(&mut out,batch.freeze(),true,progress).await,
+                    Some(None)=>return send_data(&mut out,batch.freeze(),true, progress).await,
                     None=>{
                         out.send_reset(h2::Reason::INTERNAL_ERROR);
                         return Ok(());

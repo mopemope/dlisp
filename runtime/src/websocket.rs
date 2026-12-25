@@ -27,7 +27,7 @@ impl Read for Transport {
         };
         match socket.as_ref() {
             Socket::Stream { reader, .. } => reader.lock().unwrap().read(buf),
-            Socket::Tls(state) => state
+            Socket::Tls(state, _) => state
                 .lock()
                 .unwrap()
                 .raw()
@@ -103,10 +103,14 @@ impl Session {
             return Err("invalid WebSocket key".into());
         }
         let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
+        let advertisement = socket.advertisement();
         let mut transport = Transport::Http1(socket);
         let mut response = format!(
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n"
         );
+        if let Some(value) = advertisement {
+            response.push_str(&format!("Alt-Svc: {value}\r\n"));
+        }
         for (key, value) in &headers {
             response.push_str(key.as_str());
             response.push_str(": ");

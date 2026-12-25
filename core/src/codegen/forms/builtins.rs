@@ -45,6 +45,12 @@ pub fn compile_builtin<M: Module>(
         "http3-listen" => {
             compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_http3_listen)
         }
+        "http-alt-svc" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_http_alt_svc)
+        }
+        "https-listen" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_https_listen)
+        }
         "http-stream-open" => {
             compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_http_stream_open)
         }

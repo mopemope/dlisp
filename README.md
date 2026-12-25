@@ -119,7 +119,20 @@ target/debug/dlisp example-lisp/http_server.lisp --http3 127.0.0.1:8443 server.p
 curl --http3-only --cacert server.pem https://localhost:8443/
 ```
 
-AOT バイナリも同じ引数を受け取ります。秘密鍵の後にクライアント CA ファイルを指定するとクライアント証明書が必須になります。TCP の同時待ち受け、Alt-Svc の広告、HTTP/3 上の WebSocket には対応していません。
+AOT バイナリも同じ引数を受け取ります。秘密鍵の後にクライアント CA ファイルを指定するとクライアント証明書が必須になります。HTTP/3 上の WebSocket は拡張 CONNECT に対応するクライアントで `/ws` と `/ws-stream` を利用できます。
+
+### TCP と UDP を同じポートで待ち受ける
+
+`--dual` を指定すると TCP で HTTPS（HTTP/1.1 と HTTP/2）、UDP で HTTP/3 を受け付けます。両方のポートを開放してください。TCP 側の応答は `Alt-Svc` で HTTP/3 のポートを広告します。
+
+```bash
+target/debug/dlisp example-lisp/http_server.lisp --dual 127.0.0.1:8443 server.pem server.key
+curl --http1.1 -i --cacert server.pem https://localhost:8443/
+# Alt-Svc: h3=":8443"
+curl --http3-only --cacert server.pem https://localhost:8443/
+```
+
+Lisp では `(http-serve (https-listen "127.0.0.1:8443" "server.pem" "server.key") reply)` のようにハンドラーを共有できます。
 
 ### 応答と WebSocket のストリーミング
 

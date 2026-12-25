@@ -62,7 +62,11 @@ pub(crate) enum State {
 }
 
 impl State {
-    pub(crate) fn negotiate(&mut self, path: &str) -> Result<&'static str, String> {
+    pub(crate) fn negotiate(
+        &mut self,
+        path: &str,
+        advertisement: Option<crate::http3::Advertisement>,
+    ) -> Result<&'static str, String> {
         if matches!(self, Self::Quic(_)) {
             let Self::Quic(incoming) = std::mem::replace(self, Self::Closed) else {
                 unreachable!()
@@ -76,7 +80,7 @@ impl State {
             Arc::make_mut(&mut config)
                 .alpn_protocols
                 .insert(0, b"h2".to_vec());
-            *self = crate::http2::negotiate(stream, config, Arc::from(path))?;
+            *self = crate::http2::negotiate(stream, config, Arc::from(path), advertisement)?;
         }
         match self {
             Self::Http2(_) => Ok("h2"),

@@ -13,13 +13,57 @@ const WAIT: Duration = Duration::from_secs(10);
 type SendHalf = RequestStream<h3_quinn::SendStream<Bytes>, Bytes>;
 type ReceiveHalf = RequestStream<h3_quinn::RecvStream, Bytes>;
 
+// Accepted TCP connections can outlive the listener. Consult its current
+// state for every response, including later HTTP/2 streams.
+#[derive(Clone)]
+pub(crate) struct Advertisement(watch::Receiver<Option<u16>>);
+
+impl Advertisement {
+    pub(crate) fn value(&self) -> Option<String> {
+        self.0.borrow().map(|port| format!(r#"h3=":{port}""#))
+    }
+}
+
+pub(crate) enum Accepted {
+    Quic(Box<quinn::Incoming>),
+    Tcp(
+        std::net::TcpStream,
+        Arc<rustls::ServerConfig>,
+        Advertisement,
+    ),
+}
+
+struct Tcp {
+    listener: tokio::net::TcpListener,
+    config: Arc<rustls::ServerConfig>,
+}
+
 pub(crate) struct Listener {
+    tcp: Option<Tcp>,
+    accepting: std::sync::Mutex<()>,
     endpoint: quinn::Endpoint,
-    stop: watch::Sender<bool>,
+    port: watch::Sender<Option<u16>>,
 }
 
 impl Listener {
-    pub fn new(addr: &str, mut tls: Arc<rustls::ServerConfig>) -> Result<Self, String> {
+    pub fn new(addr: &str, mut tls: Arc<rustls::ServerConfig>, dual: bool) -> Result<Self, String> {
+        let mut addr = addr
+            .parse::<std::net::SocketAddr>()
+            .map_err(|e| e.to_string())?;
+        let _guard = DRIVER.as_ref().map_err(|e| e.to_string())?.enter();
+        let tcp = if dual {
+            // Bind TCP first so :0 selects a single port for both transports.
+            // A failed UDP bind drops the provisional TCP listener.
+            let socket = std::net::TcpListener::bind(addr).map_err(|e| e.to_string())?;
+            addr = socket.local_addr().map_err(|e| e.to_string())?;
+            socket.set_nonblocking(true).map_err(|e| e.to_string())?;
+            Some(Tcp {
+                listener: tokio::net::TcpListener::from_std(socket).map_err(|e| e.to_string())?,
+                config: tls.clone(),
+            })
+        } else {
+            None
+        };
         Arc::make_mut(&mut tls).alpn_protocols = vec![b"h3".to_vec()];
         let crypto =
             quinn::crypto::rustls::QuicServerConfig::try_from(tls).map_err(|e| e.to_string())?;
@@ -27,14 +71,13 @@ impl Listener {
         let mut transport = quinn::TransportConfig::default();
         transport.max_concurrent_bidi_streams((STREAMS as u32).into());
         config.transport_config(Arc::new(transport));
-        let addr = addr
-            .parse::<std::net::SocketAddr>()
-            .map_err(|e| e.to_string())?;
-        let _guard = DRIVER.as_ref().map_err(|e| e.to_string())?.enter();
         let endpoint = quinn::Endpoint::server(config, addr).map_err(|e| e.to_string())?;
+        let port = endpoint.local_addr().map_err(|e| e.to_string())?.port();
         Ok(Self {
             endpoint,
-            stop: watch::channel(false).0,
+            tcp,
+            accepting: std::sync::Mutex::new(()),
+            port: watch::channel(Some(port)).0,
         })
     }
 
@@ -46,19 +89,50 @@ impl Listener {
     }
 
     pub fn stop(&self) {
-        self.stop.send_replace(true);
+        self.endpoint.set_server_config(None);
+        self.port.send_replace(None);
     }
 
-    pub fn accept(&self) -> Result<quinn::Incoming, String> {
-        let mut stop = self.stop.subscribe();
+    pub fn accept(&self) -> Result<Accepted, String> {
+        // Tokio keeps one accept waker per listener. Serialize only the
+        // wait for a connection, never the handshake or handler.
+        let _guard = self.accepting.lock().unwrap();
+        let _runtime = DRIVER.as_ref().map_err(|e| e.to_string())?.enter();
+        let mut stop = self.port.subscribe();
         futures::executor::block_on(async {
-            tokio::select! {
-                biased;
-                _ = stop.wait_for(|v| *v) => None,
-                incoming = self.endpoint.accept() => incoming,
+            loop {
+                let tcp_accept = async {
+                    match &self.tcp {
+                        Some(tcp) => (tcp, tcp.listener.accept().await),
+                        None => std::future::pending().await,
+                    }
+                };
+                let incoming = async {
+                    tokio::select! {
+                        result = self.endpoint.accept() => {
+                            result.map(|c| Accepted::Quic(Box::new(c)))
+                                .ok_or_else(|| std::io::Error::other("QUIC listener closed"))
+                        }
+                        (tcp, result) = tcp_accept => {
+                            let (stream, _) = result?;
+                            Ok(Accepted::Tcp(
+                                stream.into_std()?,
+                                tcp.config.clone(),
+                                Advertisement(self.port.subscribe()),
+                            ))
+                        }
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    _ = stop.wait_for(Option::is_none) => return Err("listener closed".into()),
+                    result = incoming => match result {
+                        Err(e) if crate::net::transient_accept(&e) => continue,
+                        result => return result.map_err(|e| e.to_string()),
+                    }
+                }
             }
         })
-        .ok_or_else(|| "QUIC listener closed".into())
     }
 }
 
@@ -86,6 +160,7 @@ async fn drive(incoming: quinn::Incoming, path: Arc<str>, jobs: mpsc::SyncSender
     let Ok(Ok(mut h3)) = timeout(
         WAIT,
         h3::server::builder()
+            .enable_extended_connect(true)
             .max_field_section_size(32768)
             .build::<_, Bytes>(h3_quinn::Connection::new(conn)),
     )
@@ -150,9 +225,14 @@ impl Rejection {
 
 fn head(req: http::Request<()>, path: &str) -> Result<crate::net::Request, Rejection> {
     let (parts, _) = req.into_parts();
-    if !matches!(parts.method, http::Method::GET | http::Method::POST) {
-        return Err(Rejection::Status(400));
+    let protocol = parts
+        .extensions
+        .get::<h3::ext::Protocol>()
+        .map(|p| p.as_str());
+    if parts.method == http::Method::CONNECT && protocol.is_some_and(|p| p != "websocket") {
+        return Err(Rejection::Status(501));
     }
+    http2::validate_method(&parts, protocol).map_err(Rejection::Status)?;
     let mut lengths = parts.headers.get_all("content-length").iter();
     if parts.uri.scheme_str() != Some("https")
         || parts
@@ -182,7 +262,7 @@ fn head(req: http::Request<()>, path: &str) -> Result<crate::net::Request, Rejec
 async fn receive(
     mut recv: ReceiveHalf,
     expected: Option<usize>,
-    limit: usize,
+    limit: Option<usize>,
     tx: Option<tokio::sync::mpsc::Sender<Option<Bytes>>>,
     progress: &Notify,
 ) -> Result<Vec<u8>, Rejection> {
@@ -191,11 +271,13 @@ async fn receive(
     while let Some(mut data) = recv.recv_data().await.map_err(|_| Rejection::Malformed)? {
         while data.has_remaining() {
             let n = data.remaining().min(16384);
-            count += n;
+            if limit.is_some() {
+                count += n;
+            }
             if expected.is_some_and(|len| count > len) {
                 return Err(Rejection::Malformed);
             }
-            if count > limit {
+            if limit.is_some_and(|limit| count > limit) {
                 return Err(Rejection::Status(413));
             }
             let piece = data.copy_to_bytes(n);
@@ -238,8 +320,9 @@ async fn serve(
         .get("content-length")
         .and_then(|v| v.parse().ok());
     let (reply, rx) = oneshot::channel();
-    if !request.streaming {
-        request.body = match receive(recv, len, http2::LIMIT, None, progress).await {
+    let tunnel = request.method == "CONNECT";
+    if !request.streaming && !tunnel {
+        request.body = match receive(recv, len, Some(http2::LIMIT), None, progress).await {
             Ok(data) if request.method == "POST" || data.is_empty() => data,
             Ok(_) => return respond(out, Reply::error(400), progress).await,
             Err(error) => return error.reject(out, progress).await,
@@ -265,7 +348,15 @@ async fn serve(
     })
     .map_err(|_| Code::H3_INTERNAL_ERROR)?;
     let upload = async {
-        match receive(recv, len, crate::http::MAX_STREAM, Some(tx), progress).await {
+        match receive(
+            recv,
+            len,
+            (!tunnel).then_some(crate::http::MAX_STREAM),
+            Some(tx),
+            progress,
+        )
+        .await
+        {
             Ok(_) => std::future::pending().await,
             Err(code) => code,
         }
@@ -276,6 +367,9 @@ async fn serve(
         error = &mut upload => return error.reject(out, progress).await,
         reply = rx => reply.map_err(|_| Code::H3_INTERNAL_ERROR)?
     };
+    if tunnel && !reply.tunnel && reply.status.is_success() {
+        return respond(out, Reply::error(400), progress).await;
+    }
     tokio::select! {
         error = &mut upload => Err(match error {
             Rejection::Malformed => Code::H3_MESSAGE_ERROR,
@@ -286,18 +380,8 @@ async fn serve(
 }
 
 async fn respond(out: &mut SendHalf, reply: Reply, progress: &Notify) -> Result<(), Code> {
-    let response = http::Response::builder()
-        .status(reply.status)
-        .header(
-            "content-type",
-            if reply.binary {
-                "application/octet-stream"
-            } else {
-                "text/plain; charset=utf-8"
-            },
-        )
-        .body(())
-        .map_err(|_| Code::H3_INTERNAL_ERROR)?;
+    let mut reply = reply;
+    let response = reply.response();
     out.send_response(response)
         .await
         .map_err(|_| Code::H3_INTERNAL_ERROR)?;
@@ -320,4 +404,23 @@ async fn send_bytes(out: &mut SendHalf, mut data: Bytes, progress: &Notify) -> R
         progress.notify_one();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dual_accept_outside_tokio() {
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(rustls::server::ResolvesServerCertUsingSni::new()));
+        let listener = Listener::new("127.0.0.1:0", Arc::new(config), true).unwrap();
+        let _peer = std::net::TcpStream::connect(listener.addr().unwrap()).unwrap();
+        assert!(matches!(listener.accept().unwrap(), Accepted::Tcp(..)));
+    }
 }

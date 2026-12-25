@@ -396,6 +396,14 @@ impl JIT {
             dlisp_runtime::dlisp_http3_listen as *const u8,
         );
         builder.symbol(
+            "dlisp_http_alt_svc",
+            dlisp_runtime::dlisp_http_alt_svc as *const u8,
+        );
+        builder.symbol(
+            "dlisp_https_listen",
+            dlisp_runtime::dlisp_https_listen as *const u8,
+        );
+        builder.symbol(
             "dlisp_http2_next",
             dlisp_runtime::dlisp_http2_next as *const u8,
         );
