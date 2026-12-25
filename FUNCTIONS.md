@@ -69,7 +69,7 @@
 - `http-read-line`, `http-read-chunks`, `http-write-chunk` は HTTP の行とチャンクを扱う
 - `string-byte-length` は文字列の UTF-8 バイト数を返す
 - `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh`, `exec`
-- `write-file` は HTTP 要求の内外で通常ファイルを一括置換する。Unix の要求外では FIFO と文字デバイスに直接書き込む
+- `write-file` は HTTP 要求の内外で通常ファイルを一括置換する。Unix では保存先の親ディレクトリまで同期する。[強制終了時の回収と電源断への対応](spec.md#スクリプト引数と入出力)を参照。Unix の要求外では FIFO と文字デバイスに直接書き込む
 - `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh` は全経路で利用でき、型・OS エラーは捕捉可能
 - `read-line` は標準入力の次の行、`read-stdin` は標準入力の残り全文を返す
 - `sh` は status・stdout・stderr を keyword キーとする map を返す。`read-file` の内容と `sh` の出力に NUL が含まれる場合は捕捉可能エラー
@@ -125,6 +125,7 @@ Concurrency:
 `(require "http")` で HTTP サーバー用の関数を読み込む。
 
 - 標準ライブラリの `websocket-select` と `websocket-protocol` はサブプロトコルを選択して応答に設定する。`websocket-deflate` は permessage-deflate の交渉を有効にする
+- `http-native-worker-limit` は専用ワーカーのプロセス上限を返す。`http-set-native-worker-limit` は 1〜256 の整数で上限を変更する
 - `http-reconfigure` は稼働中の待受ハンドルと変更分の設定マップを受け取る。`:native-workers` で専用ワーカーの利用枠をプロセス上限（環境変数 `DLISP_NATIVE_WORKERS`、既定 16）まで変更できる
 - `http-request-timeout` は要求マップとハンドラー開始時からの期限をミリ秒で受け取る。0 で無効にできる
 - `http-cancelled?`, `http-check-cancelled`, `http-cancellable-sleep` は要求マップを受け取り、終了猶予切れ・切断・期限切れの確認、例外送出、中断可能な待機を行う。ハンドラー内の `sleep`、`recv`、計算ループ、コレクション走査、JSON 変換、文字列分割・置換、ファイル読み書き、Unix の標準入力、TLS 設定読み込み、`sh` とネットワーク I/O の待機も[自動で中断される](spec.md#サーバー設定と終了処理)。`spawn` は子孫にもキャンセルを継承する。待機時間は第 2 引数にミリ秒で渡す

@@ -1,10 +1,50 @@
 //! Unix staging and recovery. Only operate inside managed destination directories.
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, mkdirat, openat, statat, unlinkat};
 use std::{
-    fs::{self, File, OpenOptions},
-    io,
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
-    path::{Path, PathBuf},
+    fs::{self, File},
+    io::{self, Read},
+    os::{
+        fd::AsRawFd,
+        unix::{ffi::OsStrExt, process::CommandExt},
+    },
+    path::Path,
+    process::{Child, Command, Stdio},
 };
+
+fn basename(destination: &Path) -> &[u8] {
+    // Do not normalize a trailing slash or "/." into a valid filename.
+    destination
+        .as_os_str()
+        .as_bytes()
+        .rsplit(|b| *b == b'/')
+        .next()
+        .unwrap()
+}
+
+pub(super) fn existing(parent: &File, destination: &Path) -> Result<Option<fs::Metadata>, String> {
+    let name = basename(destination);
+    let info = match statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(info) => info,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(e) => return Err(super::error(e.into())),
+    };
+    if !FileType::from_raw_mode(info.st_mode).is_file() {
+        return Err("write-file error: expected regular file".into());
+    }
+    // Check write permission on the same file we inspected, without truncation.
+    let file = openat(
+        parent,
+        name,
+        OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|e| super::error(e.into()))?;
+    let opened = fstat(&file).map_err(|e| super::error(e.into()))?;
+    if opened.st_nlink != 1 || opened.st_dev != info.st_dev || opened.st_ino != info.st_ino {
+        return Err("write-file error: linked or changed file".into());
+    }
+    File::from(file).metadata().map(Some).map_err(super::error)
+}
 
 const PREFIX: &str = ".dlisp-write-";
 const RANDOM: usize = 24;
@@ -12,46 +52,108 @@ const RANDOM: usize = 24;
 // Keep an exclusive lock until the rename and cleanup finish. After a crash
 // the kernel releases it even if the writer's PID gets reused.
 struct Slot {
-    directory: PathBuf,
-    data: PathBuf,
-    _lock: File,
+    parent: File,
+    directory: String,
+    data: String,
+    lock: File,
+    watcher: Option<Child>,
 }
 
 impl Slot {
-    fn lock(directory: PathBuf) -> io::Result<Self> {
-        let lock = File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
-            .open(&directory)?;
+    fn lock(parent: &File, directory: &str) -> io::Result<Self> {
+        let lock = File::from(openat(
+            parent,
+            directory,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
         lock.try_lock()?;
-        let info = lock.metadata()?;
-        let path = fs::symlink_metadata(&directory)?;
-        if info.uid() != unsafe { libc::geteuid() }
-            || info.mode() & 0o777 != 0o700
-            || info.dev() != path.dev()
-            || info.ino() != path.ino()
-            || info.nlink() == 0
+        let info = fstat(&lock)?;
+        let path = statat(parent, directory, AtFlags::SYMLINK_NOFOLLOW)?;
+        if info.st_uid != unsafe { libc::geteuid() }
+            || info.st_mode & 0o777 != 0o700
+            || info.st_dev != path.st_dev
+            || info.st_ino != path.st_ino
+            || info.st_nlink == 0
         {
             return Err(io::Error::other("invalid staging directory"));
         }
-        let data = directory.join(format!("data-{}", info.ino()));
+        let data = format!("data-{}", info.st_ino);
         Ok(Self {
-            directory,
+            parent: parent.try_clone()?,
+            directory: directory.into(),
             data,
-            _lock: lock,
+            lock,
+            watcher: None,
         })
     }
 
-    fn create(parent: &Path) -> io::Result<Self> {
+    // The guard has a private pipe and a pinned cwd. Its only arguments
+    // are generated basenames, never Lisp input. Keep it outside the
+    // writer's process group. Neither fork-time Rust code nor signal
+    // handlers in the writer can safely do this job after SIGKILL.
+    fn watch(&mut self) -> io::Result<()> {
+        let dir = rustix::io::fcntl_dupfd_cloexec(&self.lock, 3)?;
+        let fd = dir.as_raw_fd();
+        let mut command = Command::new("/bin/sh");
+        // SAFETY: fchdir is async-signal-safe. The duplicated descriptor
+        // stays live until spawn returns and closes automatically on exec.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::fchdir(fd) == 0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::last_os_error())
+                }
+            });
+        }
+        let mut child = command
+            .env_clear()
+            .process_group(0)
+            .args([
+                "-c",
+                r#"
+                [ -x /bin/rm ] && [ -x /bin/rmdir ] || exit 1
+                printf R || exit 1
+                IFS= read -r line
+                [ . -ef "../$1" ] || exit 0
+                if [ -f "$2" ] && [ ! -L "$2" ]; then /bin/rm -f "$2"; fi
+                /bin/rmdir "../$1"
+            "#,
+                "dlisp-cleanup",
+            ])
+            .arg(&self.directory)
+            .arg(&self.data)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        // Do not expose any data until the watcher is running. On normal
+        // completion Drop removes the slot first and wait() closes stdin.
+        let mut ready = [0];
+        let mut stdout = child.stdout.take().unwrap();
+        if stdout.read_exact(&mut ready).is_err() || ready[0] != b'R' {
+            let _ = child.wait();
+            return Err(io::Error::other("cannot start temporary file watcher"));
+        }
+        self.watcher = Some(child);
+        Ok(())
+    }
+
+    fn create(parent: &File) -> io::Result<Self> {
         loop {
-            let directory = tempfile::Builder::new()
-                .prefix(PREFIX)
-                .rand_bytes(RANDOM)
-                .permissions(fs::Permissions::from_mode(0o700))
-                .tempdir_in(parent)?
-                .keep();
-            match Self::lock(directory.clone()) {
-                Ok(slot) => return Ok(slot),
+            let suffix: String = (0..RANDOM).map(|_| fastrand::alphanumeric()).collect();
+            let directory = format!("{PREFIX}{suffix}");
+            match mkdirat(parent, directory.as_str(), Mode::RWXU) {
+                Ok(()) => (),
+                Err(rustix::io::Errno::EXIST) => continue,
+                Err(e) => return Err(e.into()),
+            }
+            match Self::lock(parent, &directory) {
+                Ok(mut slot) => {
+                    slot.watch()?;
+                    return Ok(slot);
+                }
                 // A concurrent recovery may have claimed the empty directory.
                 Err(e)
                     if matches!(
@@ -62,7 +164,7 @@ impl Slot {
                     continue;
                 }
                 Err(e) => {
-                    let _ = fs::remove_dir(directory);
+                    let _ = unlinkat(parent, directory.as_str(), AtFlags::REMOVEDIR);
                     return Err(e);
                 }
             }
@@ -73,31 +175,34 @@ impl Slot {
 impl Drop for Slot {
     fn drop(&mut self) {
         // Never recurse into an unknown directory or follow a symlink.
-        if fs::symlink_metadata(&self.data).is_ok_and(|m| m.is_file() && m.nlink() == 1) {
-            let _ = fs::remove_file(&self.data);
+        if statat(&self.lock, self.data.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|m| FileType::from_raw_mode(m.st_mode).is_file() && m.st_nlink == 1)
+        {
+            let _ = unlinkat(&self.lock, self.data.as_str(), AtFlags::empty());
         }
-        let _ = fs::remove_dir(&self.directory);
+        let _ = unlinkat(&self.parent, self.directory.as_str(), AtFlags::REMOVEDIR);
+        if let Some(mut child) = self.watcher.take() {
+            let _ = child.wait();
+        }
     }
 }
 
-fn recover(parent: &Path) -> Result<(), String> {
+fn recover(parent: &File) -> Result<(), String> {
     // Write and search permission need not imply read permission.
-    let Ok(entries) = fs::read_dir(parent) else {
+    let Ok(entries) = rustix::fs::Dir::read_from(parent) else {
         return Ok(());
     };
     let mut cancellation = crate::http_cancel::NativeLoop::default();
     for entry in entries {
         cancellation.step()?;
         let Ok(entry) = entry else { continue };
-        if entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.strip_prefix(PREFIX))
-            .is_some_and(|suffix| {
-                suffix.len() == RANDOM && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
-            })
-        {
-            drop(Slot::lock(entry.path()));
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        if name.strip_prefix(PREFIX).is_some_and(|suffix| {
+            suffix.len() == RANDOM && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+        }) {
+            drop(Slot::lock(parent, name));
         }
     }
     Ok(())
@@ -109,28 +214,32 @@ pub(super) struct Stage {
 }
 
 impl Stage {
-    pub fn new(parent: &Path) -> Result<Self, String> {
+    pub fn new(parent: &File) -> Result<Self, String> {
         recover(parent)?;
         // During long writes and sync there is no directory entry to leak.
         #[cfg(target_os = "linux")]
-        if let Ok(file) = OpenOptions::new()
-            .write(true)
-            .mode(0o600)
-            .custom_flags(libc::O_TMPFILE)
-            .open(parent)
-        {
-            return Ok(Self { file, slot: None });
+        if let Ok(file) = openat(
+            parent,
+            ".",
+            OFlags::WRONLY | OFlags::TMPFILE | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        ) {
+            return Ok(Self {
+                file: file.into(),
+                slot: None,
+            });
         }
         Self::named(parent).map_err(super::error)
     }
 
-    fn named(parent: &Path) -> io::Result<Self> {
+    fn named(parent: &File) -> io::Result<Self> {
         let slot = Slot::create(parent)?;
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&slot.data)?;
+        let file = File::from(openat(
+            &slot.lock,
+            slot.data.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )?);
         Ok(Self {
             file,
             slot: Some(slot),
@@ -138,54 +247,47 @@ impl Stage {
     }
 
     #[cfg(target_os = "linux")]
-    fn link(&mut self, parent: &Path) -> io::Result<()> {
-        use std::{
-            ffi::CString,
-            os::{fd::AsRawFd, unix::ffi::OsStrExt},
-        };
+    fn link(&mut self, parent: &File) -> io::Result<()> {
+        use rustix::fs::{CWD, linkat};
         let slot = Slot::create(parent)?;
-        let fd = self.file.as_raw_fd();
-        let path = CString::new(slot.data.as_os_str().as_bytes())?;
-        // SAFETY: the file and both C strings stay live across each linkat.
+        let name = slot.data.as_str();
         // Older kernels can require privileges for AT_EMPTY_PATH.
-        if unsafe {
-            libc::linkat(
-                fd,
-                c"".as_ptr(),
-                libc::AT_FDCWD,
-                path.as_ptr(),
-                libc::AT_EMPTY_PATH,
-            )
-        } != 0
-        {
-            let source = CString::new(format!("/proc/self/fd/{fd}"))?;
-            if unsafe {
-                libc::linkat(
-                    libc::AT_FDCWD,
-                    source.as_ptr(),
-                    libc::AT_FDCWD,
-                    path.as_ptr(),
-                    libc::AT_SYMLINK_FOLLOW,
-                )
-            } != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
+        if linkat(&self.file, "", &slot.lock, name, AtFlags::EMPTY_PATH).is_err() {
+            let source = format!("/proc/self/fd/{}", self.file.as_raw_fd());
+            linkat(CWD, source, &slot.lock, name, AtFlags::SYMLINK_FOLLOW)?;
         }
         self.slot = Some(slot);
         Ok(())
     }
 
     #[cfg(target_os = "linux")]
-    pub fn finish(&mut self, parent: &Path) -> Result<(), String> {
+    pub fn finish(&mut self, parent: &File) -> Result<(), String> {
         if self.slot.is_none() {
             self.link(parent).map_err(super::error)?;
         }
         Ok(())
     }
 
-    pub fn publish(self, destination: &Path) -> Result<(), String> {
-        fs::rename(&self.slot.as_ref().unwrap().data, destination).map_err(super::error)
+    pub fn publish(
+        self,
+        parent: &File,
+        destination: &Path,
+        mut sync_dir: impl FnMut(&File) -> io::Result<()>,
+    ) -> Result<(), String> {
+        let name = basename(destination);
+        let slot = self.slot.unwrap();
+        rustix::fs::renameat(&slot.lock, slot.data.as_str(), parent, name)
+            .map_err(|e| super::error(e.into()))?;
+
+        // The file was synced before publication. Persist both sides of
+        // the rename and removal of the staging directory. Always attempt
+        // the destination barrier, even if the source sync failed.
+        let source = sync_dir(&slot.lock);
+        drop(slot);
+        let target = sync_dir(parent);
+        target.and(source).map_err(|e| {
+            format!("write-file error: file replaced but durability not confirmed: {e}")
+        })
     }
 }
 
@@ -197,13 +299,58 @@ mod tests {
         process::Command,
         time::{Duration, Instant},
     };
+    use std::{
+        os::unix::fs::{MetadataExt, PermissionsExt},
+        path::PathBuf,
+    };
+
+    #[test]
+    fn sync_both_directories_after_rename_and_report_post_commit_failures() {
+        for fail_at in [None, Some(0), Some(1)] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("target");
+            fs::write(&path, "old").unwrap();
+            let prepared =
+                super::super::prepare(path.to_str().unwrap().into(), "new".into()).unwrap();
+            let source = prepared
+                .stage
+                .slot
+                .as_ref()
+                .unwrap()
+                .lock
+                .metadata()
+                .unwrap()
+                .ino();
+            let mut calls = Vec::new();
+            let result = prepared.stage.publish(&prepared.parent, &path, |dir| {
+                assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+                calls.push(dir.metadata()?.ino());
+                if fail_at == Some(calls.len() - 1) {
+                    return Err(io::Error::other("sync failed"));
+                }
+                dir.sync_all()
+            });
+            assert_eq!(calls, [source, root.path().metadata().unwrap().ino()]);
+            if fail_at.is_some() {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .contains("file replaced but durability not confirmed")
+                );
+            } else {
+                result.unwrap();
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        }
+    }
 
     #[test]
     fn killed_writer_cleanup() {
         const CHILD: &str = "DLISP_TEST_KILLED_WRITER";
         if let Some(path) = std::env::var_os(CHILD) {
             let root = PathBuf::from(path);
-            let parent = root.join("writes");
+            let parent = File::open(root.join("writes")).unwrap();
             let mut normal = Stage::new(&parent).unwrap();
             normal.file.write_all(b"in progress").unwrap();
             let mut fallback = Stage::named(&parent).unwrap();
@@ -243,7 +390,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        recover(&parent).unwrap();
+        recover(&File::open(&parent).unwrap()).unwrap();
         let count = || fs::read_dir(&parent).unwrap().count();
         let live = count();
         child.kill().unwrap();
@@ -251,11 +398,37 @@ mod tests {
         // Original, named fallback, and either the transient publication
         // link or the normal named file on a filesystem without O_TMPFILE.
         assert_eq!(live, 3);
-        assert_eq!(count(), 3);
+        // No later dlisp write (or explicit recovery) may be necessary.
+        let start = Instant::now();
+        while count() != 1 {
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "staging files survived SIGKILL"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(fs::read_to_string(&target).unwrap(), "old");
-        super::super::write(parent.join("next").to_str().unwrap().into(), "new".into()).unwrap();
-        assert_eq!(count(), 2);
-        assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+    }
+
+    #[test]
+    fn recovery_still_handles_orphans_if_watcher_also_dies() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent
+            .path()
+            .join(format!("{PREFIX}{}", "c".repeat(RANDOM)));
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(
+            dir.join(format!("data-{}", dir.metadata().unwrap().ino())),
+            "orphan",
+        )
+        .unwrap();
+        super::super::write(
+            parent.path().join("next").to_str().unwrap().into(),
+            "new".into(),
+        )
+        .unwrap();
+        assert!(!dir.exists());
     }
 
     #[test]
@@ -274,7 +447,7 @@ mod tests {
         .unwrap();
         let alias = path.join(format!("{PREFIX}{}", "b".repeat(RANDOM)));
         std::os::unix::fs::symlink(&unrelated, &alias).unwrap();
-        recover(path).unwrap();
+        recover(&File::open(path).unwrap()).unwrap();
         assert_eq!(fs::read_to_string(data).unwrap(), "keep");
         assert!(alias.is_symlink());
         assert_eq!(fs::read_dir(unrelated).unwrap().count(), 2);

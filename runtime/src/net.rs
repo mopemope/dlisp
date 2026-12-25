@@ -202,6 +202,13 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
     use Arg::{Int, Text};
     let io_error = |e: std::io::Error| e.to_string();
     match (name, args) {
+        ("http-settings", [Text(op)]) if op == "native-workers" => {
+            Ok(Output::Int(crate::native::process_limit()? as i64))
+        }
+        ("http-settings", [Text(op), Int(n)]) if op == "native-workers" => {
+            crate::native::set_process_limit(*n)?;
+            Ok(Output::Success)
+        }
         ("string-byte-length", [Text(s)]) => Ok(Output::Int(s.len() as i64)),
         ("http3-listen" | "https-listen", [Text(addr), Text(cert), Text(key), rest @ ..]) => {
             let ca = match rest {

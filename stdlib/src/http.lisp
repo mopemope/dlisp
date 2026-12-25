@@ -409,6 +409,13 @@
         (http-setting settings :shutdown-timeout-ms) (get settings :stream-path 0)
         (get settings :request-timeout-ms -1) (http-setting options :native-workers)))))
 
+(defun http-native-worker-limit ()
+  (http-settings "native-workers"))
+
+(defun http-set-native-worker-limit (limit)
+  (unless (= (type-of limit) "integer") (throw "expected integer native worker limit"))
+  (http-settings "native-workers" limit))
+
 (defun http-reconfigure (listener options)
   (http-configure listener "update" options))
 

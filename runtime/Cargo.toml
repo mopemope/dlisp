@@ -26,6 +26,10 @@ rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs
 serde_json = { workspace = true }
 tempfile = "3.8"
 
+[target.'cfg(unix)'.dependencies]
+fastrand = "2"
+rustix = { version = "1", features = ["fs"] }
+
 [build-dependencies]
 pkg-config = "0.3"
 

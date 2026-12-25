@@ -679,6 +679,7 @@ version = "0.0.1"
 dependencies = [
  "base64",
  "bytes",
+ "fastrand",
  "flate2",
  "futures",
  "h2",
@@ -688,6 +689,7 @@ dependencies = [
  "libc",
  "pkg-config",
  "quinn",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",
