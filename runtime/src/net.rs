@@ -14,8 +14,9 @@ use std::time::Duration;
 
 pub(crate) enum Socket {
     ChunkWriter(Mutex<Option<Arc<Socket>>>),
-    WsParts(Mutex<crate::websocket::Parts>),
+    WsParts(bool, Mutex<Box<crate::websocket::Parts>>),
     Ws(Mutex<crate::websocket::Session>),
+    Quic(crate::http3::Listener),
     Listener(TcpListener, Option<Arc<rustls::ServerConfig>>),
     Tls(Mutex<State>),
     Body(Arc<Socket>, Mutex<crate::http::Body>),
@@ -150,6 +151,15 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
     let io_error = |e: std::io::Error| e.to_string();
     match (name, args) {
         ("string-byte-length", [Text(s)]) => Ok(Output::Int(s.len() as i64)),
+        ("http3-listen", [Text(addr), Text(cert), Text(key), rest @ ..]) => {
+            let ca = match rest {
+                [] => None,
+                [Text(path)] => Some(path.as_str()),
+                _ => return Err("invalid HTTP/3 arguments".into()),
+            };
+            let config = crate::tls::config(cert, key, ca)?;
+            insert(Socket::Quic(crate::http3::Listener::new(addr, config)?))
+        }
         ("tcp-listen", [Text(addr)])
         | ("tls-listen", [Text(addr), Text(_), Text(_)])
         | ("tls-listen", [Text(addr), Text(_), Text(_), Text(_)]) => {
@@ -167,6 +177,9 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
         }
         ("tcp-local-addr", [Int(id)]) => {
             let socket = lookup(*id)?;
+            if let Socket::Quic(listener) = socket.as_ref() {
+                return listener.addr().map(Output::Text);
+            }
             let Socket::Listener(listener, _) = socket.as_ref() else {
                 return Err("expected listener".into());
             };
@@ -179,6 +192,10 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
             // listener even when no peer ever connects. IDs are never reused.
             let (stream, config) = loop {
                 let socket = lookup(*id)?;
+                if let Socket::Quic(listener) = socket.as_ref() {
+                    let incoming = listener.accept()?;
+                    return insert(Socket::Tls(Mutex::new(State::Quic(Box::new(incoming)))));
+                }
                 let Socket::Listener(listener, config) = socket.as_ref() else {
                     return Err("expected listener".into());
                 };
@@ -226,9 +243,19 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
             }
         }
         ("websocket-open", [Int(id), Text(key), rest @ ..]) => {
-            let parts = match rest {
-                [] => false,
-                [Text(mode)] if mode == "parts" => true,
+            let (parts, selected, offered, extensions) = match rest {
+                [] => (false, "", "", ""),
+                [Text(mode)] if mode == "parts" => (true, "", "", ""),
+                [Text(mode), Text(selected), Text(offered), Text(ext)]
+                    if mode == "parts" || mode == "messages" =>
+                {
+                    (
+                        mode == "parts",
+                        selected.as_str(),
+                        offered.as_str(),
+                        ext.as_str(),
+                    )
+                }
                 _ => return Err("invalid WebSocket mode".into()),
             };
             let socket = lookup(*id)?;
@@ -238,11 +265,13 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
             ) {
                 return Err("expected stream".into());
             }
-            insert(crate::websocket::Session::open(socket, key, parts)?)
+            insert(crate::websocket::Session::open(
+                socket, key, parts, selected, offered, extensions,
+            )?)
         }
         ("websocket-read-part" | "websocket-write-part", [Int(id), rest @ ..]) => {
             let socket = lookup(*id)?;
-            let Socket::WsParts(ws) = socket.as_ref() else {
+            let Socket::WsParts(true, ws) = socket.as_ref() else {
                 return Err("expected streaming WebSocket".into());
             };
             let mut ws = ws.lock().unwrap();
@@ -256,6 +285,14 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
         }
         ("websocket-read" | "websocket-write", [Int(id), rest @ ..]) => {
             let socket = lookup(*id)?;
+            if let Socket::WsParts(false, ws) = socket.as_ref() {
+                let mut ws = ws.lock().unwrap();
+                return match (name, rest) {
+                    ("websocket-read", []) => ws.message(),
+                    ("websocket-write", [data]) => ws.send_message(data),
+                    _ => Err("invalid WebSocket arguments".into()),
+                };
+            }
             let Socket::Ws(ws) = socket.as_ref() else {
                 return Err("expected WebSocket".into());
             };
@@ -318,7 +355,7 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                 return Err("expected TLS stream".into());
             };
             let mut state = state.lock().unwrap();
-            let State::Http2(session) = &mut *state else {
+            let (State::Http2(session) | State::Http3(session)) = &mut *state else {
                 return Err("expected HTTP/2 session".into());
             };
             match (name, rest) {
@@ -398,7 +435,10 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
         }),
         ("tcp-close", [Int(id)]) => {
             let socket = TABLE.lock().unwrap().sockets.remove(id);
-            socket.ok_or("invalid TCP handle")?;
+            let socket = socket.ok_or("invalid TCP handle")?;
+            if let Socket::Quic(listener) = socket.as_ref() {
+                listener.stop();
+            }
             Ok(Output::Success)
         }
         _ => Err("invalid arguments".into()),
@@ -587,6 +627,12 @@ pub unsafe extern "C" fn dlisp_websocket_write_part(args: *mut DlispValue) -> *m
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_http_stream_open(args: *mut DlispValue) -> *mut DlispValue {
     unsafe { compiled("http-stream-open", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_http3_listen(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("http3-listen", args) }
 }
 /// # Safety
 /// `args` must be null or a valid runtime argument list.

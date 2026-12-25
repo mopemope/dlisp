@@ -57,6 +57,7 @@ pub struct BuiltinDefinitions {
     pub dlisp_tcp_read_line: FuncId,
     pub dlisp_http_negotiate: FuncId,
     pub dlisp_http2_next: FuncId,
+    pub dlisp_http3_listen: FuncId,
     pub dlisp_http_stream_open: FuncId,
     pub dlisp_websocket_write_part: FuncId,
     pub dlisp_websocket_read_part: FuncId,
@@ -616,6 +617,9 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
     let http_stream_open_id = module
         .declare_function("dlisp_http_stream_open", Linkage::Import, &read_file_sig)
         .map_err(|e| e.to_string())?;
+    let http3_listen_id = module
+        .declare_function("dlisp_http3_listen", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
     let http2_next_id = module
         .declare_function("dlisp_http2_next", Linkage::Import, &read_file_sig)
         .map_err(|e| e.to_string())?;
@@ -1020,6 +1024,7 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_tcp_read_line: tcp_read_line_id,
         dlisp_http_negotiate: http_negotiate_id,
         dlisp_http2_next: http2_next_id,
+        dlisp_http3_listen: http3_listen_id,
         dlisp_http_stream_open: http_stream_open_id,
         dlisp_websocket_write_part: websocket_write_part_id,
         dlisp_websocket_read_part: websocket_read_part_id,

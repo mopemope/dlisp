@@ -1,7 +1,10 @@
 //! Incremental RFC 6455 messages. A single frame may be larger than memory
 //! we want to retain. Decode its header separately and track the mask offset.
-use super::Transport;
-use crate::net::Output;
+use super::{
+    Transport,
+    deflate::{Decoder, Encoder},
+};
+use crate::net::{Arg, Output};
 use std::io::{self, Cursor, Read, Write};
 use tungstenite::protocol::frame::{
     FrameHeader,
@@ -61,22 +64,31 @@ pub(crate) struct Parts {
     output: MessageState,
     frame: Option<Frame>,
     closed: bool,
+    compressed: bool,
+    limit: u64,
+    encoder: Option<Encoder>,
+    decoder: Option<Decoder>,
 }
 
 impl Parts {
-    pub(super) fn new(io: Transport) -> Self {
+    pub(super) fn new(io: Transport, compressed: bool, parts: bool) -> Self {
         Self {
             io,
             input: MessageState::default(),
             output: MessageState::default(),
             frame: None,
             closed: false,
+            compressed,
+            limit: if parts { LIMIT } else { super::MAX as u64 },
+            encoder: None,
+            decoder: None,
         }
     }
 
     fn send(&mut self, opcode: OpCode, data: &[u8], end: bool) -> io::Result<()> {
         let header = FrameHeader {
             opcode,
+            rsv1: self.compressed && matches!(opcode, OpCode::Data(Data::Text | Data::Binary)),
             is_final: end,
             ..Default::default()
         };
@@ -116,7 +128,13 @@ impl Parts {
             .ok()
             .flatten()
             .ok_or_else(|| self.fail(1002))?;
-        if h.rsv1 || h.rsv2 || h.rsv3 || n > i64::MAX as u64 || h.len(n) != size {
+        if (h.rsv1
+            && (!self.compressed || !matches!(h.opcode, OpCode::Data(Data::Text | Data::Binary))))
+            || h.rsv2
+            || h.rsv3
+            || n > i64::MAX as u64
+            || h.len(n) != size
+        {
             return Err(self.fail(1002));
         }
         let mask = h.mask.ok_or_else(|| self.fail(1002))?;
@@ -157,8 +175,43 @@ impl Parts {
     }
 
     pub(crate) fn read(&mut self) -> Result<Output, String> {
+        loop {
+            if self.closed {
+                return Ok(Output::Eof);
+            }
+            let kind = if self.decoder.as_ref().is_some_and(Decoder::pending) {
+                self.input.kind.ok_or("missing compressed message")?
+            } else {
+                let Some((kind, bytes, end)) = self.wire_part()? else {
+                    return Ok(Output::Eof);
+                };
+                if let Some(decoder) = self.decoder.as_mut() {
+                    decoder.feed(bytes, end);
+                } else {
+                    return self.part(kind, bytes, end);
+                }
+                kind
+            };
+            let (bytes, end) = self
+                .decoder
+                .as_mut()
+                .unwrap()
+                .next()
+                .map_err(|code| self.fail(code))?;
+            if end {
+                self.decoder = None;
+            }
+            let skip = bytes.is_empty() && !end;
+            let part = self.part(kind, bytes, end)?;
+            if !skip {
+                return Ok(part);
+            }
+        }
+    }
+
+    fn wire_part(&mut self) -> Result<Option<(Data, Vec<u8>, bool)>, String> {
         if self.closed {
-            return Ok(Output::Eof);
+            return Ok(None);
         }
         while self.frame.is_none() {
             let (header, n, mask) = self.header()?;
@@ -166,7 +219,7 @@ impl Parts {
                 OpCode::Control(op) => {
                     self.control(op, n, mask, header.is_final)?;
                     if self.closed {
-                        return Ok(Output::Eof);
+                        return Ok(None);
                     }
                     continue;
                 }
@@ -174,7 +227,10 @@ impl Parts {
                 OpCode::Data(k @ (Data::Text | Data::Binary)) if self.input.kind.is_none() => k,
                 _ => return Err(self.fail(1002)),
             };
-            if n > LIMIT - self.input.size {
+            if header.rsv1 {
+                self.decoder = Some(Decoder::new());
+            }
+            if self.decoder.is_none() && n > self.limit - self.input.size {
                 return Err(self.fail(1009));
             }
             self.frame = Some(Frame {
@@ -204,6 +260,13 @@ impl Parts {
         if frame.left == 0 {
             self.frame = None;
         }
+        Ok(Some((kind, bytes, end)))
+    }
+
+    fn part(&mut self, kind: Data, bytes: Vec<u8>, end: bool) -> Result<Output, String> {
+        if bytes.len() as u64 > self.limit - self.input.size {
+            return Err(self.fail(1009));
+        }
         self.input
             .advance(kind, &bytes, end)
             .map_err(|code| self.fail(code))?;
@@ -212,6 +275,54 @@ impl Parts {
             bytes,
             if end { "final" } else { "more" },
         ))
+    }
+
+    pub(crate) fn message(&mut self) -> Result<Output, String> {
+        let mut all = Vec::new();
+        loop {
+            let Output::Part(kind, data, boundary) = self.read()? else {
+                return Ok(Output::Eof);
+            };
+            all.extend(data);
+            if boundary == "final" {
+                return if kind == "binary" {
+                    Ok(Output::Bytes(all))
+                } else if all.contains(&0) {
+                    Err("NUL in WebSocket text".into())
+                } else {
+                    String::from_utf8(all)
+                        .map(Output::Text)
+                        .map_err(|e| e.to_string())
+                };
+            }
+        }
+    }
+
+    pub(crate) fn send_message(&mut self, arg: &Arg) -> Result<Output, String> {
+        let (kind, data) = match arg {
+            Arg::Text(text) => ("text", text.as_bytes()),
+            Arg::Bytes(data) => ("binary", data.as_slice()),
+            _ => return Err("expected string or bytes".into()),
+        };
+        if data.len() > super::MAX {
+            return Err("message exceeds 1 MiB".into());
+        }
+        if data.is_empty() {
+            return self.write(kind, data, "final");
+        }
+        let mut pieces = data.chunks(BLOCK).peekable();
+        while let Some(piece) = pieces.next() {
+            self.write(
+                kind,
+                piece,
+                if pieces.peek().is_none() {
+                    "final"
+                } else {
+                    "more"
+                },
+            )?;
+        }
+        Ok(Output::Success)
     }
 
     pub(crate) fn write(
@@ -241,6 +352,19 @@ impl Parts {
         self.output
             .advance(kind, data, end)
             .map_err(|code| self.fail(code))?;
+        let encoded;
+        let data = if self.compressed {
+            encoded = self
+                .encoder
+                .get_or_insert_with(Encoder::new)
+                .encode(data, end)?;
+            if end {
+                self.encoder = None;
+            }
+            encoded.as_slice()
+        } else {
+            data
+        };
         self.send(OpCode::Data(op), data, end)
             .map_err(|e| e.to_string())?;
         Ok(Output::Success)

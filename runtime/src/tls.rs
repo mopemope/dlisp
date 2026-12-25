@@ -56,11 +56,19 @@ pub(crate) enum State {
     Fresh(TcpStream, Arc<ServerConfig>),
     Http1(Box<Tls>),
     Http2(crate::http2::Session),
+    Quic(Box<quinn::Incoming>),
+    Http3(crate::http2::Session),
     Closed,
 }
 
 impl State {
     pub(crate) fn negotiate(&mut self, path: &str) -> Result<&'static str, String> {
+        if matches!(self, Self::Quic(_)) {
+            let Self::Quic(incoming) = std::mem::replace(self, Self::Closed) else {
+                unreachable!()
+            };
+            *self = Self::Http3(crate::http3::session(*incoming, Arc::from(path))?);
+        }
         if matches!(self, Self::Fresh(..)) {
             let Self::Fresh(stream, mut config) = std::mem::replace(self, Self::Closed) else {
                 unreachable!()
@@ -72,6 +80,7 @@ impl State {
         }
         match self {
             Self::Http2(_) => Ok("h2"),
+            Self::Http3(_) => Ok("h3"),
             Self::Http1(_) => Ok("http/1.1"),
             _ => Err("TLS connection closed".into()),
         }

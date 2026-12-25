@@ -9,6 +9,7 @@ use tungstenite::{
     protocol::{Role, WebSocketConfig},
 };
 
+mod deflate;
 mod parts;
 pub(crate) use parts::Parts;
 
@@ -53,25 +54,78 @@ impl Write for Transport {
     }
 }
 
+fn negotiate(selected: &str, offered: &str, extensions: &str) -> Result<http::HeaderMap, String> {
+    let mut headers = http::HeaderMap::new();
+    let mut names = std::collections::HashSet::new();
+    if !offered.is_empty() {
+        for part in offered.split(',') {
+            let name = part.trim_matches([' ', '\t']);
+            if name.is_empty() || !name.bytes().all(crate::http::token) || !names.insert(name) {
+                return Err("invalid WebSocket subprotocol list".into());
+            }
+        }
+    }
+    if !selected.is_empty() {
+        if !names.contains(selected) {
+            return Err("WebSocket subprotocol not offered".into());
+        }
+        headers.insert(
+            "sec-websocket-protocol",
+            http::HeaderValue::from_str(selected).map_err(|e| e.to_string())?,
+        );
+    }
+    if let Some(response) = deflate::negotiate(extensions) {
+        headers.insert(
+            "sec-websocket-extensions",
+            http::HeaderValue::from_static(response),
+        );
+    }
+    Ok(headers)
+}
+
 pub(crate) struct Session(WebSocket<Transport>);
 impl Session {
-    pub(crate) fn open(socket: Arc<Socket>, key: &str, parts: bool) -> Result<Socket, String> {
+    pub(crate) fn open(
+        socket: Arc<Socket>,
+        key: &str,
+        parts: bool,
+        selected: &str,
+        offered: &str,
+        extensions: &str,
+    ) -> Result<Socket, String> {
+        let headers = negotiate(selected, offered, extensions)?;
+        let compressed = headers.contains_key("sec-websocket-extensions");
         if let Socket::Exchange(exchange) = socket.as_ref() {
-            let tunnel = exchange.lock().unwrap().tunnel()?;
-            return Ok(Self::session(Transport::Http2(tunnel), parts));
+            let tunnel = exchange.lock().unwrap().tunnel(headers)?;
+            return Ok(Self::session(Transport::Http2(tunnel), parts, compressed));
         }
         if key.len() != 24 || !STANDARD.decode(key).is_ok_and(|v| v.len() == 16) {
             return Err("invalid WebSocket key".into());
         }
         let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
         let mut transport = Transport::Http1(socket);
-        write!(transport,"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").map_err(|e|e.to_string())?;
-        Ok(Self::session(transport, parts))
+        let mut response = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n"
+        );
+        for (key, value) in &headers {
+            response.push_str(key.as_str());
+            response.push_str(": ");
+            response.push_str(value.to_str().map_err(|e| e.to_string())?);
+            response.push_str("\r\n");
+        }
+        response.push_str("\r\n");
+        transport
+            .write_all(response.as_bytes())
+            .map_err(|e| e.to_string())?;
+        Ok(Self::session(transport, parts, compressed))
     }
 
-    fn session(transport: Transport, parts: bool) -> Socket {
-        if parts {
-            return Socket::WsParts(std::sync::Mutex::new(Parts::new(transport)));
+    fn session(transport: Transport, parts: bool, compressed: bool) -> Socket {
+        if parts || compressed {
+            return Socket::WsParts(
+                parts,
+                std::sync::Mutex::new(Box::new(Parts::new(transport, compressed, parts))),
+            );
         }
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX))

@@ -42,6 +42,9 @@ pub fn compile_builtin<M: Module>(
             compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_http_negotiate)
         }
         "http2-next" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_http2_next),
+        "http3-listen" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_http3_listen)
+        }
         "http-stream-open" => {
             compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_http_stream_open)
         }
