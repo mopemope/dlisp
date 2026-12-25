@@ -1,10 +1,11 @@
 use crate::errors::{gc_string, raise_message};
+use crate::http_cancel::{NativeLoop, native_try};
 use crate::lists::list_to_vec;
 use crate::value::{DlispValue, ValueType};
 use crate::{dlisp_make_bool, dlisp_make_nil};
 use std::ffi::CStr;
 use std::fs;
-use std::io::{self, BufRead, ErrorKind, Read};
+use std::io::{self, BufRead, ErrorKind, Read, Write};
 
 unsafe fn path_arg(val: *mut DlispValue, message: &str) -> Result<String, *mut DlispValue> {
     unsafe {
@@ -75,7 +76,9 @@ pub unsafe extern "C" fn dlisp_list_dir(val: *mut DlispValue) -> *mut DlispValue
         Err(error) => return raise_message(&format!("list-dir error for path '{path}': {error}")),
     };
     let mut files = Vec::new();
+    let mut ticks = NativeLoop::default();
     for entry in entries {
+        native_try!(ticks.step());
         match entry {
             Ok(entry) => {
                 if let Ok(name) = entry.file_name().into_string() {
@@ -86,7 +89,9 @@ pub unsafe extern "C" fn dlisp_list_dir(val: *mut DlispValue) -> *mut DlispValue
         }
     }
     let mut list = dlisp_make_nil();
+    let mut ticks = NativeLoop::default();
     for file in files.into_iter().rev() {
+        native_try!(ticks.step());
         list = unsafe { crate::dlisp_make_cons(gc_string(&file), list) };
     }
     list
@@ -124,12 +129,50 @@ pub unsafe extern "C" fn dlisp_read_file(val: *mut DlispValue) -> *mut DlispValu
         Ok(path) => path,
         Err(error) => return error,
     };
-    match fs::read_to_string(path) {
-        Ok(content) if content.contains('\0') => raise_message("read-file result contains NUL"),
-        Ok(content) => gc_string(&content),
-        Err(error) if error.kind() == ErrorKind::NotFound => dlisp_make_nil(),
-        Err(error) => raise_message(&format!("read-file error: {error}")),
+    match read_file(&path) {
+        Ok(Some(content)) => gc_string(&content),
+        Ok(None) => dlisp_make_nil(),
+        Err(error) => raise_message(&error),
     }
+}
+
+const BLOCK: usize = 64 * 1024;
+
+pub fn read_file(path: &str) -> Result<Option<String>, String> {
+    crate::http_cancel::check()?;
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("read-file error: {error}")),
+    };
+    let mut bytes = Vec::new();
+    loop {
+        crate::http_cancel::check()?;
+        let n = (&mut file)
+            .take(BLOCK as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("read-file error: {error}"))?;
+        if n < BLOCK {
+            break;
+        }
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| "read-file error: stream did not contain valid UTF-8")?;
+    if text.contains('\0') {
+        return Err("read-file result contains NUL".into());
+    }
+    Ok(Some(text))
+}
+
+pub fn write_file(path: &str, content: &str) -> Result<(), String> {
+    crate::http_cancel::check()?;
+    let mut file = fs::File::create(path).map_err(|error| format!("write-file error: {error}"))?;
+    for block in content.as_bytes().chunks(BLOCK) {
+        crate::http_cancel::check()?;
+        file.write_all(block)
+            .map_err(|error| format!("write-file error: {error}"))?;
+    }
+    Ok(())
 }
 
 /// Reads one line from the process's shared stdin buffer.
@@ -208,8 +251,8 @@ pub unsafe extern "C" fn dlisp_write_file(args: *mut DlispValue) -> *mut DlispVa
         Ok(content) => content,
         Err(error) => return error,
     };
-    match fs::write(path, content) {
+    match write_file(&path, &content) {
         Ok(()) => dlisp_make_bool(true),
-        Err(error) => raise_message(&format!("write-file error: {error}")),
+        Err(error) => raise_message(&error),
     }
 }

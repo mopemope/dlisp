@@ -8,7 +8,7 @@ name = "dlisp_runtime"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
-tokio = { workspace = true, features = ["net", "sync", "signal"] }
+tokio = { workspace = true, features = ["net", "sync", "signal", "io-util"] }
 h2 = "0.4.20"
 flate2 = "1"
 h3 = { version = "0.0.9", features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }

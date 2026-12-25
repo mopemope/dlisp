@@ -1,4 +1,5 @@
 use crate::constructors::{dlisp_make_empty_list, dlisp_make_nil};
+use crate::http_cancel::{NativeLoop, native_try};
 use crate::value::{DlispValue, ValueType};
 
 /// # Safety
@@ -28,7 +29,9 @@ pub(crate) unsafe fn build_list(elems: &[*mut DlispValue]) -> *mut DlispValue {
     }
     unsafe {
         let mut acc = dlisp_make_nil();
+        let mut ticks = NativeLoop::default();
         for e in elems.iter().rev() {
+            native_try!(ticks.step());
             acc = dlisp_make_cons(*e, acc);
         }
         acc
@@ -95,20 +98,15 @@ pub unsafe extern "C" fn dlisp_append(a: *mut DlispValue, b: *mut DlispValue) ->
             if v.is_null() || (*v).type_ == ValueType::Nil {
                 continue;
             }
-            match (*v).type_ {
-                ValueType::List => match list_to_vec(v) {
-                    Some(mut l) => elems.append(&mut l),
-                    None => {
-                        return crate::errors::raise_message("append requires lists or vectors");
-                    }
-                },
-                ValueType::Vector => elems.append(&mut vector_to_vec(v)),
-                _ => {
-                    return crate::errors::raise_message("append requires lists or vectors");
-                }
-            }
+            let Some(mut items) = native_try!(collect_sequence(v)) else {
+                return crate::errors::raise_message("append requires lists or vectors");
+            };
+            elems.append(&mut items);
         }
-        build_list(&elems)
+        let result = build_list(&elems);
+        // The temporary Rust Vec does not keep either GC input alive.
+        std::hint::black_box((a, b));
+        result
     }
 }
 
@@ -120,17 +118,19 @@ pub unsafe extern "C" fn dlisp_reverse(val: *mut DlispValue) -> *mut DlispValue 
         if val.is_null() || (*val).type_ == ValueType::Nil {
             return dlisp_make_nil();
         }
-        match (*val).type_ {
+        let result = match (*val).type_ {
             ValueType::List => {
-                let mut elems = list_to_vec(val).unwrap_or_default();
+                let mut elems = native_try!(collect_sequence(val)).unwrap_or_default();
                 elems.reverse();
                 build_list(&elems)
             }
             ValueType::Vector => {
-                let mut elems = vector_to_vec(val);
+                let mut elems = native_try!(collect_sequence(val)).unwrap_or_default();
                 elems.reverse();
                 let rv = dlisp_make_vector(elems.len());
+                let mut ticks = NativeLoop::default();
                 for e in &elems {
+                    native_try!(ticks.step());
                     dlisp_vector_push(rv, *e);
                 }
                 rv
@@ -139,7 +139,9 @@ pub unsafe extern "C" fn dlisp_reverse(val: *mut DlispValue) -> *mut DlispValue 
                 eprintln!("Type Error: reverse requires a list or vector");
                 std::process::abort();
             }
-        }
+        };
+        std::hint::black_box(val);
+        result
     }
 }
 
@@ -152,15 +154,8 @@ pub unsafe extern "C" fn dlisp_last(val: *mut DlispValue) -> *mut DlispValue {
             return dlisp_make_nil();
         }
         match (*val).type_ {
-            ValueType::List => match list_to_vec(val) {
-                Some(elems) => elems
-                    .last()
-                    .copied()
-                    .unwrap_or_else(crate::constructors::nil_value),
-                None => dlisp_make_nil(),
-            },
-            ValueType::Vector => {
-                let elems = vector_to_vec(val);
+            ValueType::List | ValueType::Vector => {
+                let elems = native_try!(collect_sequence(val)).unwrap_or_default();
                 elems
                     .last()
                     .copied()
@@ -182,9 +177,9 @@ pub unsafe extern "C" fn dlisp_butlast(val: *mut DlispValue) -> *mut DlispValue 
         if val.is_null() || (*val).type_ == ValueType::Nil {
             return dlisp_make_nil();
         }
-        match (*val).type_ {
+        let result = match (*val).type_ {
             ValueType::List => {
-                let mut elems = list_to_vec(val).unwrap_or_default();
+                let mut elems = native_try!(collect_sequence(val)).unwrap_or_default();
                 if elems.is_empty() {
                     return dlisp_make_nil();
                 }
@@ -192,12 +187,14 @@ pub unsafe extern "C" fn dlisp_butlast(val: *mut DlispValue) -> *mut DlispValue 
                 build_list(&elems)
             }
             ValueType::Vector => {
-                let elems = vector_to_vec(val);
+                let elems = native_try!(collect_sequence(val)).unwrap_or_default();
                 if elems.is_empty() {
                     return dlisp_make_nil();
                 }
                 let rv = dlisp_make_vector(elems.len() - 1);
+                let mut ticks = NativeLoop::default();
                 for e in &elems[..elems.len() - 1] {
+                    native_try!(ticks.step());
                     dlisp_vector_push(rv, *e);
                 }
                 rv
@@ -206,30 +203,73 @@ pub unsafe extern "C" fn dlisp_butlast(val: *mut DlispValue) -> *mut DlispValue 
                 eprintln!("Type Error: butlast requires a list or vector argument");
                 std::process::abort();
             }
-        }
+        };
+        std::hint::black_box(val);
+        result
     }
 }
 
-unsafe fn flatten_into(val: *mut DlispValue, out: &mut Vec<*mut DlispValue>) {
+// Traverse GC-owned storage in place. Preserve short-circuiting on error.
+pub(crate) unsafe fn visit_sequence(
+    val: *mut DlispValue,
+    ticks: &mut NativeLoop,
+    mut visit: impl FnMut(*mut DlispValue, &mut NativeLoop) -> Result<(), String>,
+) -> Result<bool, String> {
     unsafe {
-        if val.is_null() {
-            return;
-        }
-        match (*val).type_ {
-            ValueType::List | ValueType::Vector => {
-                let elems = if (*val).type_ == ValueType::Vector {
-                    vector_to_vec(val)
-                } else {
-                    list_to_vec(val).unwrap_or_default()
-                };
-                for e in &elems {
-                    flatten_into(*e, out);
+        match val.as_ref().map(|v| v.type_) {
+            Some(ValueType::Vector) => {
+                if let Some(data) = (*val).payload.vector_val.as_ref() {
+                    for i in 0..data.len {
+                        ticks.step()?;
+                        visit(*data.data.add(i), ticks)?;
+                    }
                 }
             }
-            ValueType::Nil => {}
-            _ => out.push(val),
+            Some(ValueType::List) => {
+                let mut tail = val;
+                while let Some((item, next)) = list_cell(tail) {
+                    ticks.step()?;
+                    visit(item, ticks)?;
+                    tail = next;
+                }
+                if tail
+                    .as_ref()
+                    .is_some_and(|v| !matches!(v.type_, ValueType::List | ValueType::Nil))
+                {
+                    return Ok(false);
+                }
+            }
+            Some(ValueType::Nil) | None => {}
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
+pub(crate) unsafe fn collect_sequence(
+    val: *mut DlispValue,
+) -> Result<Option<Vec<*mut DlispValue>>, String> {
+    let mut items = Vec::new();
+    let valid = unsafe {
+        visit_sequence(val, &mut NativeLoop::default(), |item, _| {
+            items.push(item);
+            Ok(())
+        })?
+    };
+    Ok(valid.then_some(items))
+}
+
+unsafe fn flatten_into(
+    val: *mut DlispValue,
+    out: &mut Vec<*mut DlispValue>,
+    ticks: &mut NativeLoop,
+) -> Result<(), String> {
+    unsafe {
+        if !visit_sequence(val, ticks, |item, ticks| flatten_into(item, out, ticks))? {
+            out.push(val);
         }
     }
+    Ok(())
 }
 
 /// Converts a vector into a list with the same elements. Nil passes through.
@@ -243,9 +283,9 @@ pub unsafe extern "C" fn dlisp_vector_to_list(val: *mut DlispValue) -> *mut Dlis
         if val.is_null() || (*val).type_ == ValueType::Nil {
             return dlisp_make_nil();
         }
-        match (*val).type_ {
+        let result = match (*val).type_ {
             ValueType::Vector => {
-                let elems = vector_to_vec(val);
+                let elems = native_try!(collect_sequence(val)).unwrap_or_default();
                 build_list(&elems)
             }
             ValueType::List => val,
@@ -253,7 +293,9 @@ pub unsafe extern "C" fn dlisp_vector_to_list(val: *mut DlispValue) -> *mut Dlis
                 eprintln!("Type Error: vector to list requires a vector");
                 std::process::abort();
             }
-        }
+        };
+        std::hint::black_box(val);
+        result
     }
 }
 
@@ -263,8 +305,10 @@ pub unsafe extern "C" fn dlisp_vector_to_list(val: *mut DlispValue) -> *mut Dlis
 pub unsafe extern "C" fn dlisp_flatten(val: *mut DlispValue) -> *mut DlispValue {
     unsafe {
         let mut out: Vec<*mut DlispValue> = Vec::new();
-        flatten_into(val, &mut out);
-        build_list(&out)
+        native_try!(flatten_into(val, &mut out, &mut NativeLoop::default()));
+        let result = build_list(&out);
+        std::hint::black_box(val);
+        result
     }
 }
 
@@ -300,15 +344,17 @@ pub unsafe extern "C" fn dlisp_take(
         }
         let result = match (*val).type_ {
             ValueType::List => {
-                let elems = list_to_vec(val).unwrap_or_default();
+                let elems = native_try!(collect_sequence(val)).unwrap_or_default();
                 let take_len = elems.len().min(n);
                 build_list(&elems[..take_len])
             }
             ValueType::Vector => {
-                let elems = vector_to_vec(val);
+                let elems = native_try!(collect_sequence(val)).unwrap_or_default();
                 let take_len = elems.len().min(n);
                 let rv = dlisp_make_vector(take_len);
+                let mut ticks = NativeLoop::default();
                 for e in &elems[..take_len] {
+                    native_try!(ticks.step());
                     dlisp_vector_push(rv, *e);
                 }
                 rv
@@ -338,15 +384,17 @@ pub unsafe extern "C" fn dlisp_drop(
         }
         let result = match (*val).type_ {
             ValueType::List => {
-                let elems = list_to_vec(val).unwrap_or_default();
+                let elems = native_try!(collect_sequence(val)).unwrap_or_default();
                 let drop_len = elems.len().min(n);
                 build_list(&elems[drop_len..])
             }
             ValueType::Vector => {
-                let elems = vector_to_vec(val);
+                let elems = native_try!(collect_sequence(val)).unwrap_or_default();
                 let drop_len = elems.len().min(n);
                 let rv = dlisp_make_vector(elems.len() - drop_len);
+                let mut ticks = NativeLoop::default();
                 for e in &elems[drop_len..] {
+                    native_try!(ticks.step());
                     dlisp_vector_push(rv, *e);
                 }
                 rv
@@ -372,11 +420,7 @@ pub unsafe extern "C" fn dlisp_zip(args: *mut DlispValue) -> *mut DlispValue {
         let mut columns = Vec::new();
         let mut tail = args;
         while let Some((value, rest)) = list_cell(tail) {
-            let elements = if !value.is_null() && (*value).type_ == ValueType::Vector {
-                vector_to_vec(value)
-            } else if let Some(items) = list_to_vec(value) {
-                items
-            } else {
+            let Some(elements) = native_try!(collect_sequence(value)) else {
                 return crate::errors::raise_message(
                     "zip requires all arguments to be lists or vectors",
                 );
@@ -389,9 +433,11 @@ pub unsafe extern "C" fn dlisp_zip(args: *mut DlispValue) -> *mut DlispValue {
             return dlisp_make_empty_list();
         }
         let mut rows = dlisp_make_nil();
+        let mut ticks = NativeLoop::default();
         for i in (0..len).rev() {
             let mut row = dlisp_make_nil();
             for column in columns.iter().rev() {
+                native_try!(ticks.step());
                 row = dlisp_make_cons(column[i], row);
             }
             rows = dlisp_make_cons(row, rows);

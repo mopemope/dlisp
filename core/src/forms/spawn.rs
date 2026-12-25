@@ -25,7 +25,7 @@ pub async fn spawn(
     let env_clone = env.clone();
     let local_session = Rc::clone(&interpreter.local_session);
 
-    tokio::task::spawn_local(dlisp_runtime::http_cancel::task_scope(async move {
+    tokio::task::spawn_local(dlisp_runtime::http_cancel::spawned_task(async move {
         let mut interpreter = Interpreter::with_local_session(local_session);
         // apply expects the arguments and env to be passed seamlessly.
         if let Err(err) = interpreter

@@ -146,7 +146,7 @@ pub unsafe extern "C" fn dlisp_spawn(closure_ptr: *mut DlispValue) {
         (closure_data.func_ptr as usize, closure_data.env as usize)
     };
 
-    tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(crate::http_cancel::spawned_worker(move || {
         let func: extern "C" fn(*mut c_void) -> i64 = unsafe { std::mem::transmute(func_ptr_val) };
         let env = env_ptr_val as *mut c_void;
 
@@ -157,7 +157,7 @@ pub unsafe extern "C" fn dlisp_spawn(closure_ptr: *mut DlispValue) {
         with_gc_registered(|| unsafe {
             let _res = GC_call_with_stack_base(run_closure_wrapper, local_closure_ptr);
         });
-    });
+    }));
 }
 
 extern "C" fn call_spawned_builtin(closure: *mut c_void) -> i64 {

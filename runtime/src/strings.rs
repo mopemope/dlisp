@@ -120,9 +120,15 @@ pub unsafe extern "C" fn dlisp_string_split(
         // A Rust Vec cannot root GC values. Keep only borrowed slices there
         // and link each new string into the traced list before allocating more.
         // Split left-to-right to preserve overlapping delimiter semantics.
-        let parts: Vec<_> = s.split(&sep).collect();
+        let mut ticks = crate::http_cancel::NativeLoop::default();
+        let mut parts = Vec::new();
+        for part in s.split(&sep) {
+            crate::http_cancel::native_try!(ticks.step());
+            parts.push(part);
+        }
         let mut list = crate::dlisp_make_nil();
         for part in parts.into_iter().rev() {
+            crate::http_cancel::native_try!(ticks.step());
             list = crate::dlisp_make_cons(gc_string(part), list);
         }
         list
@@ -147,8 +153,25 @@ pub unsafe extern "C" fn dlisp_string_replace(
         let Some(to) = string_arg(to_val) else {
             return raise_message("string-replace third arg must be a string");
         };
-        gc_string(&s.replace(&from, &to))
+        gc_string(&crate::http_cancel::native_try!(replace(&s, &from, &to)))
     }
+}
+
+pub fn replace(text: &str, from: &str, to: &str) -> Result<String, String> {
+    if crate::http_cancel::current().is_none() {
+        return Ok(text.replace(from, to));
+    }
+    let mut ticks = crate::http_cancel::NativeLoop::default();
+    let mut result = String::new();
+    let mut start = 0;
+    for (offset, matched) in text.match_indices(from) {
+        ticks.step()?;
+        result.push_str(&text[start..offset]);
+        result.push_str(to);
+        start = offset + matched.len();
+    }
+    result.push_str(&text[start..]);
+    Ok(result)
 }
 
 unsafe fn case_string(val: *mut DlispValue, op: &str, upper: bool) -> *mut DlispValue {

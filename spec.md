@@ -223,9 +223,13 @@
 - 期限の変更は各タイマーを次に開始・更新するときから適用する。TCP の I/O 期限は接続受付時と HTTP/1.1 の要求行を読み始めるときに設定する。待機中の読み取りや既存 WebSocket には遡及しない。ストリーミング対象は HTTP/1.1 の POST ヘッダー受信時、HTTP/2・HTTP/3 のストリーム受付時に決める。
 - `(http-shutdown listener)` は待受ハンドルを消費し、終了を要求して true を返す。ハンドラー内からも呼べる。HTTP/1.1 は次の要求待ちを解除し、進行中の応答を送ったら接続を閉じる。HTTP/2・HTTP/3 は GOAWAY を送り、新しいストリームを処理しない。受け付け済みの処理と WebSocket には猶予を与える。通常のタイムアウトも引き続き有効。
 - 要求ごとにハンドラーの呼び出し時点の `:request-timeout-ms` を使う。`(http-request-timeout request ms)` でその要求だけ 0〜86400000 ミリ秒に変更できる。起点はハンドラー開始時点のまま。期限切れ後の延長はエラー。通常の本文受信や処理枠の待機は含まない。応答生成前に期限が切れた場合はハンドラー復帰時に 504 を返す。送信開始後は新しいステータスを送らない。
-- `(http-serve-one listener handler)` を含め、要求マップの内部用 `:cancel-token` はハンドラーとその応答コールバックが戻るまで有効。終了猶予切れ、切断の検知、リクエスト期限切れで `(http-cancelled? request)` は true になり、`(http-check-cancelled request)` は "HTTP handler cancelled" を throw する。`(http-cancellable-sleep request ms)` は 0〜86400000 ミリ秒待機できる。
-- ハンドラーとその応答コールバックの `sleep`、`recv`、`(http-cancellable-sleep request ms)` は待機中に約 10 ミリ秒以下の間隔で確認し、キャンセル時に同じ例外を送出する。別の `spawn` には自動継承しない。サーバーは全ワーカーの復帰を待つ。
-- 計算ループ（`loop` / `recur`、`while`、`dotimes`、`dolist`）では 256 回の反復を目安にキャンセルを確認し、同じ例外を送出する。１回の反復中に行う長い処理やネイティブ関数を強制停止するものではない。
+- `(http-serve-one listener handler)` を含め、要求マップの内部用 `:cancel-token` はハンドラー、応答コールバックとその子タスクが終了するまで有効。終了猶予切れ、切断の検知、リクエスト期限切れで `(http-cancelled? request)` は true になり、`(http-check-cancelled request)` は "HTTP handler cancelled" を throw する。`(http-cancellable-sleep request ms)` は 0〜86400000 ミリ秒待機できる。
+- ハンドラーとその応答コールバックの `sleep`、`recv`、`(http-cancellable-sleep request ms)` は待機中に約 10 ミリ秒以下の間隔で確認し、キャンセル時に同じ例外を送出する。サーバーは全ワーカーの復帰を待つ。
+- 要求内の `spawn` はその時点の要求を子孫タスクに継承する。起動後に変更した期限も共有する。応答終了時（正常終了を含む）にも残った子孫をキャンセルし、実行開始前にキャンセルされた子の本体は実行しない。引数は従来どおり呼び出し元で評価する。子の終了は親や兄弟をキャンセルしない。親は子の完了を待たず、子の例外は親に伝播しない。要求外の `spawn` は独立して動く。
+- 計算ループ（`loop` / `recur`、`while`、`dotimes`、`dolist`）では 256 回の反復を目安にキャンセルを確認し、同じ例外を送出する。ネイティブ処理も次の区切りで確認する。
+  - `map`、`map-indexed`、`filter`、`reduce`、`some`、`every`、`find`、`for-each`、`map-keys`、`map-vals`、`append`、`reverse`、`flatten`、`zip`、JSON の値変換、`string-split`、`string-replace`、`list-dir` の走査は約 256 ステップごと。コンパイル時はリストの `count`、`nth`、`last`、`butlast`、`take`、`drop` などの内部走査も対象。
+  - `read-file`、`write-file` はファイルを開く前と 64 KiB ごと。中断済みの書き込みは巻き戻さない。個々の OS 呼び出し、外部ライブラリの内部、巨大な値の単一コピーなどは完了まで待つことがある。
+  - `sh` は標準出力・標準エラーの取得と終了待ちを中断し、子プロセスを終了して回収する。要求内では標準入力を閉じる。Unix では専用プロセスグループ全体に終了シグナルを送る。別グループに移ったプロセスは対象外。
 - ハンドラーと応答コールバックの TCP・TLS の読み書き、HTTP/2・HTTP/3 のストリーム入出力待ち、WebSocket の読み書きもキャンセルを確認する。通信固有の期限は引き続き有効。要求期限を過ぎて本文の分割受信を中断した場合、応答開始前なら 504 を返す。HTTP/1.1 では未読の本文が残る接続を再利用しない。
 - Linux の HTTP/1.1 では TCP の受信終了も待機時のキャンセル対象になる。送信側だけを閉じて即時応答を読むことはできるが、待機を伴う処理では接続を維持すること。他の Unix では未読データの後で EOF を検知し、非 Unix ではソケットエラーを確認する。HTTP/2・HTTP/3 はストリーム処理の終了を検知する。HTTP/2 のリセットはそのストリームだけが対象。HTTP/3 では QUIC の STOP_SENDING を応答書き込みと独立して監視する。受信時に対象ストリームの通信処理を終了し、実行中のハンドラーは次のキャンセル確認時に中断する。
 - Unix では `(http-shutdown listener "signals")` で SIGINT・SIGTERM による終了を登録できる。Tokio のシグナル処理はプロセス全体に作用し、受付終了後も OS の既定動作に戻らない。専用プロセスでのみ登録する。Unix 以外ではこの登録呼び出しは nil を返し、待ち受けを継続する。

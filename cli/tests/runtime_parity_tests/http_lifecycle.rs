@@ -514,12 +514,16 @@ fn http_request_deadlines_and_tcp_disconnect_interrupt_waits() {
         &source,
         r#"
       (require "http")
-      (defun independent (result)
-        (sleep 50)
-        (send result true))
+      (defun descendant (r ready result)
+        (send ready true)
+        (try (progn (sleep 3000) (send result false))
+             (catch e (send result (and (http-cancelled? r)
+                         (= (error-value e) "HTTP handler cancelled"))))))
+      (defun start-child (r ready result)
+        (spawn descendant r ready result))
       (defun main ()
         (let ((listener (tcp-listen "127.0.0.1:0"))
-              (child (chan)) (waiting (chan)) (observed (chan)) (empty (chan)))
+              (child (chan)) (started (chan)) (waiting (chan)) (observed (chan)) (empty (chan)))
           (print (tcp-local-addr listener))
           (http-serve-with listener
             (lambda (r)
@@ -536,7 +540,9 @@ fn http_request_deadlines_and_tcp_disconnect_interrupt_waits() {
                       (try (recv empty)
                            (catch e (send observed (and (http-cancelled? r)
                               (= (error-value e) "HTTP handler cancelled")))))))
-                  ((= path "/child") (recv child))
+                  ((= path "/finish")
+                    (progn (spawn start-child r started child) (recv started)))
+                  ((= path "/child") (unless (recv child) (throw "child did not cancel")))
                   ((= path "/ready") (recv waiting))
                   ((= path "/stop")
                     (progn
@@ -546,11 +552,10 @@ fn http_request_deadlines_and_tcp_disconnect_interrupt_waits() {
                     (http-stream-response 200
                       (lambda (out)
                         (http-stream-write out "start")
+                        (spawn start-child r started child)
+                        (recv started)
                         (http-request-timeout r 200)
-                        (try (sleep 30000)
-                             (catch e
-                               (spawn independent child)
-                               (throw (error-value e))))))
+                        (sleep 30000)))
                     (http-response 200 "ok"))))
             (hash-map :connections 2 :request-timeout-ms 150))))"#,
     )
@@ -593,6 +598,17 @@ fn http_request_deadlines_and_tcp_disconnect_interrupt_waits() {
         response.clear();
         get("child").read_to_string(&mut response).unwrap();
         assert!(response.ends_with("ok"), "{mode} {response}");
+        // A normal response also ends the inherited request, even while
+        // the client keeps the TCP connection open.
+        let mut persistent = http_socket(addr);
+        persistent.write_all(b"GET /finish HTTP/1.1\r\nHost: localhost\r\n\r\nGET /child HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
+        response.clear();
+        persistent.read_to_string(&mut response).unwrap();
+        assert_eq!(
+            response.matches("HTTP/1.1 200 ").count(),
+            2,
+            "{mode} {response}"
+        );
         let blocked = get("disconnect");
         for path in ["ready", "stop"] {
             if path == "stop" {
@@ -738,15 +754,28 @@ fn http_loop_and_blocking_io_deadlines() {
     fs::write(
         &source,
         r#"
+      (require "core")
       (require "http")
       (defun main ()
-        (let ((listener (tcp-listen "127.0.0.1:0")))
+        (let ((listener (tcp-listen "127.0.0.1:0")) (items (range 512)) (caught (chan)))
           (print (tcp-local-addr listener))
           (http-serve-with listener
             (lambda (r)
               (let ((path (get r :target)))
                 (cond
                   ((= path "/stop") (http-shutdown listener))
+                  ((= path "/sh")
+                   (try (sh "sleep 5; echo late")
+                        (catch e (send caught (= (error-value e) "HTTP handler cancelled")))))
+                  ((= path "/map")
+                   (try (map (lambda (i)
+                          (when (= i 0) (sleep 5) (http-request-timeout r 1)) i) items)
+                        (catch e (send caught (= (error-value e) "HTTP handler cancelled")))))
+                  ((= path "/flatten")
+                   (progn (sleep 5) (http-request-timeout r 1)
+                          (try (flatten items)
+                               (catch e (send caught (= (error-value e) "HTTP handler cancelled"))))))
+                  ((= path "/caught") (unless (and (recv caught) (recv caught) (recv caught)) (throw "native cancellation")))
                   ((= path "/while") (while true 1))
                   ((= path "/loop") (loop [n 0] (recur (+ n 1))))
                   ((= path "/times") (dotimes (i 1000000000) (+ i 1)))
@@ -757,7 +786,9 @@ fn http_loop_and_blocking_io_deadlines() {
     )
     .unwrap();
     with_http_server(&source, &[], |mode, addr, child| {
-        for path in ["while", "loop", "times", "upload", "stop"] {
+        for path in [
+            "while", "loop", "times", "upload", "sh", "map", "flatten", "caught", "stop",
+        ] {
             let mut s = http_socket(addr);
             if path == "upload" {
                 s.write_all(b"POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\nConnection: close\r\n\r\n").unwrap();
@@ -770,7 +801,11 @@ fn http_loop_and_blocking_io_deadlines() {
             }
             let mut response = String::new();
             s.read_to_string(&mut response).unwrap();
-            let expected = if path == "stop" { 200 } else { 504 };
+            let expected = if matches!(path, "stop" | "caught") {
+                200
+            } else {
+                504
+            };
             assert!(
                 response.starts_with(&format!("HTTP/1.1 {expected} ")),
                 "{mode} {path} {response}"

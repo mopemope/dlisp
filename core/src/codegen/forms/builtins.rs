@@ -267,8 +267,12 @@ pub fn compile_builtin<M: Module>(
         "butlast" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_butlast),
         "flatten" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_flatten),
         "empty?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_is_empty),
-        "take" => compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_take),
-        "drop" => compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_drop),
+        "take" => {
+            compile_binary_builtin_with_throw_escape(ctx, op, list, ctx.builtins.funcs.dlisp_take)
+        }
+        "drop" => {
+            compile_binary_builtin_with_throw_escape(ctx, op, list, ctx.builtins.funcs.dlisp_drop)
+        }
         "append" => compile_append_variadic(ctx, list),
         // Compiled string helpers
         "string-split" => compile_binary_builtin_with_throw_escape(
@@ -435,6 +439,10 @@ fn compile_unary<M: Module>(
         op,
         "sleep"
             | "recv"
+            | "reverse"
+            | "last"
+            | "butlast"
+            | "flatten"
             | "keys"
             | "count"
             | "string-length"

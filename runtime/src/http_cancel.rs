@@ -2,7 +2,8 @@
 //! Async evaluators share OS threads; compiled workers use blocking threads.
 use crate::http_server::{Peer, Server};
 use std::cell::RefCell;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
@@ -10,7 +11,8 @@ pub(crate) const STEP: Duration = Duration::from_millis(10);
 pub const CANCELLED: &str = "HTTP handler cancelled";
 
 pub(crate) enum Source {
-    Tcp(Arc<Peer>),
+    // Children can outlive tcp-close. Only the transport owns the probe socket.
+    Tcp(Weak<Peer>),
     // The sender lives in the transport future until it finishes or is dropped.
     Stream(watch::Receiver<Arc<Server>>),
 }
@@ -19,18 +21,23 @@ pub(crate) struct Request {
     source: Source,
     start: Instant,
     timeout: Mutex<Duration>,
+    finished: AtomicBool,
 }
 
 impl Request {
     pub fn new(source: Source) -> Arc<Self> {
         let timeout = match &source {
-            Source::Tcp(peer) => peer.server.timeouts().request,
+            Source::Tcp(peer) => peer
+                .upgrade()
+                .map(|p| p.server.timeouts().request)
+                .unwrap_or_default(),
             Source::Stream(rx) => rx.borrow().timeouts().request,
         };
         Arc::new(Self {
             source,
             start: Instant::now(),
             timeout: Mutex::new(timeout),
+            finished: AtomicBool::new(false),
         })
     }
 
@@ -39,7 +46,9 @@ impl Request {
             return Err("invalid request timeout".into());
         }
         let mut timeout = self.timeout.lock().unwrap();
-        if !timeout.is_zero() && self.start.elapsed() >= *timeout {
+        if self.finished.load(Ordering::Acquire)
+            || (!timeout.is_zero() && self.start.elapsed() >= *timeout)
+        {
             return Err(CANCELLED.into());
         }
         *timeout = Duration::from_millis(ms as u64);
@@ -55,28 +64,36 @@ impl Request {
     // and still expect a response. Treat EOF as cancellation at wait points.
     pub fn can_dispatch(&self) -> bool {
         match &self.source {
-            Source::Tcp(peer) => !peer.server.cancelled(Duration::ZERO),
+            Source::Tcp(peer) => peer
+                .upgrade()
+                .is_some_and(|p| !p.server.cancelled(Duration::ZERO)),
             Source::Stream(_) => !self.cancelled(),
         }
     }
 
     pub fn can_transfer(&self, socket: &std::net::TcpStream) -> bool {
+        if self.finished.load(Ordering::Acquire) {
+            return false;
+        }
         // A half-closed HTTP/1.1 peer may still consume its immediate
         // response. This exception never applies to unrelated sockets.
         match &self.source {
-            Source::Tcp(peer) => {
+            Source::Tcp(peer) => peer.upgrade().is_some_and(|peer| {
                 !self.expired()
                     && !peer.server.cancelled(Duration::ZERO)
                     && (!peer.disconnected() || peer.same_connection(socket))
-            }
+            }),
             Source::Stream(_) => !self.cancelled(),
         }
     }
 
     pub fn cancelled(&self) -> bool {
-        self.expired()
+        self.finished.load(Ordering::Acquire)
+            || self.expired()
             || match &self.source {
-                Source::Tcp(peer) => peer.server.cancelled(Duration::ZERO) || peer.disconnected(),
+                Source::Tcp(peer) => peer
+                    .upgrade()
+                    .is_none_or(|p| p.server.cancelled(Duration::ZERO) || p.disconnected()),
                 Source::Stream(rx) => {
                     rx.has_changed().is_err() || rx.borrow().cancelled(Duration::ZERO)
                 }
@@ -98,15 +115,27 @@ impl Request {
     }
 }
 
+// A child may still inspect the token while handling cancellation after
+// the response. Only the owning scope can finish a request.
+struct Token(i64);
+
+impl Drop for Token {
+    fn drop(&mut self) {
+        crate::net::release_request(self.0);
+    }
+}
+
 struct Active {
-    owner: i64,
-    token: i64,
+    owner: Option<i64>,
+    token: Arc<Token>,
     request: Arc<Request>,
 }
 
 impl Drop for Active {
     fn drop(&mut self) {
-        crate::net::release_request(self.token);
+        if self.owner.is_some() {
+            self.request.finished.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -126,11 +155,46 @@ fn stack<T>(f: impl Fn(&Stack) -> T) -> T {
     TASK.try_with(&f).unwrap_or_else(|_| THREAD.with(f))
 }
 
+// Capture now, before spawn_local/spawn_blocking moves execution to a
+// different task. A child has a private stack, sharing just the top request.
+fn inherited_stack() -> Stack {
+    let child = Stack::default();
+    stack(|s| {
+        if let Some(active) = s.borrow().last() {
+            child.borrow_mut().push(Active {
+                owner: None,
+                token: active.token.clone(),
+                request: active.request.clone(),
+            });
+        }
+    });
+    child
+}
+
+pub fn spawned_task(work: impl Future<Output = ()>) -> impl Future<Output = ()> {
+    TASK.scope(inherited_stack(), async move {
+        if check().is_ok() {
+            work.await;
+        }
+    })
+}
+
+pub(crate) fn spawned_worker(work: impl FnOnce()) -> impl FnOnce() {
+    let child = inherited_stack();
+    move || {
+        TASK.sync_scope(child, || {
+            if check().is_ok() {
+                work();
+            }
+        })
+    }
+}
+
 pub(crate) fn enter(owner: i64, token: i64, request: Arc<Request>) {
     stack(|s| {
         s.borrow_mut().push(Active {
-            owner,
-            token,
+            owner: Some(owner),
+            token: Arc::new(Token(token)),
             request: request.clone(),
         })
     });
@@ -139,7 +203,7 @@ pub(crate) fn enter(owner: i64, token: i64, request: Arc<Request>) {
 pub(crate) fn leave(owner: i64) {
     stack(|s| {
         let mut active = s.borrow_mut();
-        if active.last().is_some_and(|a| a.owner == owner) {
+        if active.last().is_some_and(|a| a.owner == Some(owner)) {
             active.pop();
         }
     });
@@ -195,6 +259,33 @@ pub extern "C" fn dlisp_loop_checkpoint() -> *mut crate::value::DlispValue {
     std::ptr::null_mut()
 }
 
+/// Count work locally so cancellation of a large traversal never spills
+/// into a subsequent short call (e.g. a handler's cleanup or error reply).
+#[derive(Default)]
+pub struct NativeLoop(u8);
+
+impl NativeLoop {
+    #[inline]
+    pub fn step(&mut self) -> Result<(), String> {
+        self.0 = self.0.wrapping_add(1);
+        if self.0 == 0 {
+            check()?;
+        }
+        Ok(())
+    }
+}
+
+// Propagate cancellation through a compiled builtin's ordinary throw ABI.
+macro_rules! native_try {
+    ($work:expr) => {
+        match $work {
+            Ok(value) => value,
+            Err(error) => return $crate::errors::raise_message(&error),
+        }
+    };
+}
+pub(crate) use native_try;
+
 pub async fn loop_checkpoint(ticks: &mut u8) -> Result<(), String> {
     *ticks = ticks.wrapping_add(1);
     if *ticks == 0
@@ -208,8 +299,7 @@ pub async fn loop_checkpoint(ticks: &mut u8) -> Result<(), String> {
     Ok(())
 }
 
-// Network builtins run on the blocking pool in the evaluator. Transfer only
-// the current request to that call, never to arbitrary spawned Lisp tasks.
+// Blocking evaluator builtins borrow the request without owning its token.
 tokio::task_local! { static IO: Arc<Request>; }
 
 pub fn blocking<F: FnOnce() -> T, T>(work: F) -> impl FnOnce() -> T {
@@ -269,6 +359,61 @@ mod tests {
     use std::io::Write;
     use std::net::{TcpListener, TcpStream};
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropping_shell_future_stops_its_process_group() {
+        let dir = std::env::temp_dir().join(format!("dlisp-sh-drop-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let (_guard, stream) = watch::channel(Server::new());
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.current_dir(&dir).args([
+            "-c",
+            "(echo ready > started; sleep 0.4; echo late > completed) & wait",
+        ]);
+        let request = Request::new(Source::Stream(stream));
+        IO.scope(request, async {
+            tokio::select! {
+                _ = crate::os::command_output(cmd) => panic!("shell exited before drop"),
+                _ = async {
+                    while !dir.join("started").exists() {
+                        tokio::time::sleep(STEP).await;
+                    }
+                } => {}
+            }
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let late = dir.join("completed").exists();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(!late);
+    }
+
+    #[tokio::test]
+    async fn children_only_borrow_the_current_request() {
+        let (guard, stream) = watch::channel(Server::new());
+        let request = Request::new(Source::Stream(stream));
+        task_scope(async {
+            enter(-1, -1, request.clone());
+            let worker = spawned_worker(|| {
+                leave(-1);
+                assert!(current().is_some());
+            });
+            std::thread::spawn(worker).join().unwrap();
+            assert!(!request.cancelled());
+            let queued = spawned_task(async { panic!("started after request end") });
+            leave(-1);
+            assert!(request.cancelled());
+            queued.await;
+            assert!(current().is_none());
+            drop(guard);
+            spawned_task(async {
+                assert!(check().is_ok());
+            })
+            .await;
+        })
+        .await;
+    }
+
     #[test]
     fn cancelled_stream_leaves_ready_tcp_data_unread() {
         use std::io::Read;
@@ -289,6 +434,25 @@ mod tests {
     }
 
     #[test]
+    fn queued_child_does_not_keep_a_closed_connection_alive() {
+        use std::io::Read;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        let peer = Server::new().attach(Some(&socket)).unwrap();
+        enter(-2, -2, Request::new(Source::Tcp(Arc::downgrade(&peer))));
+        let queued = spawned_worker(|| panic!("ran after end"));
+        leave(-2);
+        drop(peer);
+        drop(socket);
+        client
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        assert_eq!(client.read(&mut [0]).unwrap(), 0);
+        queued();
+    }
+
+    #[test]
     fn interrupt_blocked_socket_write_and_restore_timeout() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -297,7 +461,8 @@ mod tests {
             .set_write_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         let original = socket.write_timeout().unwrap();
-        let request = Request::new(Source::Tcp(Server::new().attach(Some(&socket)).unwrap()));
+        let peer = Server::new().attach(Some(&socket)).unwrap();
+        let request = Request::new(Source::Tcp(Arc::downgrade(&peer)));
         let mut out = crate::http_io::Socket(socket);
         let data = vec![0; 65536];
         request.set_timeout(100).unwrap();
