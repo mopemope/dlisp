@@ -662,23 +662,25 @@ mod tests {
     #[test]
     fn jit_gate_finds_unsupported_calls_in_scoped_forms() {
         let env = default_env();
+        let native = env.borrow().get("abs").unwrap();
+        env.borrow_mut().set("test-native".into(), native);
         for source in [
-            "(let ((x (abs -1))) x)",
-            "(let ((x 1) (y (abs -1))) y)",
-            "(let ((x 1)) x (abs -1))",
-            "(let* ((x 1) (y (abs -1))) y)",
-            "(lambda (x) x (abs -1))",
-            "(loop (x (abs -1)) x)",
-            "(loop (x 1) x (abs -1))",
-            "(try (abs -1) (catch e (error-value e)))",
-            "(try 1 (abs -1) (catch e 0))",
-            "(try 1 (catch e e (abs -1)))",
-            "(cond (true (abs -1)))",
-            "(cond ((abs -1) 1))",
-            "(dotimes (i (abs -1)) i)",
-            "(dotimes (i 1) i (abs -1))",
-            "(dolist (x (list (abs -1))) x)",
-            "(dolist (x '(1)) x (abs -1))",
+            "(let ((x (test-native -1))) x)",
+            "(let ((x 1) (y (test-native -1))) y)",
+            "(let ((x 1)) x (test-native -1))",
+            "(let* ((x 1) (y (test-native -1))) y)",
+            "(lambda (x) x (test-native -1))",
+            "(loop (x (test-native -1)) x)",
+            "(loop (x 1) x (test-native -1))",
+            "(try (test-native -1) (catch e (error-value e)))",
+            "(try 1 (test-native -1) (catch e 0))",
+            "(try 1 (catch e e (test-native -1)))",
+            "(cond (true (test-native -1)))",
+            "(cond ((test-native -1) 1))",
+            "(dotimes (i (test-native -1)) i)",
+            "(dotimes (i 1) i (test-native -1))",
+            "(dolist (x (list (test-native -1))) x)",
+            "(dolist (x '(1)) x (test-native -1))",
         ] {
             let expr = parse(source).unwrap().remove(0);
             assert_eq!(
@@ -693,7 +695,7 @@ mod tests {
                     &expr,
                     &[]
                 ),
-                Some(GateFailure::Unsupported("abs")),
+                Some(GateFailure::Unsupported("test-native")),
                 "{source}"
             );
         }
@@ -702,9 +704,11 @@ mod tests {
     #[test]
     fn jit_gate_respects_sequential_binding_scope() {
         let env = default_env();
+        let native = env.borrow().get("abs").unwrap();
+        env.borrow_mut().set("test-native".into(), native);
         for source in [
             "(let* ((f (lambda () 1)) (x (f))) x)",
-            "(let* ((abs (lambda (x) x)) (x (abs 1))) x)",
+            "(let* ((test-native (lambda (x) x)) (x (test-native 1))) x)",
         ] {
             let expr = parse(source).unwrap().remove(0);
             assert_eq!(
@@ -724,10 +728,10 @@ mod tests {
             );
         }
         for source in [
-            "(let ((abs (lambda (x) x)) (x (abs 1))) x)",
-            "(let* ((abs (abs 1))) abs)",
-            "(loop (abs (abs 1)) abs)",
-            "(loop (abs (lambda (x) x) x (abs 1)) x)",
+            "(let ((test-native (lambda (x) x)) (x (test-native 1))) x)",
+            "(let* ((test-native (test-native 1))) test-native)",
+            "(loop (test-native (test-native 1)) test-native)",
+            "(loop (test-native (lambda (x) x) x (test-native 1)) x)",
         ] {
             let expr = parse(source).unwrap().remove(0);
             assert_eq!(
@@ -742,7 +746,7 @@ mod tests {
                     &expr,
                     &[]
                 ),
-                Some(GateFailure::Unsupported("abs")),
+                Some(GateFailure::Unsupported("test-native")),
                 "{source}"
             );
         }

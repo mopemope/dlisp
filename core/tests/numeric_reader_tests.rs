@@ -50,7 +50,7 @@ async fn decimal_and_unicode_reader_fixes_reach_real_jit() {
 }
 
 #[tokio::test]
-async fn numeric_helpers_keep_explicit_interpreter_fallback() {
+async fn numeric_helpers_compile_and_preserve_i64_exponents() {
     for (body, expected) in [
         (
             "(try (abs -9223372036854775808) (catch e (error-value e)))",
@@ -66,7 +66,10 @@ async fn numeric_helpers_keep_explicit_interpreter_fallback() {
         }
         assert!(matches!(
             env.borrow().get("probe"),
-            Some(Value::UserFunc { jit_code: None, .. })
+            Some(Value::UserFunc {
+                jit_code: Some(_),
+                ..
+            })
         ));
         let result = interpreter
             .eval(parse("(probe)").unwrap().remove(0), &mut env)

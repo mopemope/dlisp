@@ -62,7 +62,7 @@ fn reports_final_compilation_status_in_name_order() {
     let dir = TempDir::new().unwrap();
     let source = r#"
         (defun unresolved () (missing))
-        (defun unsupported () (abs -1))
+        (defun unsupported () (eval '1))
         (defun unsupported-form () (eval '(+ 1 2)))
         (defun dependent () (unsupported))
         (defun map-blocked () {:a (z-missing) :b (a-missing)})
@@ -91,10 +91,51 @@ fn reports_final_compilation_status_in_name_order() {
             "JIT returns-function: compiled (interpreter boundary: closure-bearing return)\n",
             "JIT square: compiled\n",
             "JIT unresolved: unresolved call: missing\n",
-            "JIT unsupported: unsupported call: abs\n",
+            "JIT unsupported: unsupported call: eval\n",
             "JIT unsupported-form: unsupported call: eval\n",
         )
     );
+}
+
+#[test]
+#[cfg(unix)]
+fn exec_yields_to_local_tasks_like_other_blocking_io() {
+    for (args, call) in [("", "(exec \"printf ok\")"), ("f", "(f \"printf ok\")")] {
+        let dir = TempDir::new().unwrap();
+        let source = format!(
+            r#"
+            (defun run-command ({args}) (get {call} :stdout))
+            (let ((finished (chan)))
+              (spawn (lambda () (send finished 1)))
+              (print (run-command {}))
+              (recv finished))"#,
+            if args.is_empty() { "" } else { "exec" }
+        );
+        let output = run(&dir, &source, &["--explain-jit"], &[]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"ok\n");
+        let log = String::from_utf8(output.stderr).unwrap();
+        assert!(log.contains("JIT run-command: compiled (interpreter boundary: blocking script I/O with local tasks)"), "{log}");
+    }
+}
+
+#[test]
+fn direct_builtin_returns_preserve_user_closures() {
+    for (expr, access) in [
+        ("(sort [(lambda () 9)])", "(nth (make) 0)"),
+        ("(min (lambda () 9))", "(make)"),
+        ("(max (lambda () 9))", "(make)"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let source = format!("(defun make () {expr}) (let ((f {access})) (print (f)))");
+        let output = run(&dir, &source, &["--explain-jit"], &[]);
+        assert!(output.status.success(), "{expr}: {output:?}");
+        assert_eq!(output.stdout, b"9\n");
+        assert_eq!(
+            output.stderr,
+            b"JIT make: compiled (interpreter boundary: closure-bearing return)\n"
+        );
+    }
 }
 
 #[test]

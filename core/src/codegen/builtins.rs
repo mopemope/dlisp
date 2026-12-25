@@ -8,6 +8,7 @@ pub struct BuiltinDefinitions {
     pub dlisp_sleep: FuncId,
     pub gc_malloc: FuncId,
     pub dlisp_make_int: FuncId,
+    pub dlisp_reserve_symbol_ids: FuncId,
     pub dlisp_builtin_function: FuncId,
     pub dlisp_make_string: FuncId,
     pub dlisp_make_symbol: FuncId,
@@ -225,6 +226,11 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
     let mut make_int_sig = module.make_signature();
     make_int_sig.params.push(AbiParam::new(types::I64));
     make_int_sig.returns.push(AbiParam::new(int));
+    let mut reserve_sig = module.make_signature();
+    reserve_sig.params.push(AbiParam::new(types::I64));
+    let reserve_id = module
+        .declare_function("dlisp_reserve_symbol_ids", Linkage::Import, &reserve_sig)
+        .map_err(|e| e.to_string())?;
     let builtin_function_id = module
         .declare_function("dlisp_builtin_function", Linkage::Import, &make_int_sig)
         .map_err(|e| e.to_string())?;
@@ -1054,6 +1060,7 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_sleep: sleep_id,
         gc_malloc: malloc_id,
         dlisp_make_int: make_int_id,
+        dlisp_reserve_symbol_ids: reserve_id,
         dlisp_builtin_function: builtin_function_id,
         dlisp_make_string: make_string_id,
         dlisp_make_symbol: make_symbol_id,

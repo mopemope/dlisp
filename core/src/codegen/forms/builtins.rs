@@ -12,6 +12,19 @@ pub fn compile_builtin<M: Module>(
     list: &[Value],
 ) -> Result<IrValue, String> {
     match op {
+        // Use the same native adapters as function values. This preserves
+        // runtime arity errors, left-to-right evaluation and throw sites.
+        "abs" => ctx.compile_indirect_call(op, list),
+        "pow" => ctx.compile_indirect_call(op, list),
+        "min" => ctx.compile_indirect_call(op, list),
+        "max" => ctx.compile_indirect_call(op, list),
+        "sort" => ctx.compile_indirect_call(op, list),
+        "format" => ctx.compile_indirect_call(op, list),
+        "gensym" => ctx.compile_indirect_call(op, list),
+        "print-str" => ctx.compile_indirect_call(op, list),
+        "println" => ctx.compile_indirect_call(op, list),
+        "eprintln" => ctx.compile_indirect_call(op, list),
+        "exec" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_sh),
         "sleep" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_sleep),
         "print" => {
             let value = if list.len() == 2 {

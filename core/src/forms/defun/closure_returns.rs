@@ -802,10 +802,12 @@ impl Analysis<'_> {
                         self.thrown.extend(thrown);
                         Sources::new()
                     }
-                    "list" | "cons" | "car" | "first" | "cdr" | "rest" | "nth" | "get" | "zip"
-                    | "append" | "conj" | "reverse" | "last" | "butlast" | "flatten" | "take"
-                    | "drop" | "vector" | "hash-map" | "keys" | "vals" | "assoc" | "dissoc"
-                    | "merge" | "select-keys" | "get-in" | "error-value" => {
+                    // sort retains elements and unary min/max return their input unchanged.
+                    "sort" | "min" | "max" | "list" | "cons" | "car" | "first" | "cdr" | "rest"
+                    | "nth" | "get" | "zip" | "append" | "conj" | "reverse" | "last"
+                    | "butlast" | "flatten" | "take" | "drop" | "vector" | "hash-map" | "keys"
+                    | "vals" | "assoc" | "dissoc" | "merge" | "select-keys" | "get-in"
+                    | "error-value" => {
                         if let Some(arguments) = &arguments {
                             arguments
                                 .iter()
