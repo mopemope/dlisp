@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::ffi::CStr;
 
 use crate::constructors::dlisp_make_bool;
+use crate::errors::raise_message;
 use crate::lists::list_cell;
 use crate::maps::{map_entries, map_lookup};
 use crate::value::{DlispValue, ValueType};
@@ -127,17 +128,9 @@ pub unsafe extern "C" fn dlisp_gt(a: *mut DlispValue, b: *mut DlispValue) -> *mu
             (ValueType::Float, ValueType::Int) => {
                 (*a).payload.float_val > ((*b).payload.int_val as f64)
             }
-            _ => {
-                eprintln!("Type Error: > requires numbers");
-                std::process::abort();
-            }
+            _ => return raise_message("Arguments must be numbers"),
         };
-
-        if result {
-            dlisp_make_bool(true)
-        } else {
-            dlisp_make_bool(false)
-        }
+        dlisp_make_bool(result)
     }
 }
 
@@ -156,17 +149,9 @@ pub unsafe extern "C" fn dlisp_lt(a: *mut DlispValue, b: *mut DlispValue) -> *mu
             (ValueType::Float, ValueType::Int) => {
                 (*a).payload.float_val < ((*b).payload.int_val as f64)
             }
-            _ => {
-                eprintln!("Type Error: < requires numbers");
-                std::process::abort();
-            }
+            _ => return raise_message("Arguments must be numbers"),
         };
-
-        if result {
-            dlisp_make_bool(true)
-        } else {
-            dlisp_make_bool(false)
-        }
+        dlisp_make_bool(result)
     }
 }
 
@@ -195,17 +180,9 @@ pub unsafe extern "C" fn dlisp_gte(a: *mut DlispValue, b: *mut DlispValue) -> *m
             (ValueType::Float, ValueType::Int) => {
                 (*a).payload.float_val >= ((*b).payload.int_val as f64)
             }
-            _ => {
-                eprintln!("Type Error: >= requires numbers");
-                std::process::abort();
-            }
+            _ => return raise_message("Arguments must be numbers"),
         };
-
-        if result {
-            dlisp_make_bool(true)
-        } else {
-            dlisp_make_bool(false)
-        }
+        dlisp_make_bool(result)
     }
 }
 
@@ -226,17 +203,9 @@ pub unsafe extern "C" fn dlisp_lte(a: *mut DlispValue, b: *mut DlispValue) -> *m
             (ValueType::Float, ValueType::Int) => {
                 (*a).payload.float_val <= ((*b).payload.int_val as f64)
             }
-            _ => {
-                eprintln!("Type Error: <= requires numbers");
-                std::process::abort();
-            }
+            _ => return raise_message("Arguments must be numbers"),
         };
-
-        if result {
-            dlisp_make_bool(true)
-        } else {
-            dlisp_make_bool(false)
-        }
+        dlisp_make_bool(result)
     }
 }
 

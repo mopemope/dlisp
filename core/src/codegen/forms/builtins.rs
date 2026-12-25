@@ -136,11 +136,31 @@ pub fn compile_builtin<M: Module>(
         "+" => compile_numeric_arithmetic(ctx, op, list, ctx.builtins.funcs.dlisp_add),
         "-" => compile_numeric_arithmetic(ctx, op, list, ctx.builtins.funcs.dlisp_sub),
         "*" => compile_numeric_arithmetic(ctx, op, list, ctx.builtins.funcs.dlisp_mul),
-        ">" => compile_binary_comparison(ctx, op, list, ctx.builtins.funcs.dlisp_gt),
-        "<" => compile_binary_comparison(ctx, op, list, ctx.builtins.funcs.dlisp_lt),
-        "=" => compile_binary_comparison(ctx, op, list, ctx.builtins.funcs.dlisp_eq),
+        ">" => compile_binary_builtin_with_throw_escape(ctx, op, list, ctx.builtins.funcs.dlisp_gt),
+        "<" => compile_binary_builtin_with_throw_escape(ctx, op, list, ctx.builtins.funcs.dlisp_lt),
+        "=" => compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_eq),
         // HOF Phase — callbacks can throw, so results escape through the
         // throw-sentinel wrapper like user function calls.
+        "map-indexed" => compile_binary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_map_indexed,
+        ),
+        "map-keys" => compile_binary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_map_keys,
+        ),
+        "map-vals" => compile_binary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_map_vals,
+        ),
+        "update" => compile_update(ctx, list),
+        "zip" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_zip),
         "map" => {
             compile_binary_builtin_with_throw_escape(ctx, op, list, ctx.builtins.funcs.dlisp_map)
         }
@@ -197,9 +217,13 @@ pub fn compile_builtin<M: Module>(
         "mod" => {
             compile_binary_builtin_with_throw_escape(ctx, op, list, ctx.builtins.funcs.dlisp_mod)
         }
-        ">=" => compile_binary_comparison(ctx, op, list, ctx.builtins.funcs.dlisp_gte),
-        "<=" => compile_binary_comparison(ctx, op, list, ctx.builtins.funcs.dlisp_lte),
-        "/=" => compile_binary_comparison(ctx, op, list, ctx.builtins.funcs.dlisp_neq),
+        ">=" => {
+            compile_binary_builtin_with_throw_escape(ctx, op, list, ctx.builtins.funcs.dlisp_gte)
+        }
+        "<=" => {
+            compile_binary_builtin_with_throw_escape(ctx, op, list, ctx.builtins.funcs.dlisp_lte)
+        }
+        "/=" => compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_neq),
         "string-length" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_string_length),
         "substring" => compile_substring(ctx, list), // Special case for 3 args
         "str" => compile_string_concat(ctx, op, &list[1..]),
@@ -412,6 +436,7 @@ fn compile_unary<M: Module>(
         "sleep"
             | "recv"
             | "keys"
+            | "count"
             | "string-length"
             | "string-upper"
             | "string-lower"
@@ -431,22 +456,6 @@ fn compile_unary<M: Module>(
     } else {
         Ok(result)
     }
-}
-
-fn compile_binary_comparison<M: Module>(
-    ctx: &mut FunctionTranslationContext<M>,
-    op: &str,
-    list: &[Value],
-    func_id: FuncId,
-) -> Result<IrValue, String> {
-    if list.len() != 3 {
-        return Err(format!("{} requires exactly 2 arguments", op));
-    }
-    let lhs = ctx.compile_expr(&list[1])?;
-    let rhs = ctx.compile_expr(&list[2])?;
-    let local_func = ctx.module.declare_func_in_func(func_id, ctx.builder.func);
-    let call = ctx.builder.ins().call(local_func, &[lhs, rhs]);
-    Ok(ctx.builder.inst_results(call)[0])
 }
 
 fn compile_numeric_arithmetic<M: Module>(
@@ -750,6 +759,40 @@ fn compile_assoc<M: Module>(
     let call = ctx.builder.ins().call(func, &[map_val, key_val, val_val]);
     let result = ctx.builder.inst_results(call)[0];
     ctx.escape_on_thrown(result)
+}
+
+fn compile_update<M: Module>(
+    ctx: &mut FunctionTranslationContext<M>,
+    list: &[Value],
+) -> Result<IrValue, String> {
+    let [_, map, key, _, extra @ ..] = list else {
+        return Err("update requires at least 3 arguments: (update map key func arg1 ...)".into());
+    };
+    let map = ctx.compile_expr(map)?;
+    ensure_open_block(ctx);
+    let key = ctx.compile_expr(key)?;
+    ensure_open_block(ctx);
+    let callback = ctx.compile_expr(&list[3])?;
+    ensure_open_block(ctx);
+
+    // The interpreter validates the map after reading the callback, but before
+    // evaluating any extra arguments. Keep the original map and key for assoc.
+    let get = ctx
+        .module
+        .declare_func_in_func(ctx.builtins.funcs.dlisp_update_get, ctx.builder.func);
+    let old = ctx.builder.ins().call(get, &[map, key]);
+    let old = ctx.escape_on_thrown(ctx.builder.inst_results(old)[0])?;
+    let args = ctx.compile_list_from_exprs(extra)?;
+    let cons = ctx
+        .module
+        .declare_func_in_func(ctx.builtins.funcs.dlisp_make_cons, ctx.builder.func);
+    let args = ctx.builder.ins().call(cons, &[old, args]);
+    let new = ctx.call_closure(callback, ctx.builder.inst_results(args)[0], extra.len() + 1)?;
+    let assoc = ctx
+        .module
+        .declare_func_in_func(ctx.builtins.funcs.dlisp_map_assoc, ctx.builder.func);
+    let result = ctx.builder.ins().call(assoc, &[map, key, new]);
+    ctx.escape_on_thrown(ctx.builder.inst_results(result)[0])
 }
 
 fn compile_get<M: Module>(

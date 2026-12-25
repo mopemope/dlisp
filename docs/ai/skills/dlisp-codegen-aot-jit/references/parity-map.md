@@ -17,14 +17,14 @@ Compiled builtin names are listed in `COMPILED_BUILTINS` (`core/src/codegen/mod.
 Currently represented compiled builtins include:
 - Arithmetic/comparison: `+`, `-`, `*`, `/`, `%`, `mod`, `>`, `<`, `=`, `>=`, `<=`, `/=`
 - Core values/collections: `print`, `not`, `list`, `cons`, `car`, `first`, `cdr`, `rest`, `vector`, `nth`, `count`, `conj`, `hash-map`, `assoc`, `get`, `keys`, `vals`, `contains?`, `dissoc`, `merge`, `select-keys`
-- List helpers: `append`, `reverse`, `last`, `butlast`, `flatten`, `take`, `drop`, `empty?`
+- List helpers: `append`, `reverse`, `last`, `butlast`, `flatten`, `take`, `drop`, `zip`, `empty?`
 - Strings/types: `str`, `string-length`, `substring`, `string-append`,
   `string-split`, `string-replace`, `string-upper`, `string-lower`,
   `string-trim`, `string-trim-left`, `string-trim-right`,
   `string-starts-with?`, `string-ends-with?`, `string-contains?`,
   `string-index-of`, `string->number`, `number->string`, `char-at`,
   `nil?`, `list?`, `number?`, `string?`, `symbol?`, `keyword?`, `vector?`, `map?`, `type-of`
-- Higher-order/runtime-backed: `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`
+- Higher-order/runtime-backed: `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`, `map-indexed`, `map-keys`, `map-vals`, `update`
 - IO/sys/os subset: `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `list-dir`, `delete-file`, `getenv`, `setenv`, `cwd`, `set-cwd`, `args`, `script-args`, `exit`, `sh`, `sleep`
 - JSON: `json-parse`, `json-stringify`
 
@@ -68,15 +68,14 @@ Builtins absent from `COMPILED_BUILTINS` are interpreter-only. The JIT gate
 keeps such functions on the interpreter automatically; AOT compilation fails
 with an explicit error naming the function and builtin.
 
-Still interpreter-only examples include `sort`, `zip`, `format`,
+Still interpreter-only examples include `sort`, `format`,
 `gensym`, `exec`, and the numeric helpers `abs`, `min`, `max`, `pow`.
 `error?` and `error-value` are compiled builtins.
 `range` used to be an interpreter-only builtin; it now lives in the bundled
 stdlib (`stdlib/src/core.lisp`) as Lisp code and compiles on every path.
 
 Interpreter-only special forms (`eval`, `apply`,
-`macroexpand`, `load`, `require`, `defmacro`, `map-indexed`, `update`,
-`map-keys`, `map-vals`) are rejected by the AOT precheck via
+`macroexpand`, `load`, `require`, `defmacro`) are rejected by the AOT precheck via
 `is_interpreter_only_special_form` with an explicit error.
 
 ## Error handling (try / throw) on compiled paths
@@ -153,6 +152,20 @@ Limitations (compile-time safe, but documented):
   `cli/tests/runtime_parity_tests.rs` checks CLI/AOT output, errors, exit
   status, and side effects in child processes.
 
+## Collection callbacks
+
+- `runtime/src/builtin_values.rs` lists the additional builtins available as
+  function values. Keep them in `TRACKED_COMPILED_BUILTINS` for shadowing
+  and the JIT value bridge. JSON uses its own constructors.
+- `call_callback` checks the callback on the first actual application.
+  Rest arguments and arity mismatches use the checked list entry. This
+  includes `map-indexed`, `map-keys` and `map-vals`. For `update`, validate with
+  `dlisp_update_get` before evaluating extra arguments, then use the checked
+  indirect call and `dlisp_map_assoc`.
+- The collection cases in `cli/tests/runtime_parity_tests.rs` check interpreter,
+  JIT and both AOT modes. `example-lisp/collection_pipeline.lisp` combines
+  indexed filtering, map transforms, `zipmap` and reduction.
+
 ## Higher-order builtins propagate throws (verified parity)
 
 Throws inside callbacks passed to `map`/`filter`/`reduce`/`some`/`every`/
@@ -215,7 +228,7 @@ These previously diverged and now match the interpreter; regression tests
 live in `core/tests/jit_parity_tests.rs`,
 `cli/tests/integration_tests.rs` (vector/collection and loop parity), and
 `runtime/src/verify_tests.rs`:
-- `dlisp_vector_count`: walks lists and treats nil as 0
+- `dlisp_vector_count`: walks lists, reads vector and map lengths, counts Unicode scalars and treats nil as 0
 - `dlisp_map` / `dlisp_filter` / `dlisp_reduce`: support vectors (shape
   preserved) and canonical truthiness (Int 0 falsy)
 - `dlisp_some` / `dlisp_every` / `dlisp_find` / `dlisp_for_each`: compiled
@@ -261,11 +274,10 @@ worker threads. `lambda_binding_parity_tests` covers these cases in the core
 and CLI crates.
 
 ## Known limitation: builtin name shadowing
-In compiled code (JIT/AOT), names in `COMPILED_BUILTINS` always lower to the
-runtime FFI and ignore user redefinitions (`(defun last ...)` etc.). Pure
-interpreter execution resolves user bindings first, so programs that shadow
-these names may behave differently depending on which functions get compiled.
-This is a pre-existing dispatch design; avoid shadowing compiled builtin names.
+AOT registers forward signatures for names in `TRACKED_COMPILED_BUILTINS`.
+The JIT checks these bindings before dispatch. Other compiled builtin names
+can still behave differently when redefined. Test lexical shadowing and
+forward definitions separately.
 
 ## Concurrency builtins (chan / send / recv / try-recv / close, atom family)
 Value-level semantics are identical on every path by construction: the

@@ -425,3 +425,82 @@ async fn map_literal_keeps_overwritten_expressions_in_both_modes() {
         }
     }
 }
+
+#[tokio::test]
+async fn collection_transforms_match_pure_interpreter_and_real_jit() {
+    let cases = [
+        ("(map-indexed (lambda (i x) (+ i x)) [5 8])", "[5 9]"),
+        (
+            "(map-indexed (lambda (i &rest xs) (list i xs)) '(7 8))",
+            "((0 (7)) (1 (8)))",
+        ),
+        ("(get (map-keys (lambda (k) [k]) {1 3 1.0 4}) [1])", "3"),
+        ("(get (map-vals (lambda (x) (nil? x)) {:a nil}) :a)", "true"),
+        (
+            "(get (update nil :a (lambda (old &rest xs) [old xs]) 1 2) :a)",
+            "[nil (1 2)]",
+        ),
+        ("(get (update {:a 1} :a + 10 20) :a)", "31"),
+        ("(reduce + 0 (map-indexed + [1 2 3]))", "9"),
+        ("(get (map-keys string-upper {\"id\" 4}) \"ID\")", "4"),
+        (
+            "(try (map-indexed (lambda (i x) (throw i)) [3 4]) (catch e (error-value e)))",
+            "0",
+        ),
+        (
+            "(try (map-keys (lambda (x) (throw x)) {:key 2}) (catch e (error-value e)))",
+            ":key",
+        ),
+        (
+            "(try (map-vals (lambda (x) (throw x)) {:key 2}) (catch e (error-value e)))",
+            "2",
+        ),
+        (
+            "(try (update {:a 8} :a (lambda (x) (throw x))) (catch e (error-value e)))",
+            "8",
+        ),
+    ];
+    for (body, expected) in cases {
+        let expected = parse(expected).unwrap().remove(0);
+        for compiled in [false, true] {
+            assert_eq!(
+                probe(body, compiled).await,
+                expected,
+                "compiled={compiled}: {body}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn builtin_callbacks_are_values_across_the_jit_boundary() {
+    let mut env = default_env();
+    let mut interpreter = Interpreter::new();
+    let src = "(defun invoke (f) (f 3 4)) (defun return-add () +)
+               (defun alias () (let ((f string-upper)) (f \"ok\")))";
+    for form in parse(src).unwrap() {
+        interpreter.eval(form, &mut env).await.unwrap();
+    }
+    let env = env.borrow();
+    let code = |name| match env.get(name) {
+        Some(Value::UserFunc {
+            jit_code: Some(ptr),
+            ..
+        }) => ptr as *const u8,
+        _ => panic!("{name} must compile"),
+    };
+    let plus = env.get("+").unwrap();
+    let run = dlisp_core::jit_runner::run_jit_function;
+    assert_eq!(
+        unsafe { run(code("return-add"), 0, false, &[]) },
+        Some(plus.clone())
+    );
+    assert_eq!(
+        unsafe { run(code("invoke"), 1, false, &[plus]) },
+        Some(Value::Integer(7))
+    );
+    assert_eq!(
+        unsafe { run(code("alias"), 0, false, &[]) },
+        Some(Value::String("OK".into()))
+    );
+}

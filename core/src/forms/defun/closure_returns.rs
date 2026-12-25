@@ -28,13 +28,16 @@ enum Source {
     Closure,
     Argument(usize),
     CallbackResult(usize),
+    CallbackThrown(usize),
 }
 
 impl Source {
     fn parameter(self) -> Option<usize> {
         match self {
             Self::Closure => None,
-            Self::Argument(position) | Self::CallbackResult(position) => Some(position),
+            Self::Argument(position)
+            | Self::CallbackResult(position)
+            | Self::CallbackThrown(position) => Some(position),
         }
     }
 }
@@ -223,6 +226,7 @@ impl Analysis<'_> {
                 ClosureInfo {
                     value: Sources::from([Source::Argument(position)]),
                     callback_result: Sources::from([Source::CallbackResult(position)]),
+                    callback_thrown: Sources::from([Source::CallbackThrown(position)]),
                     ..ClosureInfo::default()
                 },
             );
@@ -253,9 +257,88 @@ impl Analysis<'_> {
                             let signature = jit_code.and_then(|code| self.compiled.get(&code));
                             ClosureInfo::callable(signature.cloned())
                         }
+                        // These native values have a lossless JIT representation.
+                        Some(Value::NativeFunc(_))
+                            if dlisp_runtime::builtin_values::id(name).is_some() =>
+                        {
+                            ClosureInfo::default()
+                        }
                         Some(Value::NativeFunc(_)) => ClosureInfo::callable(None),
                         _ => ClosureInfo::default(),
                     })
+            }
+            // A callback expression carries the signature and assignments of
+            // its result, even if intermediate expressions are discarded.
+            Value::List(items)
+                if let [Value::Symbol(op), prefix @ .., last] = items.as_slice()
+                    && matches!(op.as_str(), "progn" | "do") =>
+            {
+                self.expressions(prefix, bindings);
+                self.binding(last, bindings)
+            }
+            Value::List(items)
+                if let [Value::Symbol(op), args @ ..] = items.as_slice()
+                    && matches!(op.as_str(), "let" | "let*") =>
+            {
+                let Some((pairs, body)) = args.split_first() else {
+                    return ClosureInfo::default();
+                };
+                let pairs = match pairs {
+                    Value::List(pairs) => pairs.as_slice(),
+                    _ => &[],
+                };
+                let sequential = op == "let*";
+                let mut scope = bindings.clone();
+                let mut pending = Vec::new();
+                let mut result = Sources::new();
+                for pair in pairs {
+                    if let Value::List(pair) = pair
+                        && let [pattern, value] = pair.as_slice()
+                    {
+                        let closure =
+                            self.binding(value, if sequential { &mut scope } else { bindings });
+                        if !matches!(pattern, Value::Symbol(_)) {
+                            // Destructure closure-bearing values in the evaluator.
+                            result.extend(&closure.value);
+                        }
+                        if sequential {
+                            scope.bind_pattern(pattern, closure);
+                        } else {
+                            pending.push((pattern, closure));
+                        }
+                    }
+                }
+                if !sequential {
+                    scope = bindings.clone();
+                    for (pattern, closure) in pending {
+                        scope.bind_pattern(pattern, closure);
+                    }
+                }
+                let mut info = if let Some((last, prefix)) = body.split_last() {
+                    self.expressions(prefix, &mut scope);
+                    self.binding(last, &mut scope)
+                } else {
+                    ClosureInfo::default()
+                };
+                info.value.extend(result);
+                bindings.leave_scope(scope);
+                info
+            }
+            Value::List(items)
+                if let [Value::Symbol(op), args @ ..] = items.as_slice()
+                    && op == "if" =>
+            {
+                let [test, yes, rest @ ..] = args else {
+                    return ClosureInfo::default();
+                };
+                self.expr(test, bindings);
+                let mut taken = bindings.clone();
+                let mut info = self.binding(yes, &mut taken);
+                if let Some(no) = rest.first() {
+                    info.join(self.binding(no, bindings));
+                }
+                bindings.join(taken);
+                info
             }
             Value::List(items)
                 if let [Value::Symbol(op), Value::List(parameters), body @ ..] =
@@ -297,11 +380,35 @@ impl Analysis<'_> {
             }
             _ => {
                 let value = self.expr(expr, bindings);
-                ClosureInfo {
+                let mut info = ClosureInfo {
                     callback_result: value.clone(),
                     value,
                     ..ClosureInfo::default()
+                };
+                // A dynamic choice (e.g. cond or nth) loses the exact callee.
+                // Preserve possible throws and writes until it is invoked.
+                if info.value.contains(&Source::Closure) {
+                    info.callback_thrown.insert(Source::Closure);
+                    for (name, written) in
+                        crate::codegen::forms::binding_uses::callback_bindings(expr)
+                    {
+                        let Some(&BindingId::Local(id)) = bindings.names.get(name.as_str()) else {
+                            continue;
+                        };
+                        if written {
+                            info.writes.entry(id).or_default().insert(Source::Closure);
+                        }
+                        if let Some(source) = bindings.values.get(&BindingId::Local(id)) {
+                            for &target in source.writes.keys() {
+                                info.writes
+                                    .entry(target)
+                                    .or_default()
+                                    .insert(Source::Closure);
+                            }
+                        }
+                    }
                 }
+                info
             }
         }
     }
@@ -312,6 +419,36 @@ impl Analysis<'_> {
         bindings: &mut Bindings<'a>,
     ) -> Vec<ClosureInfo> {
         args.iter().map(|arg| self.binding(arg, bindings)).collect()
+    }
+
+    fn apply_writes(
+        &mut self,
+        binding: &ClosureInfo,
+        arguments: &[ClosureInfo],
+        bindings: &mut Bindings<'_>,
+    ) {
+        for (&id, sources) in &binding.writes {
+            let Some(target) = bindings.values.get_mut(&BindingId::Local(id)) else {
+                continue;
+            };
+            let values = match &binding.signature {
+                Some(signature) => Self::resolve(signature, sources, arguments),
+                None => {
+                    let mut values = sources.clone();
+                    for arg in arguments {
+                        values.extend(&arg.value);
+                    }
+                    values
+                }
+            };
+            self.writes.entry(id).or_default().extend(&values);
+            target.value.extend(&values);
+            if let Some(assigned) = self.assignments.get_mut(&id) {
+                let before = assigned.value.len();
+                assigned.value.extend(values);
+                self.assignments_changed |= assigned.value.len() != before;
+            }
+        }
     }
 
     fn call(&mut self, signature: &ClosureReturn, args: &[ClosureInfo]) -> Sources {
@@ -342,6 +479,7 @@ impl Analysis<'_> {
                 match source {
                     Source::Argument(_) => result.extend(&arg.value),
                     Source::CallbackResult(_) => result.extend(&arg.callback_result),
+                    Source::CallbackThrown(_) => result.extend(&arg.callback_thrown),
                     Source::Closure => unreachable!(),
                 }
             }
@@ -452,28 +590,7 @@ impl Analysis<'_> {
                     && let Some(binding) = bindings.get(op).cloned()
                 {
                     let arguments = self.arguments(args, bindings);
-                    for (&id, sources) in &binding.writes {
-                        let Some(target) = bindings.values.get_mut(&BindingId::Local(id)) else {
-                            continue;
-                        };
-                        let values = match &binding.signature {
-                            Some(signature) => Self::resolve(signature, sources, &arguments),
-                            None => {
-                                let mut values = sources.clone();
-                                for arg in &arguments {
-                                    values.extend(&arg.value);
-                                }
-                                values
-                            }
-                        };
-                        self.writes.entry(id).or_default().extend(&values);
-                        target.value.extend(&values);
-                        if let Some(assigned) = self.assignments.get_mut(&id) {
-                            let before = assigned.value.len();
-                            assigned.value.extend(values);
-                            self.assignments_changed |= assigned.value.len() != before;
-                        }
-                    }
+                    self.apply_writes(&binding, &arguments, bindings);
                     return match &binding.signature {
                         Some(signature) => self.call(signature, &arguments),
                         // An unknown callback may forward any of its arguments.
@@ -481,6 +598,9 @@ impl Analysis<'_> {
                             self.thrown.extend(binding.callback_thrown);
                             let mut sources = binding.callback_result.clone();
                             for arg in arguments {
+                                // A helper can forward an argument through a throw,
+                                // even if it discards the normal return value.
+                                self.thrown.extend(&arg.value);
                                 sources.extend(arg.value);
                             }
                             sources
@@ -500,53 +620,7 @@ impl Analysis<'_> {
                 let arguments = signature.map(|_| self.arguments(args, bindings));
                 let mut result = match op.as_str() {
                     "lambda" => Sources::from([Source::Closure]),
-                    "let" | "let*" => {
-                        let Some((pairs, body)) = args.split_first() else {
-                            return Sources::new();
-                        };
-                        let pairs = match pairs {
-                            Value::List(pairs) => pairs.as_slice(),
-                            _ => &[],
-                        };
-                        let sequential = op == "let*";
-                        let mut scope = bindings.clone();
-                        let mut pending = Vec::new();
-                        let mut result = Sources::new();
-                        for pair in pairs {
-                            if let Value::List(pair) = pair
-                                && let [pattern, value] = pair.as_slice()
-                            {
-                                let closure = self
-                                    .binding(value, if sequential { &mut scope } else { bindings });
-                                if !matches!(pattern, Value::Symbol(_)) {
-                                    // Destructure closure-bearing values in the evaluator.
-                                    result.extend(&closure.value);
-                                }
-                                if sequential {
-                                    scope.bind_pattern(pattern, closure);
-                                } else {
-                                    pending.push((pattern, closure));
-                                }
-                            }
-                        }
-                        if !sequential {
-                            scope = bindings.clone();
-                            for (pattern, closure) in pending {
-                                scope.bind_pattern(pattern, closure);
-                            }
-                        }
-                        result.extend(self.body(body, &mut scope));
-                        bindings.leave_scope(scope);
-                        result
-                    }
-                    "if" => {
-                        self.expressions(args.first(), bindings);
-                        let mut then_branch = bindings.clone();
-                        let mut result = self.expressions(args.get(1), &mut then_branch);
-                        result.extend(self.expressions(args.get(2), bindings));
-                        bindings.join(then_branch);
-                        result
-                    }
+                    "let" | "let*" | "if" => self.binding(expr, bindings).value,
                     "when" | "unless" => {
                         self.expressions(args.first(), bindings);
                         let mut taken = bindings.clone();
@@ -670,7 +744,7 @@ impl Analysis<'_> {
                         self.thrown.extend(thrown);
                         Sources::new()
                     }
-                    "list" | "cons" | "car" | "first" | "cdr" | "rest" | "nth" | "get"
+                    "list" | "cons" | "car" | "first" | "cdr" | "rest" | "nth" | "get" | "zip"
                     | "append" | "conj" | "reverse" | "last" | "butlast" | "flatten" | "take"
                     | "drop" | "vector" | "hash-map" | "keys" | "vals" | "assoc" | "dissoc"
                     | "merge" | "select-keys" | "get-in" | "error-value" => {
@@ -694,24 +768,51 @@ impl Analysis<'_> {
                         }
                         Sources::new()
                     }
-                    "map" | "filter" | "reduce" | "find" | "some" | "merge-with" => {
-                        let Some((callback, inputs)) = args.split_first() else {
+                    "map-indexed" | "map-keys" | "map-vals" | "update" | "map" | "filter"
+                    | "reduce" | "find" | "some" | "every" | "for-each" => {
+                        let mut inputs = self.arguments(args, bindings);
+                        let index = if op == "update" { 2 } else { 0 };
+                        if inputs.len() <= index {
                             return Sources::new();
-                        };
-                        let (callback_result, mut result) = if let Some((callback, inputs)) =
-                            arguments.as_deref().and_then(<[_]>::split_first)
-                        {
-                            (
-                                callback.callback_result.clone(),
-                                inputs.iter().flat_map(|arg| &arg.value).copied().collect(),
-                            )
+                        }
+                        let callback = inputs.remove(index);
+                        // The output can retain keys, values or callback arguments.
+                        let mut result: Sources =
+                            inputs.iter().flat_map(|arg| &arg.value).copied().collect();
+                        if op == "map-indexed" {
+                            inputs.insert(0, ClosureInfo::default());
+                        } else if op == "update" {
+                            // The old value comes from the map, not the key.
+                            inputs.remove(1);
+                        }
+                        self.apply_writes(&callback, &inputs, bindings);
+                        let mapped = if let Some(signature) = &callback.signature {
+                            self.call(signature, &inputs)
                         } else {
-                            // Input expressions can rebind the callback after it was read.
-                            let callback = self.binding(callback, bindings);
-                            (callback.callback_result, self.expressions(inputs, bindings))
+                            self.thrown.extend(callback.callback_thrown);
+                            self.thrown.extend(inputs.iter().flat_map(|arg| &arg.value));
+                            callback.callback_result
                         };
-                        if matches!(op.as_str(), "map" | "reduce" | "some" | "merge-with") {
-                            result.extend(callback_result);
+                        match op.as_str() {
+                            "every" | "for-each" => Sources::new(),
+                            "filter" | "find" => result,
+                            _ => {
+                                result.extend(mapped);
+                                result
+                            }
+                        }
+                    }
+                    "merge-with" => {
+                        let args = arguments
+                            .as_deref()
+                            .map(std::borrow::Cow::Borrowed)
+                            .unwrap_or_else(|| {
+                                std::borrow::Cow::Owned(self.arguments(args, bindings))
+                            });
+                        let mut result = Sources::new();
+                        if let Some((callback, inputs)) = args.split_first() {
+                            result.extend(&callback.callback_result);
+                            result.extend(inputs.iter().flat_map(|arg| &arg.value));
                         }
                         result
                     }
@@ -726,6 +827,19 @@ impl Analysis<'_> {
                     }
                 };
                 if let Some((signature, arguments)) = signature.zip(arguments) {
+                    // A named helper may invoke a callback with values from
+                    // any of its inputs. Propagate captured assignments even
+                    // when the helper's return value is discarded.
+                    for (i, arg) in arguments.iter().enumerate() {
+                        if arg.writes.is_empty() {
+                            continue;
+                        }
+                        let mut callback = arg.clone();
+                        callback.signature = None;
+                        let mut inputs = arguments.clone();
+                        inputs.remove(i);
+                        self.apply_writes(&callback, &inputs, bindings);
+                    }
                     result.extend(self.call(signature, &arguments));
                 }
                 result

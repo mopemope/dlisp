@@ -27,7 +27,19 @@ pub mod sys;
 pub mod type_ops;
 pub mod vector;
 
-pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 41] = [
+pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 53] = [
+    ("+", Value::NativeFunc(add::add)),
+    ("-", Value::NativeFunc(sub::sub)),
+    ("*", Value::NativeFunc(mul::mul)),
+    ("str", Value::NativeFunc(string_ops::str_fn)),
+    ("string-upper", Value::NativeFunc(string_ops::string_upper)),
+    ("string-lower", Value::NativeFunc(string_ops::string_lower)),
+    ("string-trim", Value::NativeFunc(string_ops::string_trim)),
+    ("count", Value::NativeFunc(vector::count)),
+    ("nil?", Value::NativeFunc(type_ops::is_nil)),
+    ("string?", Value::NativeFunc(type_ops::is_string)),
+    ("number?", Value::NativeFunc(type_ops::is_number)),
+    ("zip", Value::NativeFunc(list_ops::zip)),
     ("script-args", Value::NativeFunc(sys::get_script_args)),
     ("read-line", Value::NativeFunc(io::read_line)),
     ("read-stdin", Value::NativeFunc(io::read_stdin)),

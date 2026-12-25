@@ -4,6 +4,7 @@
 //! below; the exported C symbols are unchanged regardless of module layout.
 
 pub mod arith;
+pub mod builtin_values;
 pub mod cmp;
 pub mod collections;
 pub mod concurrency;
@@ -39,6 +40,7 @@ pub use arith::{
     dlisp_add, dlisp_div, dlisp_mod, dlisp_mul, dlisp_require_dotimes_count, dlisp_require_number,
     dlisp_sub,
 };
+pub use builtin_values::dlisp_builtin_function;
 pub use cmp::{dlisp_eq, dlisp_gt, dlisp_gte, dlisp_is_truthy, dlisp_lt, dlisp_lte, dlisp_neq};
 pub use collections::{dlisp_conj, dlisp_get};
 pub use concurrency::{
@@ -61,7 +63,8 @@ pub use gc::{
 };
 pub use gc::{dlisp_gc_init, dlisp_gc_malloc};
 pub use higher_order::{
-    dlisp_every, dlisp_filter, dlisp_find, dlisp_for_each, dlisp_map, dlisp_reduce, dlisp_some,
+    dlisp_every, dlisp_filter, dlisp_find, dlisp_for_each, dlisp_map, dlisp_map_indexed,
+    dlisp_reduce, dlisp_some,
 };
 pub use io::{dlisp_read_file, dlisp_read_line, dlisp_read_stdin, dlisp_write_file};
 pub use json::{
@@ -70,11 +73,11 @@ pub use json::{
 };
 pub use lists::{
     dlisp_append, dlisp_butlast, dlisp_car, dlisp_cdr, dlisp_drop, dlisp_flatten, dlisp_last,
-    dlisp_reverse, dlisp_take, dlisp_vector_to_list,
+    dlisp_reverse, dlisp_take, dlisp_vector_to_list, dlisp_zip,
 };
 pub use maps::{
     dlisp_contains, dlisp_dissoc, dlisp_keys, dlisp_make_map, dlisp_map_assoc, dlisp_map_get,
-    dlisp_merge, dlisp_select_keys, dlisp_vals,
+    dlisp_map_keys, dlisp_map_vals, dlisp_merge, dlisp_select_keys, dlisp_update_get, dlisp_vals,
 };
 pub use net::dlisp_http_alt_svc;
 pub use net::dlisp_http_body_next;

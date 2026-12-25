@@ -18,6 +18,15 @@ pub(crate) fn free_variables(body: &[Value], args: &[String]) -> Vec<String> {
     names
 }
 
+/// Free bindings that can supply a callback, and whether a nested lambda
+/// can write the binding directly. Keep the codegen and JIT scope rules alike.
+pub(crate) fn callback_bindings(expr: &Value) -> impl Iterator<Item = (String, bool)> {
+    let mut uses = HashMap::new();
+    visit_expr(expr, &HashSet::new(), false, &mut uses);
+    uses.into_iter()
+        .map(|(name, usage)| (name, usage.captured && usage.written))
+}
+
 /// Names from an enclosing scope whose value is both captured and assigned.
 pub(in crate::codegen) fn shared_names(body: &[Value]) -> HashSet<String> {
     captured_names(body, false)

@@ -1,0 +1,20 @@
+;; Normalize JSON rows, keep original row numbers and total the known scores.
+(require "core")
+
+(defun main ()
+  (let* ((path (first (script-args)))
+         (rows (if path
+                   (json-parse (read-file path))
+                   [{"name" "Ada" "score" 3} {"name" "Bob"} {"name" "Cat" "score" 0}]))
+         (clean (map (lambda (row) (map-keys string-upper row)) rows))
+         (entries (keep-indexed (lambda (i row)
+                                  (let ((score (get row "SCORE")))
+                                    (if (nil? score) nil [i score])))
+                                clean))
+         (indices (map (lambda (entry) (nth entry 0)) entries))
+         (scores (map (lambda (entry) (nth entry 1)) entries))
+         (by-row (zipmap indices scores))
+         (summary (update {:total 0} :total + (reduce + 0 scores))))
+    (print indices)
+    (print [(get by-row 0) (get by-row 1) (get by-row 2)])
+    (print (get summary :total))))

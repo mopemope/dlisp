@@ -298,7 +298,7 @@ pub unsafe extern "C" fn dlisp_take(
         if val.is_null() || (*val).type_ == ValueType::Nil {
             return dlisp_make_nil();
         }
-        match (*val).type_ {
+        let result = match (*val).type_ {
             ValueType::List => {
                 let elems = list_to_vec(val).unwrap_or_default();
                 let take_len = elems.len().min(n);
@@ -317,7 +317,10 @@ pub unsafe extern "C" fn dlisp_take(
                 eprintln!("Type Error: take second argument must be a list or vector");
                 std::process::abort();
             }
-        }
+        };
+        // The temporary Rust Vec is not traced by the collector.
+        std::hint::black_box(val);
+        result
     }
 }
 
@@ -333,7 +336,7 @@ pub unsafe extern "C" fn dlisp_drop(
         if val.is_null() || (*val).type_ == ValueType::Nil {
             return dlisp_make_nil();
         }
-        match (*val).type_ {
+        let result = match (*val).type_ {
             ValueType::List => {
                 let elems = list_to_vec(val).unwrap_or_default();
                 let drop_len = elems.len().min(n);
@@ -352,6 +355,49 @@ pub unsafe extern "C" fn dlisp_drop(
                 eprintln!("Type Error: drop second argument must be a list or vector");
                 std::process::abort();
             }
+        };
+        // The temporary Rust Vec is not traced by the collector.
+        std::hint::black_box(val);
+        result
+    }
+}
+
+/// Zip the supplied sequences into lists, stopping at the shortest input.
+///
+/// # Safety
+/// The argument must be a proper list of valid runtime values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_zip(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe {
+        let mut columns = Vec::new();
+        let mut tail = args;
+        while let Some((value, rest)) = list_cell(tail) {
+            let elements = if !value.is_null() && (*value).type_ == ValueType::Vector {
+                vector_to_vec(value)
+            } else if let Some(items) = list_to_vec(value) {
+                items
+            } else {
+                return crate::errors::raise_message(
+                    "zip requires all arguments to be lists or vectors",
+                );
+            };
+            columns.push(elements);
+            tail = rest;
         }
+        let len = columns.iter().map(Vec::len).min().unwrap_or(0);
+        if len == 0 {
+            return dlisp_make_empty_list();
+        }
+        let mut rows = dlisp_make_nil();
+        for i in (0..len).rev() {
+            let mut row = dlisp_make_nil();
+            for column in columns.iter().rev() {
+                row = dlisp_make_cons(column[i], row);
+            }
+            rows = dlisp_make_cons(row, rows);
+        }
+        // The temporary Rust columns are not scanned by Boehm.
+        std::hint::black_box(args);
+        rows
     }
 }

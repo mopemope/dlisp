@@ -118,7 +118,7 @@ pub unsafe extern "C" fn dlisp_type_of(val: *mut DlispValue) -> *mut DlispValue 
                         .payload
                         .closure_val
                         .as_ref()
-                        .and_then(crate::json::JsonFunction::from_closure)
+                        .and_then(crate::builtin_values::name)
                         .is_some()
                     {
                         "function"

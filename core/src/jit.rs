@@ -34,6 +34,10 @@ impl JIT {
         let mut builder = JITBuilder::new(cranelift_module::default_libcall_names()).unwrap();
 
         // Register runtime symbols directly so tests and the CLI see the same ABI.
+        builder.symbol(
+            "dlisp_builtin_function",
+            dlisp_runtime::dlisp_builtin_function as *const u8,
+        );
         builder.symbol("dlisp_make_int", dlisp_runtime::dlisp_make_int as *const u8);
         builder.symbol(
             "dlisp_make_float",
@@ -258,6 +262,17 @@ impl JIT {
             dlisp_runtime::vectors::dlisp_vector_copy as *const u8,
         );
         builder.symbol("dlisp_conj", dlisp_runtime::dlisp_conj as *const u8);
+        builder.symbol(
+            "dlisp_map_indexed",
+            dlisp_runtime::dlisp_map_indexed as *const u8,
+        );
+        builder.symbol("dlisp_map_keys", dlisp_runtime::dlisp_map_keys as *const u8);
+        builder.symbol("dlisp_map_vals", dlisp_runtime::dlisp_map_vals as *const u8);
+        builder.symbol(
+            "dlisp_update_get",
+            dlisp_runtime::dlisp_update_get as *const u8,
+        );
+        builder.symbol("dlisp_zip", dlisp_runtime::dlisp_zip as *const u8);
         builder.symbol(
             "dlisp_map",
             dlisp_runtime::higher_order::dlisp_map as *const u8,

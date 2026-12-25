@@ -93,7 +93,7 @@ impl fmt::Display for ValueDisplay {
                         .payload
                         .closure_val
                         .as_ref()
-                        .and_then(crate::json::JsonFunction::from_closure)
+                        .and_then(crate::builtin_values::name)
                         .is_some()
                     {
                         f.write_str("<native-func>")

@@ -36,6 +36,10 @@ pub(crate) fn is_codegen_special_form(name: &str) -> bool {
             | "try"
             | "throw"
             | "map"
+            | "map-indexed"
+            | "update"
+            | "map-keys"
+            | "map-vals"
             | "filter"
             | "reduce"
             | "some"
@@ -49,24 +53,13 @@ pub(crate) fn is_codegen_special_form(name: &str) -> bool {
 /// lowering. AOT compilation must reject them with an explicit error
 /// instead of emitting unresolvable symbols.
 ///
-/// `some`/`every`/`find`/`for-each` and `map`/`filter`/`reduce`
+/// The collection higher-order forms
 /// lower through runtime builtins and are listed in
 /// `crate::codegen::COMPILED_BUILTINS`.
 pub(crate) fn is_interpreter_only_special_form(name: &str) -> bool {
     matches!(
         name,
-        "eval"
-            | "apply"
-            | "macroexpand"
-            | "load"
-            | "require"
-            | "import"
-            | "export"
-            | "defmacro"
-            | "map-indexed"
-            | "update"
-            | "map-keys"
-            | "map-vals"
+        "eval" | "apply" | "macroexpand" | "load" | "require" | "import" | "export" | "defmacro"
     )
 }
 
@@ -335,7 +328,8 @@ fn find_uncompiled_call<'a>(
                 Some(Value::UserFunc { .. }) if gate.pending_functions.contains(name) => None,
                 Some(Value::UserFunc { .. }) => Some(GateFailure::UncompiledDependency(name)),
                 Some(Value::NativeFunc(_))
-                    if matches!(name.as_str(), "json-parse" | "json-stringify") =>
+                    if matches!(name.as_str(), "json-parse" | "json-stringify")
+                        || dlisp_runtime::builtin_values::id(name).is_some() =>
                 {
                     None
                 }

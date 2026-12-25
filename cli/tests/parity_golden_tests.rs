@@ -17,6 +17,7 @@ use tempfile::TempDir;
 
 const GOLDEN_EXAMPLES: &[&str] = &[
     "closure_indirect_test.lisp",
+    "collection_pipeline.lisp",
     "concurrency.lisp",
     "error_handling.lisp",
     "factorial.lisp",
@@ -264,6 +265,10 @@ fn examples_match_interpreter_and_aot_output() {
         let tempdir = tempfile::tempdir().expect("failed to create tempdir");
         let compiled = run_compiled(&source, &tempdir, name);
         assert_parity(name, &interpreted, &compiled);
+        if name == "collection_pipeline.lisp" {
+            assert_eq!(compiled.code, 0);
+            assert_eq!(compiled.stdout, "[0 2]\n[3 nil 0]\n3\n");
+        }
         if name == "stdlib_collections.lisp" {
             assert!(compiled
                 .stdout
@@ -288,4 +293,20 @@ fn examples_match_interpreter_and_aot_output() {
             assert_eq!(interpreted.code, 0);
         }
     }
+}
+
+#[test]
+fn collection_pipeline_skips_missing_and_null_scores_but_keeps_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("rows.json");
+    fs::write(&input, r#"[{"score":null},{"score":5},{"score":0},{}]"#).unwrap();
+    let source = example_dir().join("collection_pipeline.lisp");
+    cargo_bin_cmd!("dlisp")
+        .arg("--explain-jit")
+        .arg(source)
+        .arg(input)
+        .assert()
+        .success()
+        .stdout("[1 2]\n[nil 5 0]\n5\n")
+        .stderr(predicates::str::contains("JIT main: compiled\n"));
 }

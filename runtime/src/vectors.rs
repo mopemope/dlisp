@@ -145,7 +145,7 @@ pub unsafe extern "C" fn dlisp_vector_get(
 /// Returns the number of elements in a collection.
 ///
 /// Matches the interpreter `count` builtin: lists are walked cell by cell,
-/// vectors use their stored length, and nil counts as 0.
+/// vectors and maps use their stored length, strings count Unicode scalars, and nil counts as 0.
 ///
 /// # Safety
 /// This function is unsafe because it dereferences raw pointers.
@@ -177,7 +177,13 @@ pub unsafe extern "C" fn dlisp_vector_count(vec: *mut DlispValue) -> *mut DlispV
                 }
                 dlisp_make_int(len)
             }
-            _ => dlisp_make_int(0),
+            ValueType::Nil => dlisp_make_int(0),
+            ValueType::Map => dlisp_make_int((*(*vec).payload.map_val).len as i64),
+            ValueType::String => crate::dlisp_string_length(vec),
+            _ => raise_message(&format!(
+                "count: expected collection, got {}",
+                format_lisp_value(vec)
+            )),
         }
     }
 }

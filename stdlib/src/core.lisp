@@ -105,6 +105,42 @@
 ;; Collection helpers (Clojure-flavoured; compiled on every path)
 ;; ---------------------------------------------------------------------------
 
+;; Discard only nil results. In particular, keep false and integer zero.
+(defun keep (f xs)
+  (filter (lambda (x) (not (nil? x))) (map f xs)))
+
+(defun keep-indexed (f xs)
+  (filter (lambda (x) (not (nil? x))) (map-indexed f xs)))
+
+(defun remove (pred xs)
+  (filter (lambda (x) (not (pred x))) xs))
+
+;; Stop at the first failed test, even when both halves are requested.
+(defun count-while (pred xs)
+  (let ((n 0))
+    (every (lambda (x)
+             (if (pred x)
+                 (progn (setq n (+ n 1)) true)
+                 false))
+           xs)
+    n))
+
+(defun take-while (pred xs)
+  (take (count-while pred xs) xs))
+
+(defun drop-while (pred xs)
+  (drop (count-while pred xs) xs))
+
+(defun split-with (pred xs)
+  (let ((n (count-while pred xs)))
+    [(take n xs) (drop n xs)]))
+
+;; Pair up to the shorter input. The last occurrence of a key wins.
+(defun zipmap (ks vs)
+  (reduce (lambda (m pair) (assoc m (first pair) (second pair)))
+          (hash-map)
+          (zip ks vs)))
+
 ;; Truthy when x occurs in xs (`=` equality).
 (defun member? (x xs)
   (some (lambda (y) (= y x)) xs))

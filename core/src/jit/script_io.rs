@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[derive(Clone, Default)]
 struct Dependencies {
+    // Effects propagate to callers, but bindings belong to the callee's scope.
     builtins: HashSet<&'static str>,
+    direct_builtins: HashSet<&'static str>,
     functions: HashSet<(String, usize)>,
 }
 
@@ -85,10 +87,12 @@ impl ScriptIoBindings {
                         .find(|(builtin, _)| *builtin == symbol)
                     {
                         used.builtins.insert(*builtin);
+                        used.direct_builtins.insert(*builtin);
                     }
                 }
                 let (_, previous) = dependencies.get_mut(name).unwrap();
                 if used.builtins.len() > previous.builtins.len()
+                    || used.direct_builtins.len() > previous.direct_builtins.len()
                     || used.functions.len() > previous.functions.len()
                 {
                     *previous = used;
@@ -112,20 +116,17 @@ impl ScriptIoBindings {
     pub(super) fn binding_fallback(&self, code: usize, env: &Environment) -> Option<Fallback> {
         let registry = self.by_address.lock();
         let used = registry.get(&code)?;
-        if TRACKED_COMPILED_BUILTINS.iter().any(|(name, original)| {
-            used.builtins.contains(name) && env.get(name).as_ref() != Some(original)
-        }) {
-            return Some(Fallback::ChangedBindings);
-        }
-        if used.functions.is_empty() {
-            return None;
-        }
 
         // Check each edge in the environment where the call was compiled.
         // Visit each callee body once, including mutually recursive groups.
         let mut seen = HashSet::from([code]);
         let mut pending = Vec::new();
         let mut enqueue = |used: &Dependencies, env: &Environment, pending: &mut Vec<_>| {
+            if TRACKED_COMPILED_BUILTINS.iter().any(|(name, original)| {
+                used.direct_builtins.contains(name) && env.get(name).as_ref() != Some(original)
+            }) {
+                return Some(Fallback::ChangedBindings);
+            }
             for (name, expected) in &used.functions {
                 let Some(captured) = callee_env(env, name, *expected) else {
                     return Some(Fallback::ChangedFunctions);

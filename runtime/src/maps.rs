@@ -360,3 +360,75 @@ pub unsafe extern "C" fn dlisp_select_keys(args: *mut DlispValue) -> *mut DlispV
         result
     }
 }
+
+/// Look up the old value before evaluating the extra arguments to update.
+///
+/// # Safety
+/// Both arguments must be null or valid runtime values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_update_get(
+    map: *mut DlispValue,
+    key: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe {
+        if !map.is_null() && !matches!((*map).type_, ValueType::Map | ValueType::Nil) {
+            return raise_message("update first argument must be a map or nil");
+        }
+        dlisp_map_get(map, key)
+    }
+}
+
+/// # Safety
+/// Both arguments must be null or valid runtime values. Legacy callbacks
+/// must use the unary ABI.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_map_keys(
+    func: *mut DlispValue,
+    map: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe { transform_map(func, map, true) }
+}
+
+/// # Safety
+/// Both arguments must be null or valid runtime values. Legacy callbacks
+/// must use the unary ABI.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_map_vals(
+    func: *mut DlispValue,
+    map: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe { transform_map(func, map, false) }
+}
+
+unsafe fn transform_map(
+    func: *mut DlispValue,
+    map: *mut DlispValue,
+    keys: bool,
+) -> *mut DlispValue {
+    unsafe {
+        let data = match map.as_ref().map(|v| v.type_) {
+            None | Some(ValueType::Nil) => return dlisp_make_nil(),
+            Some(ValueType::Map) => (*map).payload.map_val,
+            _ => {
+                let name = if keys { "map-keys" } else { "map-vals" };
+                return raise_message(&format!(
+                    "{name} expects a map as the second argument, got: {}",
+                    crate::print::format_lisp_value(map)
+                ));
+            }
+        };
+        let result = dlisp_make_map();
+        for (key, val) in map_entries(data) {
+            let arg = if keys { key } else { val };
+            let out = crate::higher_order::call_callback(func, &[arg]);
+            if out == crate::dlisp_throw_sentinel() {
+                return out;
+            }
+            let (k, v) = if keys { (out, val) } else { (key, out) };
+            insert((*result).payload.map_val, k, v);
+        }
+        // Keep the original keys and values traced across allocating callbacks.
+        std::hint::black_box(map);
+        result
+    }
+}
