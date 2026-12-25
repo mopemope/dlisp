@@ -94,6 +94,8 @@
 - `get`
 - `getenv`
 - `hash-map`
+- `http-body-next`
+- `http-body-open`
 - `http-negotiate`
 - `http-read-chunks`
 - `http-read-line`
@@ -174,5 +176,8 @@
 - `vals`
 - `vector`
 - `vector?`
+- `websocket-open`
+- `websocket-read`
+- `websocket-write`
 - `write-file`
 - `zip`

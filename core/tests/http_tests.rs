@@ -29,6 +29,20 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
             "http-send",
             "http-exchange",
             "http-dispatch",
+            "http2-handle",
+            "http2-pool",
+            "http2-worker",
+            "http2-stop",
+            "http-accept",
+            "http-serve-stream",
+            "http-parse-length",
+            "http-request",
+            "http-framing",
+            "websocket-response",
+            "http-upgrade",
+            "echo-messages",
+            "body-size",
+            "http2-process",
             "http2-serve",
             "http-serve-one",
             "http-worker",
@@ -100,6 +114,59 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
             "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 3\r\nConnection: keep-alive\r\n\r\na\0b",
             "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n12\r\nこんにちは、\r\n6\r\ndlisp!\r\n0\r\n\r\n"
         ).as_bytes(), "compiled={compiled}");
+        let mut upload = std::net::TcpStream::connect(&addr).unwrap();
+        upload
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        upload
+            .write_all(b"POST /size HTTP/1.1\r\nHost: localhost\r\nContent-Length: 65537\r\n\r\n")
+            .unwrap();
+        upload.write_all(&[255; 65537]).unwrap();
+        interpreter.eval(eval(r#"(let ((c (tcp-accept listener))) (http-exchange c route 1 "/size") (tcp-close c))"#), &mut env).await.unwrap();
+        let mut size = String::new();
+        upload.read_to_string(&mut size).unwrap();
+        assert!(size.ends_with("\r\n\r\n65537"), "{size}");
+
+        // Upgrade and the first fragmented text message share a TCP write.
+        let mut ws = std::net::TcpStream::connect(&addr).unwrap();
+        ws.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut wire=b"GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n".to_vec();
+        wire.extend([
+            1,
+            129,
+            1,
+            2,
+            3,
+            4,
+            b'h' ^ 1,
+            128,
+            129,
+            5,
+            6,
+            7,
+            8,
+            b'i' ^ 5,
+            136,
+            128,
+            9,
+            10,
+            11,
+            12,
+        ]);
+        ws.write_all(&wire).unwrap();
+        interpreter
+            .eval(eval("(http-serve-one listener route)"), &mut env)
+            .await
+            .unwrap();
+        let mut messages = Vec::new();
+        ws.read_to_end(&mut messages).unwrap();
+        assert!(messages.starts_with(b"HTTP/1.1 101 "));
+        assert!(
+            messages.ends_with(b"\r\n\r\n\x81\x02hi\x88\x00"),
+            "{messages:?}"
+        );
+
         interpreter
             .eval(eval("(tcp-close listener)"), &mut env)
             .await

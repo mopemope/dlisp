@@ -53,37 +53,94 @@ fn trailers(reader: &mut dyn BufRead) -> Result<(), String> {
     Err("too many trailers".into())
 }
 
-pub(crate) fn chunks(reader: &mut dyn BufRead) -> Result<Output, String> {
-    const MAX: usize = 65536;
-    let mut body = Vec::new();
-    let mut overhead = 0;
-    loop {
-        let text = line(reader)?.ok_or("missing chunk size")?;
-        overhead += text.len() + 2;
-        // Ignore extension metadata while bounding framing work independently.
-        let size = text.split_once(';').map_or(text.as_str(), |(size, _)| {
-            size.trim_end_matches([' ', '\t'])
-        });
-        if size.is_empty() || !size.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("invalid chunk size".into());
+pub(crate) const MAX_STREAM: usize = 1 << 30;
+const BLOCK: usize = 16384;
+
+pub(crate) struct Body {
+    chunked: bool,
+    left: usize,
+    budget: usize,
+    overhead: usize,
+    pub(crate) done: bool,
+    pub(crate) failed: bool,
+}
+
+impl Body {
+    pub(crate) fn new(length: Option<usize>, limit: usize) -> Self {
+        Self {
+            chunked: length.is_none(),
+            left: length.unwrap_or(0),
+            budget: limit,
+            overhead: limit,
+            done: length == Some(0),
+            failed: false,
         }
-        let n = usize::from_str_radix(size, 16).unwrap_or(usize::MAX);
-        if n > MAX - body.len() || overhead > MAX {
-            return Ok(Output::Eof); // nil denotes a size limit, never partial data
+    }
+
+    pub(crate) fn next(&mut self, reader: &mut dyn BufRead) -> Result<Output, String> {
+        if self.failed {
+            return Err("body read failed".into());
         }
+        if self.done {
+            return Ok(Output::Eof);
+        }
+        self.failed = true;
+        if self.left == 0 {
+            let text = line(reader)?.ok_or("missing chunk size")?;
+            self.overhead = self
+                .overhead
+                .checked_sub(text.len() + 2)
+                .ok_or("body too large")?;
+            let size = text.split_once(';').map_or(text.as_str(), |(size, _)| {
+                size.trim_end_matches([' ', '\t'])
+            });
+            if size.is_empty() || !size.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("invalid chunk size".into());
+            }
+            self.left = usize::from_str_radix(size, 16).map_err(|_| "body too large")?;
+            if self.left > self.budget {
+                return Err("body too large".into());
+            }
+            if self.left == 0 {
+                trailers(reader)?;
+                self.done = true;
+                self.failed = false;
+                return Ok(Output::Eof);
+            }
+        }
+        let mut data = vec![0; self.left.min(BLOCK)];
+        let n = reader.read(&mut data).map_err(|e| e.to_string())?;
         if n == 0 {
-            trailers(reader)?;
-            return Ok(Output::Bytes(body));
+            return Err("incomplete body".into());
         }
-        let offset = body.len();
-        body.resize(offset + n, 0);
-        reader
-            .read_exact(&mut body[offset..])
-            .map_err(|e| e.to_string())?;
-        let mut end = [0; 2];
-        reader.read_exact(&mut end).map_err(|e| e.to_string())?;
-        if end != *b"\r\n" {
-            return Err("missing chunk CRLF".into());
+        data.truncate(n);
+        self.left -= n;
+        self.budget -= n;
+        if self.left == 0 {
+            if self.chunked {
+                let mut end = [0; 2];
+                reader.read_exact(&mut end).map_err(|e| e.to_string())?;
+                if end != *b"\r\n" {
+                    return Err("missing chunk CRLF".into());
+                }
+            } else {
+                self.done = true;
+            }
+        }
+        self.failed = false;
+        Ok(Output::Bytes(data))
+    }
+}
+
+pub(crate) fn chunks(reader: &mut dyn BufRead) -> Result<Output, String> {
+    let mut body = Body::new(None, 65536);
+    let mut bytes = Vec::new();
+    loop {
+        match body.next(reader) {
+            Ok(Output::Bytes(data)) => bytes.extend(data),
+            Ok(_) => return Ok(Output::Bytes(bytes)),
+            Err(msg) if msg == "body too large" => return Ok(Output::Eof),
+            Err(msg) => return Err(msg),
         }
     }
 }

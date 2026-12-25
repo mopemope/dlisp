@@ -12,9 +12,12 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-enum Socket {
+pub(crate) enum Socket {
+    Ws(Mutex<crate::websocket::Session>),
     Listener(TcpListener, Option<Arc<rustls::ServerConfig>>),
     Tls(Mutex<State>),
+    Body(Arc<Socket>, Mutex<crate::http::Body>),
+    Exchange(Mutex<crate::http2::Exchange>),
     Stream {
         reader: Mutex<BufReader<TcpStream>>,
         writer: Mutex<TcpStream>,
@@ -33,7 +36,7 @@ impl Socket {
         }
     }
 
-    fn write(
+    pub(crate) fn write(
         &self,
         f: impl FnOnce(&mut dyn Write) -> std::io::Result<()>,
     ) -> Result<Output, String> {
@@ -67,6 +70,12 @@ fn insert(socket: Socket) -> Result<Output, String> {
     Ok(Output::Int(id))
 }
 
+pub(crate) fn exchange(job: crate::http2::Job) -> Result<Output, String> {
+    insert(Socket::Exchange(Mutex::new(crate::http2::Exchange::new(
+        job,
+    ))))
+}
+
 fn lookup(id: i64) -> Result<Arc<Socket>, String> {
     TABLE
         .lock()
@@ -82,6 +91,7 @@ pub struct Request {
     pub target: String,
     pub headers: HashMap<String, String>,
     pub body: Vec<u8>,
+    pub streaming: bool,
 }
 
 pub enum Arg {
@@ -198,13 +208,86 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                 writer: Mutex::new(stream),
             })
         }
-        ("http-negotiate", [Int(id)]) => match lookup(*id)?.as_ref() {
-            Socket::Stream { .. } => Ok(Output::Text("http/1.1".into())),
-            Socket::Tls(state) => Ok(Output::Text(state.lock().unwrap().negotiate()?.into())),
-            _ => Err("expected stream".into()),
+        ("http-negotiate", [Int(id), rest @ ..]) => {
+            let path = match rest {
+                [] => "",
+                [Text(path)] => path,
+                _ => return Err("invalid streaming path".into()),
+            };
+            match lookup(*id)?.as_ref() {
+                Socket::Stream { .. } => Ok(Output::Text("http/1.1".into())),
+                Socket::Tls(state) => {
+                    Ok(Output::Text(state.lock().unwrap().negotiate(path)?.into()))
+                }
+                _ => Err("expected stream".into()),
+            }
+        }
+        ("websocket-open", [Int(id), Text(key)]) => {
+            let socket = lookup(*id)?;
+            if !matches!(&*socket, Socket::Stream { .. } | Socket::Tls(_)) {
+                return Err("expected stream".into());
+            }
+            insert(Socket::Ws(Mutex::new(crate::websocket::Session::open(
+                socket, key,
+            )?)))
+        }
+        ("websocket-read" | "websocket-write", [Int(id), rest @ ..]) => {
+            let socket = lookup(*id)?;
+            let Socket::Ws(ws) = socket.as_ref() else {
+                return Err("expected WebSocket".into());
+            };
+            let mut ws = ws.lock().unwrap();
+            match (name, rest) {
+                ("websocket-read", []) => ws.read(),
+                ("websocket-write", [data]) => ws.write(data),
+                _ => Err("invalid WebSocket arguments".into()),
+            }
+        }
+        ("http-body-open", [Int(id), size]) => {
+            let socket = lookup(*id)?;
+            if !matches!(&*socket, Socket::Stream { .. } | Socket::Tls(_)) {
+                return Err("expected stream".into());
+            }
+            let length = match size {
+                Int(n) if (0..=crate::http::MAX_STREAM as i64).contains(n) => Some(*n as usize),
+                Text(t) if t == "chunked" => None,
+                _ => return Err("invalid body length".into()),
+            };
+            insert(Socket::Body(
+                socket,
+                Mutex::new(crate::http::Body::new(length, crate::http::MAX_STREAM)),
+            ))
+        }
+        ("http-body-next", [Int(id)]) => match &*lookup(*id)? {
+            Socket::Exchange(stream) => stream.lock().unwrap().read(),
+            Socket::Body(socket, body) => socket.read(|reader| body.lock().unwrap().next(reader)),
+            _ => Err("expected streaming body".into()),
+        },
+        ("http-body-next", [Int(id), Text(mode)]) if mode == "status" => match &*lookup(*id)? {
+            Socket::Body(_, body) => {
+                let body = body.lock().unwrap();
+                Ok(Output::Int(if body.failed {
+                    400
+                } else if body.done {
+                    200
+                } else {
+                    0
+                }))
+            }
+            _ => Err("expected HTTP/1.1 body".into()),
         },
         ("http2-next" | "http2-reply", [Int(id), rest @ ..]) => {
             let socket = lookup(*id)?;
+            if let Socket::Exchange(exchange) = socket.as_ref() {
+                let mut stream = exchange.lock().unwrap();
+                return match (name, rest) {
+                    ("http2-next", []) => stream.request(),
+                    ("http2-reply", [Int(status), Arg::Parts(parts)]) => {
+                        stream.reply(*status, parts)
+                    }
+                    _ => Err("invalid stream arguments".into()),
+                };
+            }
             let Socket::Tls(state) = socket.as_ref() else {
                 return Err("expected TLS stream".into());
             };
@@ -213,7 +296,8 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                 return Err("expected HTTP/2 session".into());
             };
             match (name, rest) {
-                ("http2-next", []) => session.next(),
+                ("http2-next", []) => session.next(false),
+                ("http2-next", [Text(mode)]) if mode == "stream" => session.next(true),
                 ("http2-reply", [Int(status), Arg::Parts(parts)]) => session.reply(*status, parts),
                 _ => Err("invalid HTTP/2 arguments".into()),
             }
@@ -332,7 +416,14 @@ unsafe fn compiled(name: &str, args: *mut DlispValue) -> *mut DlispValue {
                 );
             }
             crate::dlisp_vector_push(result, headers);
-            crate::dlisp_vector_push(result, byte_vector(req.body));
+            crate::dlisp_vector_push(
+                result,
+                if req.streaming {
+                    dlisp_make_nil()
+                } else {
+                    byte_vector(req.body)
+                },
+            );
             result
         },
         Ok(Output::Success) => dlisp_make_bool(true),
@@ -373,6 +464,36 @@ pub unsafe extern "C" fn dlisp_tcp_read_line(args: *mut DlispValue) -> *mut Dlis
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_http_negotiate(args: *mut DlispValue) -> *mut DlispValue {
     unsafe { compiled("http-negotiate", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_http_body_open(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("http-body-open", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_http_body_next(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("http-body-next", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_websocket_open(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("websocket-open", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_websocket_read(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("websocket-read", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_websocket_write(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("websocket-write", args) }
 }
 /// # Safety
 /// `args` must be null or a valid runtime argument list.

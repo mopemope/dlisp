@@ -1,8 +1,22 @@
 (require "http")
 
+(defun echo-messages (ws)
+  (loop [message (websocket-read ws)]
+    (unless (nil? message)
+      (websocket-write ws message)
+      (recur (websocket-read ws)))))
+
+(defun body-size (stream)
+  (loop [total 0]
+    (let ((part (http-body-next stream)))
+      (if (nil? part) total (recur (+ total (count part)))))))
+
 (defun route (request)
   (let ((method (get request :method)) (target (get request :target)))
     (cond
+      ((and (= method "GET") (= target "/ws")) (websocket-response echo-messages))
+      ((and (= method "POST") (= target "/size"))
+        (http-response 200 (str (body-size (get request :body-stream)))))
       ((and (= method "GET") (= target "/")) (http-response 200 "こんにちは、dlisp!"))
       ((and (= method "GET") (= target "/chunks")) (http-chunked-response 200 ["こんにちは、" "dlisp!"]))
       ((and (= method "POST") (= target "/echo")) (http-response 200 (get request :body)))
@@ -19,4 +33,4 @@
 (defun main ()
   (let ((listener (open-listener (script-args))))
     (print (tcp-local-addr listener))
-    (http-serve listener route)))
+    (http-serve-stream listener "/size" route)))
