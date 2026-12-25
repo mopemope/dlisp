@@ -27,7 +27,7 @@ pub mod sys;
 pub mod type_ops;
 pub mod vector;
 
-pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 16] = [
+pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 20] = [
     ("script-args", Value::NativeFunc(sys::get_script_args)),
     ("read-line", Value::NativeFunc(io::read_line)),
     ("read-stdin", Value::NativeFunc(io::read_stdin)),
@@ -35,6 +35,10 @@ pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 16] = [
     ("tcp-local-addr", Value::NativeFunc(net::tcp_local_addr)),
     ("tcp-accept", Value::NativeFunc(net::tcp_accept)),
     ("tcp-read-line", Value::NativeFunc(net::tcp_read_line)),
+    ("tls-listen", Value::NativeFunc(net::tls_listen)),
+    ("http-read-line", Value::NativeFunc(net::http_read_line)),
+    ("http-read-chunks", Value::NativeFunc(net::http_read_chunks)),
+    ("http-write-chunk", Value::NativeFunc(net::http_write_chunk)),
     ("tcp-read-bytes", Value::NativeFunc(net::tcp_read_bytes)),
     ("tcp-write-bytes", Value::NativeFunc(net::tcp_write_bytes)),
     ("tcp-write", Value::NativeFunc(net::tcp_write)),
@@ -99,6 +103,19 @@ pub fn install(env: &mut Environment) {
     env.set(
         "tcp-read-line".to_string(),
         Value::NativeFunc(net::tcp_read_line),
+    );
+    env.set("tls-listen".to_string(), Value::NativeFunc(net::tls_listen));
+    env.set(
+        "http-read-line".to_string(),
+        Value::NativeFunc(net::http_read_line),
+    );
+    env.set(
+        "http-read-chunks".to_string(),
+        Value::NativeFunc(net::http_read_chunks),
+    );
+    env.set(
+        "http-write-chunk".to_string(),
+        Value::NativeFunc(net::http_write_chunk),
     );
     env.set(
         "tcp-read-bytes".to_string(),

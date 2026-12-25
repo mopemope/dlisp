@@ -163,6 +163,7 @@
 - `(string-byte-length text)` は UTF-8 のバイト数を返す。例として `"猫"` は 3 バイト。
 - TCP 操作は interpreter / JIT / AOT 共通。型・引数個数・無効なハンドル・通信エラーは `try` で捕捉できる。
   - `(tcp-listen "127.0.0.1:0")` は IP アドレスとポートを指定して待ち受け、整数ハンドルを返す。IPv6 は `"[::1]:8080"` の形式。ポート 0 は OS が選ぶ。`(tcp-local-addr listener)` で実際の待受アドレスを文字列として取得する。
+  - `(tls-listen address cert-file key-file)` は証明書チェーンと暗号化されていない秘密鍵を PEM ファイルから読み込み、TLS 1.2 / 1.3 で待ち受ける。サーバー認証のみで ALPN は http/1.1。接続後の最初の I/O でハンドシェイクを行う。TLS でも同じ TCP 操作を使える。TLS 接続の読み書きは接続単位で直列化する。
   - `(tcp-accept listener)` は接続を待ち、通信用の整数ハンドルを返す。ソケットの読み書きには各システムコールごとに 5 秒のタイムアウトを設定する。接続全体の時間制限はない。
   - `(tcp-read-line client)` は LF または CRLF を除く 1 行を返す。空行は空文字列、EOF 直前の未終端行はその内容、EOF は `nil`。改行込みで 8192 バイトを超える行、NUL、不正な UTF-8 はエラー。読み取りエラー後は接続を閉じること。
   - `(tcp-read-bytes client length)` は 0〜65536 バイトを指定数だけ読み、0〜255 の整数ベクターを返す。0 なら空ベクター、途中で EOF に達するとエラー。行読み取りとバッファを共有する。
@@ -176,16 +177,18 @@
 - 不存在の場合、`read-file` は `nil`、`file-exists?` / `is-dir?` / `is-file?` / `delete-file` は `false`。それ以外の OS エラーは例外。`list-dir` の列挙順は保証しない。`delete-file` はディレクトリを再帰削除する
 - `sh` は単一文字列なら `sh -c`、複数文字列なら実行ファイルと引数として実行し、`{:status 整数 :stdout 文字列 :stderr 文字列}` を返す。終了コードが非ゼロでも map を返し、直接指定した実行ファイルが存在しない場合は status -1。シグナル終了も status -1
 - `read-file` の内容に NUL が含まれる場合は `read-file result contains NUL`、`sh` の stdout / stderr に NUL が含まれる場合は `sh output contains NUL`。いずれも全経路で捕捉可能エラーとなり、文字列を切り捨てない
-- compiled runtime の I/O は同期処理。`read-line`、`read-stdin`、`write-file`、`tcp-accept`、`tcp-read-line`、`tcp-read-bytes`、`tcp-write-bytes`、`tcp-write`、`tcp-write-line` に到達し得る関数は、同じセッションで評価器が起動した `spawn` のタスクが並行する場合、評価器の協調実行を使う。実行経路は関数本体の評価前に選ぶ
-- `read-line`、`read-stdin`、`write-file`、`script-args`、上記の TCP 操作、`string-byte-length`、`json-parse`、`json-stringify` の束縛をユーザー定義で置き換えると、以前コンパイルされた呼び出しも新しい束縛を使う
+- compiled runtime の I/O は同期処理。`read-line`、`read-stdin`、`write-file`、`tcp-accept`、`tcp-read-line`、`tcp-read-bytes`、`tcp-write-bytes`、`tcp-write`、`tcp-write-line`、`tls-listen`、`tcp-close`、`http-read-line`、`http-read-chunks`、`http-write-chunk` に到達し得る関数は、同じセッションで評価器が起動した `spawn` のタスクが並行する場合、評価器の協調実行を使う。実行経路は関数本体の評価前に選ぶ
+- `read-line`、`read-stdin`、`write-file`、`script-args`、上記の TCP・TLS・HTTP 組み込み、`string-byte-length`、`json-parse`、`json-stringify` の束縛をユーザー定義で置き換えると、以前コンパイルされた呼び出しも新しい束縛を使う
 
 ## HTTP
 
-`(require "http")` は HTTP/1.1 の GET と POST を扱う。接続ごとに 1 リクエストを処理して閉じる。TLS、keep-alive、chunked 転送、完全な HTTP 構文検証には対応しない。
+`(require "http")` は HTTP/1.1 の GET と POST を扱う。同じ接続で最大 100 件を受信順に処理し、Connection のトークンに close があればその応答後に接続を閉じる。リクエスト間のアイドルタイムアウトや EOF では応答せず終了する。完全な HTTP 構文検証や HTTP/2 には対応しない。
 
-- `(http-serve listener handler)` は4 個の `spawn` タスクで最大 4 接続を同時に処理する。待受を閉じると処理中の接続が終了してから戻る。接続受付が中断された場合や接続が確立前に破棄された場合は再試行し、その他の受付エラーでは待受を閉じて全ワーカー終了後にエラーを送出する。`(http-serve-one listener handler)` は 1 接続だけ処理する。待受ハンドルは呼び出し元で管理する。
-- `(http-read-request client)` の戻り値を handler に渡す。`:method` は文字列、`:target` はクエリを含む未加工のリクエストターゲット、`:headers` は小文字の名前から文字列へのマップ、`:body` はバイトの整数ベクター。
-- Host 必須。ヘッダーは ASCII の最大 64 行、名前は最大 128 文字。重複、Transfer-Encoding、GET の非空本文は 400、Expect は 417。POST は 20 桁以内の十進 Content-Length を必要とし、欠落は 411、桁数超過または 65536 バイト超は 413、途中 EOF は 400。
+- `(http-serve listener handler)` は 4 個の `spawn` タスクで最大 4 接続を同時に処理する。待受を閉じると処理中の接続が終了してから戻る。接続受付が中断された場合や接続が確立前に破棄された場合は再試行し、その他の受付エラーでは待受を閉じて全ワーカー終了後にエラーを送出する。`(http-serve-one listener handler)` は 1 接続だけ処理する。待受ハンドルは呼び出し元で管理する。
+- `(http-read-request client)` の戻り値を handler に渡す。リクエスト開始前の EOF とアイドルタイムアウトでは `nil` を返す。`:method` は文字列、`:target` はクエリを含む未加工のリクエストターゲット、`:headers` は小文字の名前から文字列へのマップ、`:body` はバイトの整数ベクター。
+- Host 必須。ヘッダーは ASCII の最大 64 行、名前は最大 128 文字。重複と GET の非空本文は 400、Expect は 417。POST は 20 桁以内の十進 Content-Length か Transfer-Encoding: chunked の一方が必要。両方を指定した場合や他の転送符号化、途中 EOF は 400、両方の欠落は 411、桁数超過またはデコード後 65536 バイト超は 413。構文エラー後は接続を閉じる。
+- `(http-read-line client)` は CRLF を必須とし、改行込み 8192 バイトまで。`(http-read-chunks client)` は 16 進のサイズ行、データ、終端、トレーラーまで消費し、バイトベクターを返す。拡張は読み飛ばし、最大 64 行のトレーラーはヘッダーに混ぜず破棄する。本文またはサイズ行合計が 65536 バイトを超えると `nil` を返し、呼び出し側で接続を閉じる。
+- `(http-chunked-response status chunks)` は文字列またはバイトベクターを要素とするベクターを受け取り、空要素を飛ばして順に送信する。文字列だけなら text/plain、それ以外は application/octet-stream。Content-Length は併用しない。`(http-write-chunk client data)` は 1 チャンクを送信し、空データなら終端を送る。
 - handler は `(http-response status body)` で応答を作る。ステータスは 200、201、400、404、411、413、417、500 に対応する。`(http-write-response client response)` は文字列を UTF-8 の text/plain、バイトベクターを application/octet-stream として送る。handler の例外には 500 を返す。
 
 ## JSON

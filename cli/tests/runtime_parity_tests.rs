@@ -1438,6 +1438,7 @@ fn tcp_handles_and_errors_match_across_paths() {
 
 fn with_http_server(
     source: &Path,
+    tls_files: &[&Path],
     check: impl Fn(&str, std::net::SocketAddr, &mut std::process::Child),
 ) {
     use std::net::SocketAddr;
@@ -1460,6 +1461,7 @@ fn with_http_server(
         };
         let mut server = Server(
             cmd.arg("127.0.0.1:0")
+                .args(tls_files)
                 .current_dir(dir.path())
                 .env("XDG_STATE_HOME", dir.path())
                 .stdout(Stdio::piped())
@@ -1487,7 +1489,7 @@ fn with_http_server(
 fn http_server_handles_successive_connections() {
     use std::net::TcpStream;
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../example-lisp/http_server.lisp");
-    with_http_server(&source, |mode, addr, _| {
+    with_http_server(&source, &[], |mode, addr, _| {
         // A partial request must not block a second client.
         let mut slow = TcpStream::connect(addr).unwrap();
         slow.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -1495,12 +1497,12 @@ fn http_server_handles_successive_connections() {
         for (request, status, body) in [
             ("GET / HTTP/1.1\r\n", "400 Bad Request", "Bad Request"),
             (
-                "GET /missing HTTP/1.1\r\nhost: localhost\r\n",
+                "GET /missing HTTP/1.1\r\nhost: localhost\r\nConnection: close\r\n",
                 "404 Not Found",
                 "Not Found",
             ),
             (
-                "GET / HTTP/1.1\r\nHost: localhost\r\n",
+                "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n",
                 "200 OK",
                 "こんにちは、dlisp!",
             ),
@@ -1514,10 +1516,32 @@ fn http_server_handles_successive_connections() {
             stream.read_to_string(&mut response).unwrap();
             assert_eq!(response, format!("HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()),"{mode}");
         }
-        slow.write_all(b"Host: localhost\r\n\r\n").unwrap();
+        slow.write_all(b"Host: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
         let mut response = String::new();
         slow.read_to_string(&mut response).unwrap();
         assert!(response.starts_with("HTTP/1.1 200 OK"), "{mode}");
+        // A client may send the final empty line in a separate packet.
+        // Responding early can reset the connection while it is still writing.
+        let mut split = TcpStream::connect(addr).unwrap();
+        split
+            .set_read_timeout(Some(Duration::from_millis(150)))
+            .unwrap();
+        split
+            .write_all(b"POST /echo HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\n")
+            .unwrap();
+        let mut byte = [0];
+        assert!(
+            matches!(split.peek(&mut byte), Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)),
+            "{mode} replied before end of headers"
+        );
+        split.write_all(b"\r\n").unwrap();
+        split
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reply = String::new();
+        split.read_to_string(&mut reply).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 417 "), "{mode} {reply:?}");
         for (headers, status) in [
             ("", 411),
             ("Expect: 100-continue\r\n", 417),
@@ -1535,12 +1559,14 @@ fn http_server_handles_successive_connections() {
                 .unwrap();
             write!(
                 stream,
-                "POST /echo HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n"
+                "POST /echo HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{headers}\r\n"
             )
             .unwrap();
             stream.shutdown(std::net::Shutdown::Write).unwrap();
             let mut response = String::new();
-            stream.read_to_string(&mut response).unwrap();
+            stream
+                .read_to_string(&mut response)
+                .unwrap_or_else(|err| panic!("{mode} {headers:?} {err} {response:?}"));
             assert!(
                 response.starts_with(&format!("HTTP/1.1 {status} ")),
                 "{mode} {headers:?} {response:?}"
@@ -1552,7 +1578,7 @@ fn http_server_handles_successive_connections() {
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .unwrap();
             let mut request = format!(
-                "POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
+                "POST /echo HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
                 body.len()
             )
             .into_bytes();
@@ -1595,7 +1621,7 @@ fn http_handler_errors_are_isolated_and_shutdown_stops_workers() {
                     (true (progn (tcp-close listener) (http-response 200 "bye")))))))))"#,
     )
     .unwrap();
-    with_http_server(&source, |mode, addr, child| {
+    with_http_server(&source, &[], |mode, addr, child| {
         for (path, expected) in [
             ("/throw", "500 Internal Server Error"),
             ("/bad", "500 Internal Server Error"),
@@ -1605,7 +1631,11 @@ fn http_handler_errors_are_isolated_and_shutdown_stops_workers() {
             stream
                 .set_read_timeout(Some(Duration::from_secs(4)))
                 .unwrap();
-            write!(stream, "GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+            write!(
+                stream,
+                "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
             let mut response = String::new();
             stream.read_to_string(&mut response).unwrap();
             assert!(
@@ -1670,4 +1700,125 @@ fn tcp_byte_argument_errors_match_across_paths() {
         "tcp-read-bytes: length must be between 0 and 65536\ntcp-read-bytes: length must be between 0 and 65536\ntcp-write-bytes: invalid arguments\ntcp-write-bytes: invalid arguments\ntcp-write-bytes: invalid arguments\n",
         0, &["interpreter", "checked-jit", "aot", "aot-release"],
     );
+}
+
+#[test]
+fn http_persistent_pipeline() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../example-lisp/http_server.lisp");
+    with_http_server(&source, &[], |mode, addr, _| {
+        let mut stream = std::net::TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream.write_all(b"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\na\0bGET / HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive, CLOSE\r\n\r\nGET / HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply).unwrap();
+        assert_eq!(reply, concat!(
+          "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 3\r\nConnection: keep-alive\r\n\r\na\0b",
+          "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 24\r\nConnection: close\r\n\r\nこんにちは、dlisp!").as_bytes(),"{mode}");
+    });
+}
+
+#[test]
+fn http_chunked_pipeline() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../example-lisp/http_server.lisp");
+    with_http_server(&source, &[], |mode, addr, _| {
+        let mut stream = std::net::TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream.write_all(b"POST /echo HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: Chunked\r\n\r\n2;x=1\r\na\0\r\n1\r\nb\r\n0\r\nX-Trailer: ok\r\n\r\nGET /chunks HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply).unwrap();
+        assert_eq!(reply, concat!(
+          "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 3\r\nConnection: keep-alive\r\n\r\na\0b",
+          "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n12\r\nこんにちは、\r\n6\r\ndlisp!\r\n0\r\n\r\n").as_bytes(),"{mode}");
+        for (chunks, status) in [
+            ("1\r\nx!!", 400),
+            ("10001\r\n", 413),
+            ("0\r\nContent-Length: 1\r\n\r\n", 400),
+        ] {
+            let mut stream = std::net::TcpStream::connect(addr).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let request = format!("POST /echo HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n{chunks}GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            stream.write_all(request.as_bytes()).unwrap();
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).unwrap();
+            assert!(
+                reply.starts_with(&format!("HTTP/1.1 {status} ")),
+                "{mode} {reply:?}"
+            );
+            assert!(reply.contains("\r\nConnection: close\r\n"));
+            assert_eq!(reply.matches("HTTP/1.1").count(), 1);
+        }
+    });
+}
+
+#[test]
+fn https_verifies_peer_and_preserves_chunk_boundaries() {
+    let dir = TempDir::new().unwrap();
+    let cert = dir.path().join("localhost.pem");
+    let key = dir.path().join("localhost.key");
+    Command::new("openssl")
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=DNS:localhost",
+            "-keyout",
+        ])
+        .arg(&key)
+        .arg("-out")
+        .arg(&cert)
+        .timeout(Duration::from_secs(15))
+        .assert()
+        .success();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../example-lisp/http_server.lisp");
+    with_http_server(&source, &[&cert, &key], |mode, addr, _| {
+        let connect = |host: &str, version: &str| {
+            let mut client = Command::new("openssl");
+            client
+                .args([
+                    "s_client",
+                    "-connect",
+                    &addr.to_string(),
+                    "-quiet",
+                    "-ign_eof",
+                    "-verify_return_error",
+                    "-verify_hostname",
+                    host,
+                    "-servername",
+                    "localhost",
+                    "-alpn",
+                    "http/1.1",
+                    version,
+                    "-CAfile",
+                ])
+                .arg(&cert)
+                .timeout(Duration::from_secs(10));
+            client
+        };
+        connect("wrong.invalid", "-tls1_3")
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains("hostname mismatch"));
+        for version in ["-tls1_2", "-tls1_3"] {
+            let reply = connect("localhost",version).write_stdin(
+                b"POST /echo HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n3\r\n\0\xffb\r\n0\r\n\r\nGET /chunks HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".as_slice()
+            ).output().unwrap();
+            assert!(reply.status.success(), "{mode} {version}: {reply:?}");
+            let mut expected=b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 3\r\nConnection: keep-alive\r\n\r\n\0\xffb".to_vec();
+            expected.extend_from_slice("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n12\r\nこんにちは、\r\n6\r\ndlisp!\r\n0\r\n\r\n".as_bytes());
+            assert_eq!(reply.stdout, expected, "{mode} {version}");
+        }
+    });
 }

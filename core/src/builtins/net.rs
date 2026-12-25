@@ -8,7 +8,7 @@ fn invoke(name: &'static str, args: &[Value]) -> LocalBoxFuture<'static, Result<
         .map(|v| match v {
             Value::Integer(n) => Arg::Int(*n),
             Value::String(s) => Arg::Text(s.clone()),
-            Value::Vector(items) if name == "tcp-write-bytes" => items
+            Value::Vector(items) if matches!(name, "tcp-write-bytes" | "http-write-chunk") => items
                 .iter()
                 .map(|v| match v {
                     Value::Integer(n) => u8::try_from(*n).ok(),
@@ -26,6 +26,11 @@ fn invoke(name: &'static str, args: &[Value]) -> LocalBoxFuture<'static, Result<
                 | "tcp-read-bytes"
                 | "tcp-write-bytes"
                 | "tcp-read-line"
+                | "tls-listen"
+                | "tcp-close"
+                | "http-read-line"
+                | "http-read-chunks"
+                | "http-write-chunk"
                 | "tcp-write"
                 | "tcp-write-line"
         ) {
@@ -61,6 +66,18 @@ pub fn tcp_accept(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, Strin
 
 pub fn tcp_read_line(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     invoke("tcp-read-line", args)
+}
+pub fn tls_listen(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("tls-listen", args)
+}
+pub fn http_read_line(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("http-read-line", args)
+}
+pub fn http_read_chunks(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("http-read-chunks", args)
+}
+pub fn http_write_chunk(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("http-write-chunk", args)
 }
 pub fn tcp_read_bytes(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     invoke("tcp-read-bytes", args)

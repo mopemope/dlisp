@@ -38,6 +38,16 @@ pub fn compile_builtin<M: Module>(
         "tcp-read-line" => {
             compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_tcp_read_line)
         }
+        "tls-listen" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_tls_listen),
+        "http-read-line" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_http_read_line)
+        }
+        "http-read-chunks" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_http_read_chunks)
+        }
+        "http-write-chunk" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_http_write_chunk)
+        }
         "tcp-read-bytes" => {
             compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_tcp_read_bytes)
         }

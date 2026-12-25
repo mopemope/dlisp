@@ -50,7 +50,8 @@
 - `print`, `println`, `print-str`, `eprintln`, `format`, `str`
 
 ファイルと OS:
-- `tcp-listen`, `tcp-local-addr`, `tcp-accept`, `tcp-read-line`, `tcp-read-bytes`, `tcp-write-bytes`, `tcp-write`, `tcp-write-line`, `tcp-close` は全経路で利用できる
+- `tls-listen`, `tcp-listen`, `tcp-local-addr`, `tcp-accept`, `tcp-read-line`, `tcp-read-bytes`, `tcp-write-bytes`, `tcp-write`, `tcp-write-line`, `tcp-close` は全経路で利用できる
+- `http-read-line`, `http-read-chunks`, `http-write-chunk` は HTTP の行とチャンクを扱う
 - `string-byte-length` は文字列の UTF-8 バイト数を返す
 - `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh`, `exec`
 - `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh` は全経路で利用でき、型・OS エラーは捕捉可能
@@ -106,7 +107,7 @@ Concurrency:
 `(require "http")` で HTTP サーバー用の関数を読み込む。
 
 - `http-serve`, `http-serve-one` は待受ハンドルとリクエストを処理する関数を受け取る
-- `http-read-request`, `http-response`, `http-write-response` はリクエスト読取、応答作成、応答送信用。対応範囲は [HTTP の仕様](spec.md#http) を参照
+- `http-read-request`, `http-response`, `http-chunked-response`, `http-write-response` はリクエスト読取、応答作成、応答送信用。対応範囲は [HTTP の仕様](spec.md#http) を参照
 
 `test` module （`(require "test")` で読み込み、`dlisp --test FILE` では自動読み込み）:
 - `(deftest name body...)` はシンボル名と1式以上の本体を持つテストを宣言する
