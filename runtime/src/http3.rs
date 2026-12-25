@@ -9,8 +9,9 @@ use std::sync::{Arc, mpsc};
 use tokio::sync::{Notify, oneshot, watch};
 use tokio::time::timeout;
 
-type SendHalf = RequestStream<h3_quinn::SendStream<Bytes>, Bytes>;
-type ReceiveHalf = RequestStream<h3_quinn::RecvStream, Bytes>;
+mod transport;
+type SendHalf = RequestStream<transport::Output, Bytes>;
+type ReceiveHalf = RequestStream<transport::Input, Bytes>;
 
 // Accepted TCP connections can outlive the listener. Consult its current
 // state for every response, including later HTTP/2 streams.
@@ -100,7 +101,7 @@ impl Listener {
         let _guard = self.accepting.lock().unwrap();
         let _runtime = DRIVER.as_ref().map_err(|e| e.to_string())?.enter();
         let mut stop = self.port.subscribe();
-        futures::executor::block_on(async {
+        crate::http_cancel::wait_io(async {
             loop {
                 let tcp_accept = async {
                     match &self.tcp {
@@ -133,7 +134,7 @@ impl Listener {
                     }
                 }
             }
-        })
+        })?
     }
 }
 
@@ -173,7 +174,7 @@ async fn drive(
             h3::server::builder()
                 .enable_extended_connect(true)
                 .max_field_section_size(32768)
-                .build::<_, Bytes>(h3_quinn::Connection::new(conn)),
+                .build::<_, Bytes>(transport::Transport::new(conn)),
         )
         .await
     else {
@@ -194,8 +195,14 @@ async fn drive(
             }
             _ = tokio::time::sleep(server.timeouts().idle), if !draining && tasks.is_empty() => return,
             Some(_) = tasks.join_next(), if !tasks.is_empty() => (),
-            accepted = h3.accept() => {
-                let Ok(Some(mut resolver)) = accepted else { return };
+            accepted = std::future::poll_fn(|cx| h3.poll_accept_request_stream(cx)) => {
+                let stream=match accepted {
+                    Ok(Some(s))=>s,
+                    Ok(None)=>{let _=h3.shutdown(0).await;return;}
+                    Err(_)=>return,
+                };
+                let stopped=stream.stopped();
+                let mut resolver=h3.create_resolver(h3::frame::FrameStream::new(h3::stream::BufRecvStream::new(stream)));
                 if draining || server.draining() || tasks.len() >= STREAMS {
                     // h3 0.0.9 can still yield the stream at the GOAWAY
                     // boundary. Reset before parsing headers or dispatching.
@@ -208,7 +215,13 @@ async fn drive(
                 let path = server.path(&path);
                 let server = server.clone();
                 tasks.spawn(async move {
-                    let Ok(Ok((req, stream))) = timeout(server.timeouts().stream, resolver.resolve_request()).await else {
+                    tokio::pin!(stopped);
+                    let resolved = tokio::select! {
+                        biased;
+                        _ = &mut stopped => return,
+                        result = timeout(server.timeouts().stream, resolver.resolve_request()) => result,
+                    };
+                    let Ok(Ok((req, stream))) = resolved else {
                         return;
                     };
                     let (mut send, recv) = stream.split();
@@ -218,6 +231,8 @@ async fn drive(
                         tokio::pin!(work);
                         loop {
                             tokio::select! {
+                                biased;
+                                _ = &mut stopped => break Err(Code::H3_REQUEST_CANCELLED),
                                 result = &mut work => break result,
                                 _ = progress.notified() => (),
                                 _ = tokio::time::sleep(server.timeouts().stream) => break Err(Code::H3_INTERNAL_ERROR),

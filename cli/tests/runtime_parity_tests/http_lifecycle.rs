@@ -192,7 +192,8 @@ fn http_dual_worker_budget_deadlines_and_graceful_shutdown() {
                           (http-stream-write out "ready")
                           (http-body-next body)
                           (http-reconfigure listener (hash-map :workers 2))
-                          (http-stream-write out (http-body-next body))))))
+                          (http-stream-write out (http-body-next body))
+                          (sleep 25)))))
                   ((= (get r :target) "/stop")
                     (progn (http-shutdown listener) (sleep 100) (http-response 200 "done")))
                   (true (http-response 200 "ok"))))
@@ -275,10 +276,14 @@ fn http_dual_worker_budget_deadlines_and_graceful_shutdown() {
                 send.send_data(bytes::Bytes::from_static(b"end"), true)
                     .unwrap();
                 assert_eq!(response.data().await.unwrap().unwrap().as_ref(), b"end");
-                assert!(
-                    response.data().await.is_none(),
-                    "{mode} expected END_STREAM"
-                );
+                // Flushing the last bytes before the producer returns can
+                // put END_STREAM on a separate empty DATA frame.
+                while let Some(frame) = response.data().await {
+                    assert!(
+                        frame.unwrap().is_empty(),
+                        "{mode} unexpected response bytes"
+                    );
+                }
                 let idle = Instant::now();
                 let mut pending = h3.send_request(post("/")).await.unwrap();
                 assert!(
@@ -618,6 +623,13 @@ fn http_stream_reset_disconnect_and_deadlines() {
               (lambda (r)
                 (let ((path (get r :target)))
                   (cond
+                    ((= path "/upload")
+                      (progn (http-request-timeout r 100) (http-body-next (get r :body-stream))))
+                    ((= path "/spin")
+                      (progn
+                        (send started true)
+                        (try (loop [n 0] (recur (+ n 1)))
+                             (catch e (send done (http-cancelled? r))))))
                     ((= path "/block")
                       (progn
                         (send started true)
@@ -628,7 +640,7 @@ fn http_stream_reset_disconnect_and_deadlines() {
                     ((= path "/deadline") (progn (http-request-timeout r 60) (recv (chan))))
                     ((= path "/stop") (http-shutdown listener)))
                   (http-response 200 "ok")))
-              (hash-map :workers 2)))))"#,
+              (hash-map :workers 2 :stream-path "/upload")))))"#,
     )
     .unwrap();
     with_http_server(&source, &[&cert, &key], |mode, addr, child| {
@@ -657,6 +669,13 @@ fn http_stream_reset_disconnect_and_deadlines() {
                 };
                 let (deadline, _) = h2.send_request(get("deadline"), true).unwrap();
                 assert_eq!(deadline.await.unwrap().status(), 504);
+                let post = || {
+                    http::Request::post("https://localhost/upload")
+                        .body(())
+                        .unwrap()
+                };
+                let (upload, _pending) = h2.send_request(post(), false).unwrap();
+                assert_eq!(upload.await.unwrap().status(), 504);
                 let (_blocked, mut reset) = h2.send_request(get("block"), true).unwrap();
                 let (ready, _) = h2.send_request(get("ready"), true).unwrap();
                 assert_eq!(ready.await.unwrap().status(), 200);
@@ -673,6 +692,25 @@ fn http_stream_reset_disconnect_and_deadlines() {
                 let mut deadline = h3.send_request(get("deadline")).await.unwrap();
                 deadline.finish().await.unwrap();
                 assert_eq!(deadline.recv_response().await.unwrap().status(), 504);
+                let mut upload = h3.send_request(post()).await.unwrap();
+                assert_eq!(upload.recv_response().await.unwrap().status(), 504);
+                // No FIN from the server or connection close is needed to
+                // cancel a handler which has never written a response.
+                let mut spin = h3.send_request(get("spin")).await.unwrap();
+                spin.finish().await.unwrap();
+                let (ready, _) = h2.send_request(get("ready"), true).unwrap();
+                assert_eq!(ready.await.unwrap().status(), 200);
+                spin.stop_sending(h3::error::Code::H3_REQUEST_CANCELLED);
+                let mut observed = h3.send_request(get("observed")).await.unwrap();
+                observed.finish().await.unwrap();
+                assert_eq!(
+                    tokio::time::timeout(Duration::from_secs(2), observed.recv_response())
+                        .await
+                        .expect(mode)
+                        .unwrap()
+                        .status(),
+                    200
+                );
                 let mut blocked = h3.send_request(get("block")).await.unwrap();
                 blocked.finish().await.unwrap();
                 let (ready, _) = h2.send_request(get("ready"), true).unwrap();
@@ -689,6 +727,105 @@ fn http_stream_reset_disconnect_and_deadlines() {
             .await
             .expect(mode);
         });
+        exited(mode, child);
+    });
+}
+
+#[test]
+fn http_loop_and_blocking_io_deadlines() {
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("loops.lisp");
+    fs::write(
+        &source,
+        r#"
+      (require "http")
+      (defun main ()
+        (let ((listener (tcp-listen "127.0.0.1:0")))
+          (print (tcp-local-addr listener))
+          (http-serve-with listener
+            (lambda (r)
+              (let ((path (get r :target)))
+                (cond
+                  ((= path "/stop") (http-shutdown listener))
+                  ((= path "/while") (while true 1))
+                  ((= path "/loop") (loop [n 0] (recur (+ n 1))))
+                  ((= path "/times") (dotimes (i 1000000000) (+ i 1)))
+                  ((= path "/upload") (http-body-next (get r :body-stream))))
+                (http-response 200 "ok")))
+            (hash-map :connections 1 :request-timeout-ms 100 :stream-path "/upload"
+                      :io-timeout-ms 15000))))"#,
+    )
+    .unwrap();
+    with_http_server(&source, &[], |mode, addr, child| {
+        for path in ["while", "loop", "times", "upload", "stop"] {
+            let mut s = http_socket(addr);
+            if path == "upload" {
+                s.write_all(b"POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\nConnection: close\r\n\r\n").unwrap();
+            } else {
+                write!(
+                    s,
+                    "GET /{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+            }
+            let mut response = String::new();
+            s.read_to_string(&mut response).unwrap();
+            let expected = if path == "stop" { 200 } else { 504 };
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {expected} ")),
+                "{mode} {path} {response}"
+            );
+        }
+        exited(mode, child);
+    });
+}
+
+#[test]
+fn https_cancelled_write_releases_only_worker() {
+    let dir = TempDir::new().unwrap();
+    let (cert, key) = localhost_identity(&dir);
+    let source = dir.path().join("tls-write.lisp");
+    fs::write(
+        &source,
+        r#"
+      (require "http")
+      (defun main ()
+        (let ((args (script-args)))
+          (let ((listener (tls-listen (nth args 0) (nth args 1) (nth args 2)))
+                (chunk (loop [n 0 s "x"] (if (= n 16) s (recur (+ n 1) (str s s))))))
+            (print (tcp-local-addr listener))
+            (http-serve-with listener
+              (lambda (r)
+                (if (= (get r :target) "/stop")
+                  (progn (http-shutdown listener) (http-response 200 "stopped"))
+                  (http-stream-response 200
+                    (lambda (out) (dotimes (i 1024) (http-stream-write out chunk))))))
+              (hash-map :connections 1 :request-timeout-ms 400 :io-timeout-ms 15000)))))"#,
+    )
+    .unwrap();
+    with_http_server(&source, &[&cert, &key], |mode, addr, child| {
+        let connect = || {
+            let config = h2_client_config(&cert).with_no_client_auth();
+            let conn = tokio_rustls::rustls::ClientConnection::new(
+                std::sync::Arc::new(config),
+                "localhost".try_into().unwrap(),
+            )
+            .unwrap();
+            tokio_rustls::rustls::StreamOwned::new(conn, http_socket(addr))
+        };
+        let mut stalled = connect();
+        stalled
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut prefix = [0; 12];
+        stalled.read_exact(&mut prefix).unwrap();
+        assert_eq!(&prefix, b"HTTP/1.1 200");
+        let mut next = connect();
+        next.write_all(b"GET /stop HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut reply = String::new();
+        next.read_to_string(&mut reply).unwrap();
+        assert!(reply.ends_with("stopped"), "{mode} {reply}");
         exited(mode, child);
     });
 }

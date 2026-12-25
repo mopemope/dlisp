@@ -70,9 +70,11 @@ fn invoke(name: &'static str, args: &[Value]) -> LocalBoxFuture<'static, Result<
         ) || (name == "http-cancel"
             && matches!(args.as_slice(), [_,Arg::Int(ms)] if *ms>0))
         {
-            tokio::task::spawn_blocking(move || call(name, &args))
-                .await
-                .map_err(|e| e.to_string())??
+            tokio::task::spawn_blocking(dlisp_runtime::http_cancel::blocking(move || {
+                call(name, &args)
+            }))
+            .await
+            .map_err(|e| e.to_string())??
         } else {
             call(name, &args)?
         };

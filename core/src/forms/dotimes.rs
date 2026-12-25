@@ -53,7 +53,9 @@ pub async fn dotimes_form(
     let body = &args[1..];
     let mut loop_env = Rc::new(RefCell::new(Environment::new(Some(env.clone()))));
 
+    let mut ticks = 0;
     for i in 0..count {
+        dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
         loop_env
             .borrow_mut()
             .set(var_name.clone(), Value::Integer(i));

@@ -169,6 +169,7 @@ pub struct BuiltinDefinitions {
     pub dlisp_atom_reset: FuncId,
     pub dlisp_atom_p: FuncId,
     // Errors (try/throw)
+    pub dlisp_loop_checkpoint: FuncId,
     pub dlisp_throw_sentinel: FuncId,
     pub dlisp_thrown_pending: FuncId,
     pub dlisp_take_thrown: FuncId,
@@ -971,6 +972,9 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
 
     // Errors (try/throw)
     // dlisp_throw_sentinel() -> DlispValue*
+    let loop_checkpoint_id = module
+        .declare_function("dlisp_loop_checkpoint", Linkage::Import, &args_sig)
+        .map_err(|e| e.to_string())?;
     let throw_sentinel_id = module
         .declare_function("dlisp_throw_sentinel", Linkage::Import, &args_sig)
         .map_err(|e| e.to_string())?;
@@ -1167,6 +1171,7 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_atom_reset: atom_reset_id,
         dlisp_atom_p: atom_p_id,
         // Errors (try/throw)
+        dlisp_loop_checkpoint: loop_checkpoint_id,
         dlisp_throw_sentinel: throw_sentinel_id,
         dlisp_thrown_pending: thrown_pending_id,
         dlisp_take_thrown: take_thrown_id,

@@ -271,13 +271,22 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
         half.read_to_string(&mut reply).unwrap();
         assert!(reply.starts_with("HTTP/1.1 200 "), "{compiled} {reply}");
 
-        for wait in ["(sleep 3000)", "(recv (chan))"] {
+        env.borrow_mut()
+            .set("items".into(), Value::Vector(vec![Value::Integer(1); 1024]));
+        for wait in [
+            "(sleep 3000)",
+            "(recv (chan))",
+            "(dotimes (i 1000000) (+ i 1))",
+            "(sleep 5) (http-request-timeout r 1) (dolist (i items) (+ i 1))",
+        ] {
             let mut socket = std::net::TcpStream::connect(&addr).unwrap();
             socket
                 .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
                 .unwrap();
+            let caught = interpreter.eval(eval("(chan)"), &mut env).await.unwrap();
+            env.borrow_mut().set("caught".into(), caught);
             let call = format!(
-                "(http-serve-one listener (lambda (r) (http-request-timeout r 40) {wait} (http-response 200 \"late\")))"
+                "(http-serve-one listener (lambda (r) (http-request-timeout r 40) (try (progn {wait}) (catch e (send caught (http-cancelled? r)))) (http-response 200 \"late\")))"
             );
             tokio::time::timeout(
                 std::time::Duration::from_secs(2),
@@ -286,6 +295,16 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
             .await
             .unwrap()
             .unwrap();
+            assert!(
+                matches!(
+                    interpreter
+                        .eval(eval("(try-recv caught)"), &mut env)
+                        .await
+                        .unwrap(),
+                    Value::Bool(true)
+                ),
+                "{compiled} did not interrupt {wait}"
+            );
             let mut reply = String::new();
             socket.read_to_string(&mut reply).unwrap();
             assert!(
