@@ -94,6 +94,9 @@
 - `get`
 - `getenv`
 - `hash-map`
+- `http-read-chunks`
+- `http-read-line`
+- `http-write-chunk`
 - `is-dir?`
 - `is-file?`
 - `json-parse`
@@ -162,6 +165,7 @@
 - `tcp-write`
 - `tcp-write-bytes`
 - `tcp-write-line`
+- `tls-listen`
 - `try-recv`
 - `type-of`
 - `vals`

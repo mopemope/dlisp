@@ -352,6 +352,22 @@ impl JIT {
             dlisp_runtime::dlisp_tcp_read_line as *const u8,
         );
         builder.symbol(
+            "dlisp_tls_listen",
+            dlisp_runtime::dlisp_tls_listen as *const u8,
+        );
+        builder.symbol(
+            "dlisp_http_read_line",
+            dlisp_runtime::dlisp_http_read_line as *const u8,
+        );
+        builder.symbol(
+            "dlisp_http_read_chunks",
+            dlisp_runtime::dlisp_http_read_chunks as *const u8,
+        );
+        builder.symbol(
+            "dlisp_http_write_chunk",
+            dlisp_runtime::dlisp_http_write_chunk as *const u8,
+        );
+        builder.symbol(
             "dlisp_tcp_read_bytes",
             dlisp_runtime::dlisp_tcp_read_bytes as *const u8,
         );

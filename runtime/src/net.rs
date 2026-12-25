@@ -12,11 +12,41 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 enum Socket {
-    Listener(TcpListener),
+    Listener(TcpListener, Option<Arc<rustls::ServerConfig>>),
+    Tls(Box<Mutex<crate::tls::Tls>>),
     Stream {
         reader: Mutex<BufReader<TcpStream>>,
         writer: Mutex<TcpStream>,
     },
+}
+
+impl Socket {
+    fn read(
+        &self,
+        f: impl FnOnce(&mut dyn BufRead) -> Result<Output, String>,
+    ) -> Result<Output, String> {
+        match self {
+            Self::Stream { reader, .. } => f(&mut *reader.lock().unwrap()),
+            Self::Tls(stream) => f(&mut stream.lock().unwrap().0),
+            _ => Err("expected stream".into()),
+        }
+    }
+
+    fn write(
+        &self,
+        f: impl FnOnce(&mut dyn Write) -> std::io::Result<()>,
+    ) -> Result<Output, String> {
+        match self {
+            Self::Stream { writer, .. } => f(&mut *writer.lock().unwrap()),
+            Self::Tls(stream) => {
+                let mut tls = stream.lock().unwrap();
+                f(&mut tls.0).and_then(|()| tls.0.flush())
+            }
+            _ => return Err("expected stream".into()),
+        }
+        .map_err(|e| e.to_string())?;
+        Ok(Output::Success)
+    }
 }
 
 #[derive(Default)]
@@ -60,7 +90,7 @@ pub enum Output {
     Eof,
 }
 
-fn read_line(reader: &mut impl BufRead) -> Result<Output, String> {
+fn read_line(reader: &mut dyn BufRead) -> Result<Output, String> {
     const LIMIT: u64 = 8192;
     let mut line = Vec::new();
     let n = reader
@@ -96,15 +126,19 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
     let io_error = |e: std::io::Error| e.to_string();
     match (name, args) {
         ("string-byte-length", [Text(s)]) => Ok(Output::Int(s.len() as i64)),
-        ("tcp-listen", [Text(addr)]) => {
+        ("tcp-listen", [Text(addr)]) | ("tls-listen", [Text(addr), Text(_), Text(_)]) => {
+            let config = match args {
+                [_, Text(cert), Text(key)] => Some(crate::tls::config(cert, key)?),
+                _ => None,
+            };
             let addr = addr.parse::<SocketAddr>().map_err(|e| e.to_string())?;
             let listener = TcpListener::bind(addr).map_err(io_error)?;
             listener.set_nonblocking(true).map_err(io_error)?;
-            insert(Socket::Listener(listener))
+            insert(Socket::Listener(listener, config))
         }
         ("tcp-local-addr", [Int(id)]) => {
             let socket = lookup(*id)?;
-            let Socket::Listener(listener) = socket.as_ref() else {
+            let Socket::Listener(listener, _) = socket.as_ref() else {
                 return Err("expected listener".into());
             };
             Ok(Output::Text(
@@ -114,13 +148,13 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
         ("tcp-accept", [Int(id)]) => {
             // Reacquire the handle on every attempt so close can release the
             // listener even when no peer ever connects. IDs are never reused.
-            let stream = loop {
+            let (stream, config) = loop {
                 let socket = lookup(*id)?;
-                let Socket::Listener(listener) = socket.as_ref() else {
+                let Socket::Listener(listener, config) = socket.as_ref() else {
                     return Err("expected listener".into());
                 };
                 match listener.accept() {
-                    Ok((stream, _)) => break stream,
+                    Ok((stream, _)) => break (stream, config.clone()),
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         drop(socket);
                         std::thread::sleep(Duration::from_millis(5));
@@ -140,56 +174,50 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
             let timeout = Some(Duration::from_secs(5));
             stream.set_read_timeout(timeout).map_err(io_error)?;
             stream.set_write_timeout(timeout).map_err(io_error)?;
+            if let Some(config) = config {
+                // The first I/O completes the handshake. Peer failures are
+                // connection errors and must not stop the listener.
+                let conn = rustls::ServerConnection::new(config).map_err(|e| e.to_string())?;
+                let tls = crate::tls::Tls(rustls::StreamOwned::new(conn, stream));
+                return insert(Socket::Tls(Box::new(Mutex::new(tls))));
+            }
             insert(Socket::Stream {
                 reader: Mutex::new(BufReader::new(stream.try_clone().map_err(io_error)?)),
                 writer: Mutex::new(stream),
             })
         }
+        ("http-read-line", [Int(id)]) => lookup(*id)?
+            .read(|reader| Ok(crate::http::line(reader)?.map_or(Output::Eof, Output::Text))),
+        ("http-read-chunks", [Int(id)]) => lookup(*id)?.read(crate::http::chunks),
+        ("http-write-chunk", [Int(id), data]) => {
+            let bytes = match data {
+                Text(text) => text.as_bytes(),
+                Arg::Bytes(bytes) => bytes.as_slice(),
+                _ => return Err("expected string or bytes".into()),
+            };
+            lookup(*id)?.write(|out| crate::http::write_chunk(out, bytes))
+        }
         ("tcp-read-bytes", [Int(id), Int(n)]) => {
             if !(0..=65536).contains(n) {
                 return Err("length must be between 0 and 65536".into());
             }
-            let socket = lookup(*id)?;
-            let Socket::Stream { reader, .. } = socket.as_ref() else {
-                return Err("expected stream".into());
-            };
-            // Share the buffered reader with tcp-read-line: the body may
-            // already have arrived in the same packet as the headers.
-            let mut data = vec![0; *n as usize];
-            reader
-                .lock()
-                .unwrap()
-                .read_exact(&mut data)
-                .map_err(io_error)?;
-            Ok(Output::Bytes(data))
+            lookup(*id)?.read(|reader| {
+                let mut data = vec![0; *n as usize];
+                reader.read_exact(&mut data).map_err(io_error)?;
+                Ok(Output::Bytes(data))
+            })
         }
         ("tcp-write-bytes", [Int(id), Arg::Bytes(data)]) => {
-            let socket = lookup(*id)?;
-            let Socket::Stream { writer, .. } = socket.as_ref() else {
-                return Err("expected stream".into());
-            };
-            writer.lock().unwrap().write_all(data).map_err(io_error)?;
-            Ok(Output::Success)
+            lookup(*id)?.write(|writer| writer.write_all(data))
         }
-        ("tcp-read-line", [Int(id)]) => {
-            let socket = lookup(*id)?;
-            let Socket::Stream { reader, .. } = socket.as_ref() else {
-                return Err("expected stream".into());
-            };
-            read_line(&mut *reader.lock().unwrap())
-        }
-        ("tcp-write" | "tcp-write-line", [Int(id), Text(text)]) => {
-            let socket = lookup(*id)?;
-            let Socket::Stream { writer, .. } = socket.as_ref() else {
-                return Err("expected stream".into());
-            };
-            let mut stream = writer.lock().unwrap();
-            stream.write_all(text.as_bytes()).map_err(io_error)?;
+        ("tcp-read-line", [Int(id)]) => lookup(*id)?.read(read_line),
+        ("tcp-write" | "tcp-write-line", [Int(id), Text(text)]) => lookup(*id)?.write(|stream| {
+            stream.write_all(text.as_bytes())?;
             if name == "tcp-write-line" {
-                stream.write_all(b"\r\n").map_err(io_error)?;
+                stream.write_all(b"\r\n")?;
             }
-            Ok(Output::Success)
-        }
+            Ok(())
+        }),
         ("tcp-close", [Int(id)]) => {
             let socket = TABLE.lock().unwrap().sockets.remove(id);
             socket.ok_or("invalid TCP handle")?;
@@ -213,7 +241,10 @@ unsafe fn compiled(name: &str, args: *mut DlispValue) -> *mut DlispValue {
                             .into_owned(),
                     )
                 }
-                Some(v) if name == "tcp-write-bytes" && v.type_ == ValueType::Vector => {
+                Some(v)
+                    if matches!(name, "tcp-write-bytes" | "http-write-chunk")
+                        && v.type_ == ValueType::Vector =>
+                {
                     crate::lists::vector_to_vec(ptr)
                         .into_iter()
                         .map(|elem| {
@@ -272,6 +303,30 @@ pub unsafe extern "C" fn dlisp_tcp_accept(args: *mut DlispValue) -> *mut DlispVa
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_tcp_read_line(args: *mut DlispValue) -> *mut DlispValue {
     unsafe { compiled("tcp-read-line", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_tls_listen(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("tls-listen", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_http_read_line(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("http-read-line", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_http_read_chunks(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("http-read-chunks", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_http_write_chunk(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("http-write-chunk", args) }
 }
 /// # Safety
 /// `args` must be null or a valid runtime argument list.

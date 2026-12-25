@@ -1,0 +1,4 @@
+[env]
+# AOT links libdlisp_runtime.a directly, without Cargo's native link flags.
+# Bundle AWS-LC even when the build host has a shared AWS-LC installation.
+AWS_LC_SYS_USE_SYSTEM = "0"

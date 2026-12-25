@@ -12,12 +12,12 @@ Cranelift を使った JIT/AOT 対応の Lisp interpreter です。REPL 実行�
 - Rust stable（Cranelift 0.138.1 は Rust 1.97.0 以上が必要）
 - `cc`
 - Boehm GC 開発パッケージ
-- `pkg-config`
+- `pkg-config`、CMake、HTTPS テスト用の OpenSSL CLI
 
 Ubuntu / Debian:
 
 ```bash
-sudo apt-get install libgc-dev pkg-config build-essential
+sudo apt-get install libgc-dev pkg-config build-essential cmake openssl
 ```
 
 ## Build / Run
@@ -78,7 +78,7 @@ cargo test --workspace --quiet
 
 ## Lisp で HTTP サーバーを動かす
 
-[http_server.lisp](example-lisp/http_server.lisp) は `(require "http")` で標準ライブラリを読み込み、4 ワーカーで接続を並行処理します。`GET /` は日本語のテキストを返し、`POST /echo` は受け取ったバイト列をそのまま返します。ローカルで試すための HTTP/1.1 の限定実装です。[対応範囲](spec.md#http)も参照してください。
+[http_server.lisp](example-lisp/http_server.lisp) は `(require "http")` で標準ライブラリを読み込み、4 ワーカーで接続を並行処理します。`GET /` は日本語のテキストを返し、`POST /echo` は受け取ったバイト列をそのまま返します。HTTP/1.1 の接続は既定で再利用し、`GET /chunks` は本文を 2 チャンクに分けて返します。[対応範囲](spec.md#http)も参照してください。
 
 ```bash
 cargo build --workspace
@@ -99,6 +99,27 @@ Ctrl-C で停止後、同じサンプルを AOT でも実行できます。ア�
 target/debug/dlisp compile example-lisp/http_server.lisp -o /tmp/dlisp-http
 /tmp/dlisp-http
 ```
+
+### Keep-Alive、chunked 転送、HTTPS
+
+次の例では curl が同じ接続で 2 回 GET します。続く POST では本文を chunked で送ります。
+
+```bash
+curl -v http://127.0.0.1:8080/ http://127.0.0.1:8080/chunks
+printf 'hello' | curl -H 'Transfer-Encoding: chunked' --data-binary @- http://127.0.0.1:8080/echo
+```
+
+証明書チェーンと秘密鍵の PEM ファイルをアドレスの後に指定すると HTTPS になります。以下はローカル確認用です。鍵はリポジトリ外の一時ディレクトリに生成します。
+
+```bash
+tls_dir=$(mktemp -d)
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+  -addext 'subjectAltName=DNS:localhost' -keyout "$tls_dir/key.pem" -out "$tls_dir/cert.pem"
+echo "$tls_dir"
+target/debug/dlisp example-lisp/http_server.lisp 127.0.0.1:8443 "$tls_dir/cert.pem" "$tls_dir/key.pem"
+```
+
+別端末で `tls_dir` に表示されたディレクトリを設定し、`curl --cacert "$tls_dir/cert.pem" https://localhost:8443/chunks` で検証します。AOT では同じ引数を `/tmp/dlisp-http` に渡します。AOT 用 AWS-LC の同梱設定を読み込むため、Cargo はリポジトリ内で実行してください。
 
 ## CLI
 
