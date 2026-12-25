@@ -35,6 +35,8 @@ struct Reply {
     status: StatusCode,
     binary: bool,
     data: Bytes,
+    chunks: Option<Body>,
+    tunnel: bool,
 }
 
 impl Reply {
@@ -43,6 +45,8 @@ impl Reply {
             status: StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST),
             binary: false,
             data: Bytes::new(),
+            chunks: None,
+            tunnel: false,
         }
     }
 }
@@ -72,6 +76,12 @@ impl Session {
                 if detached {
                     return crate::net::exchange(job);
                 }
+                // Legacy clients have no tunnel handle. Reject only the
+                // extended CONNECT, preserving the next ordinary request.
+                if job.request.method == "CONNECT" {
+                    let _ = job.reply.send(Reply::error(400));
+                    continue;
+                }
                 if job.body.is_some() {
                     return Err("streaming body requires a dedicated stream handle".into());
                 }
@@ -90,6 +100,9 @@ impl Session {
 type Body = tokio::sync::mpsc::Receiver<Option<Bytes>>;
 
 pub(crate) struct Exchange {
+    tunnel: bool,
+    output: Option<Writer>,
+    finished: bool,
     eof: bool,
     body: Option<Body>,
     request: Option<Request>,
@@ -99,11 +112,66 @@ pub(crate) struct Exchange {
 impl Exchange {
     pub(crate) fn new(job: Job) -> Self {
         Self {
+            tunnel: job.request.method == "CONNECT",
+            output: None,
+            finished: false,
             eof: false,
             request: Some(job.request),
             body: job.body,
             pending: Some(job.reply),
         }
+    }
+
+    fn start(&mut self, status: StatusCode) -> Result<Writer, String> {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        self.pending
+            .take()
+            .ok_or("response already started")?
+            .send(Reply {
+                status,
+                binary: true,
+                data: Bytes::new(),
+                chunks: Some(rx),
+                tunnel: self.tunnel,
+            })
+            .map_err(|_| "stream closed")?;
+        Ok(Writer(tx))
+    }
+
+    pub(crate) fn tunnel(&mut self) -> Result<Tunnel, String> {
+        if !self.tunnel {
+            return Err("expected WebSocket CONNECT".into());
+        }
+        let body = self.body.take().ok_or("missing tunnel body")?;
+        Ok(Tunnel {
+            body,
+            buffer: Bytes::new(),
+            writer: self.start(StatusCode::OK)?,
+            eof: false,
+        })
+    }
+
+    pub(crate) fn begin(&mut self, status: i64) -> Result<Output, String> {
+        if self.tunnel {
+            return Err("expected HTTP request".into());
+        }
+        self.output = Some(self.start(status_code(status)?)?);
+        Ok(Output::Success)
+    }
+
+    pub(crate) fn write(&mut self, data: Option<&[u8]>) -> Result<Output, String> {
+        if self.finished && data.is_none() {
+            return Ok(Output::Success);
+        }
+        let writer = self.output.as_ref().ok_or("response not streaming")?;
+        if let Some(bytes) = data {
+            writer.send(bytes)?;
+        } else {
+            writer.finish()?;
+            self.output = None;
+            self.finished = true;
+        }
+        Ok(Output::Success)
     }
 
     pub(crate) fn read(&mut self) -> Result<Output, String> {
@@ -137,16 +205,80 @@ impl Exchange {
     }
 }
 
+// A one-slot queue bounds outstanding output even when the peer stalls.
+// Only an explicit end marker signals success. Dropping the writer aborts.
+struct Writer(tokio::sync::mpsc::Sender<Option<Bytes>>);
+impl Writer {
+    fn send(&self, data: &[u8]) -> Result<(), String> {
+        for piece in data.chunks(16384) {
+            futures::executor::block_on(self.0.send(Some(Bytes::copy_from_slice(piece))))
+                .map_err(|_| "stream closed")?;
+        }
+        Ok(())
+    }
+    fn finish(&self) -> Result<(), String> {
+        futures::executor::block_on(self.0.send(None)).map_err(|_| "stream closed".into())
+    }
+}
+
+pub(crate) struct Tunnel {
+    body: Body,
+    buffer: Bytes,
+    writer: Writer,
+    eof: bool,
+}
+
+impl std::io::Read for Tunnel {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.eof || buf.is_empty() {
+            return Ok(0);
+        }
+        if self.buffer.is_empty() {
+            match futures::executor::block_on(self.body.recv()) {
+                Some(Some(data)) => self.buffer = data,
+                Some(None) => {
+                    self.eof = true;
+                    return Ok(0);
+                }
+                None => return Err(std::io::ErrorKind::ConnectionReset.into()),
+            }
+        }
+        let n = buf.len().min(self.buffer.len());
+        buf[..n].copy_from_slice(&self.buffer.split_to(n));
+        Ok(n)
+    }
+}
+
+impl std::io::Write for Tunnel {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.writer.send(buf).map_err(std::io::Error::other)?;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for Tunnel {
+    fn drop(&mut self) {
+        let _ = self.writer.finish();
+    }
+}
+
+fn status_code(status: i64) -> Result<StatusCode, String> {
+    u16::try_from(status)
+        .ok()
+        .and_then(|n| StatusCode::from_u16(n).ok())
+        .filter(|s| !s.is_informational())
+        .ok_or_else(|| "invalid status".into())
+}
+
 fn send_reply(
     pending: &mut Option<oneshot::Sender<Reply>>,
     status: i64,
     parts: &[Arg],
 ) -> Result<Output, String> {
-    let status = u16::try_from(status)
-        .ok()
-        .and_then(|n| StatusCode::from_u16(n).ok())
-        .filter(|s| !s.is_informational())
-        .ok_or("invalid status")?;
+    let status = status_code(status)?;
     let mut binary = false;
     let mut data = Vec::new();
     for part in parts {
@@ -165,6 +297,8 @@ fn send_reply(
         status,
         binary,
         data: data.into(),
+        chunks: None,
+        tunnel: false,
     });
     Ok(Output::Success)
 }
@@ -226,6 +360,7 @@ async fn drive(
     path: Arc<str>,
 ) -> Result<(), h2::Error> {
     let handshake = h2::server::Builder::new()
+        .enable_connect_protocol()
         .max_concurrent_streams(STREAMS as u32)
         // A paused consumer can occupy a stream window. Reserve enough
         // connection credit for the other streams to keep making progress.
@@ -279,7 +414,32 @@ async fn read_request(
     path: &str,
 ) -> Result<(Request, Option<h2::RecvStream>), u16> {
     let (parts, mut stream) = req.into_parts();
-    if !matches!(parts.method, http::Method::GET | http::Method::POST) || parts.headers.len() > 64 {
+    let tunnel = parts.method == http::Method::CONNECT;
+    let protocol = parts.extensions.get::<h2::ext::Protocol>();
+    if tunnel {
+        if protocol.map(|p| p.as_str()) != Some("websocket")
+            || parts.uri.scheme_str() != Some("https")
+            || parts.uri.authority().is_none()
+            || parts
+                .headers
+                .get("sec-websocket-version")
+                .map(|v| v.as_bytes())
+                != Some(b"13".as_slice())
+            || [
+                "content-length",
+                "sec-websocket-key",
+                "sec-websocket-accept",
+            ]
+            .iter()
+            .any(|k| parts.headers.contains_key(*k))
+        {
+            return Err(400);
+        }
+    } else if protocol.is_some() || !matches!(parts.method, http::Method::GET | http::Method::POST)
+    {
+        return Err(400);
+    }
+    if parts.headers.len() > 64 {
         return Err(400);
     }
     let target = parts.uri.path_and_query().ok_or(400u16)?.as_str();
@@ -333,7 +493,7 @@ async fn read_request(
         body: Vec::new(),
         streaming,
     };
-    if streaming {
+    if streaming || tunnel {
         return Ok((request, Some(stream)));
     }
     let body = &mut request.body;
@@ -360,6 +520,7 @@ async fn read_request(
 async fn pump(
     mut stream: h2::RecvStream,
     tx: tokio::sync::mpsc::Sender<Option<Bytes>>,
+    tunnel: bool,
     progress: &tokio::sync::Notify,
 ) -> Result<(), u16> {
     let mut remaining = crate::http::MAX_STREAM;
@@ -369,7 +530,9 @@ async fn pump(
         if n == 0 {
             continue;
         }
-        remaining = remaining.checked_sub(n).ok_or(413u16)?;
+        if !tunnel {
+            remaining = remaining.checked_sub(n).ok_or(413u16)?;
+        }
         if tx.send(Some(data)).await.is_err() {
             return Ok(());
         }
@@ -391,8 +554,9 @@ async fn serve(
     path: &str,
     progress: &tokio::sync::Notify,
 ) -> Result<(), h2::Error> {
-    let reply = match read_request(req, path).await {
+    match read_request(req, path).await {
         Ok((request, stream)) => {
+            let tunnel = request.method == "CONNECT";
             let (tx, body) = tokio::sync::mpsc::channel(1);
             let (reply, rx) = oneshot::channel();
             if jobs
@@ -408,43 +572,111 @@ async fn serve(
             }
             let upload = async move {
                 if let Some(stream) = stream
-                    && let Err(code) = pump(stream, tx, progress).await
+                    && let Err(code) = pump(stream, tx, tunnel, progress).await
                 {
                     return code;
                 }
                 std::future::pending().await
             };
-            tokio::select! {
+            tokio::pin!(upload);
+            let reply = tokio::select! {
                 biased;
                 _ = std::future::poll_fn(|cx| respond.poll_reset(cx)) => return Ok(()),
-                code = upload => Reply::error(code),
+                code = &mut upload => return respond_with(respond,Reply::error(code),progress).await,
                 reply = rx => match reply {
                     Ok(value) => value,
                     Err(_) => return Ok(()),
                 },
+            };
+            if tunnel && !reply.tunnel && reply.status.is_success() {
+                return respond_with(respond, Reply::error(400), progress).await;
+            }
+            if reply.chunks.is_some() {
+                // Keep the read half progressing while a producer writes.
+                tokio::select! {
+                    _ = &mut upload => Ok(()),
+                    result = respond_with(respond,reply,progress) => result,
+                }
+            } else {
+                respond_with(respond, reply, progress).await
             }
         }
-        Err(code) => Reply::error(code),
-    };
+        Err(code) => respond_with(respond, Reply::error(code), progress).await,
+    }
+}
+
+async fn respond_with(
+    mut respond: SendResponse<Bytes>,
+    reply: Reply,
+    progress: &tokio::sync::Notify,
+) -> Result<(), h2::Error> {
     let mut response = Response::new(());
     *response.status_mut() = reply.status;
-    response.headers_mut().insert(
-        "content-type",
-        http::HeaderValue::from_static(if reply.binary {
-            "application/octet-stream"
-        } else {
-            "text/plain; charset=utf-8"
-        }),
-    );
-    let mut data = reply.data;
-    let mut out = respond.send_response(response, data.is_empty())?;
+    if !reply.tunnel {
+        response.headers_mut().insert(
+            "content-type",
+            http::HeaderValue::from_static(if reply.binary {
+                "application/octet-stream"
+            } else {
+                "text/plain; charset=utf-8"
+            }),
+        );
+    }
+    let empty = reply.chunks.is_none() && reply.data.is_empty();
+    let mut out = respond.send_response(response, empty)?;
+    if let Some(mut chunks) = reply.chunks {
+        let mut batch = bytes::BytesMut::new();
+        let flush = tokio::time::sleep(Duration::ZERO);
+        tokio::pin!(flush);
+        loop {
+            // Batch tiny producer writes for at most a millisecond. A burst
+            // of single-byte DATA frames can exhaust a peer's frame budget.
+            tokio::select! {
+                biased;
+                _ = std::future::poll_fn(|cx| out.poll_reset(cx)) => return Ok(()),
+                _ = &mut flush, if !batch.is_empty() => {
+                    send_data(&mut out,batch.split().freeze(),false,progress).await?;
+                }
+                next = chunks.recv() => match next {
+                    Some(Some(data)) if batch.is_empty() && (reply.tunnel || data.len()>=16384) => {
+                        send_data(&mut out,data,false,progress).await?;
+                    }
+                    Some(Some(data)) => {
+                        if batch.is_empty(){
+                            flush.as_mut().reset(tokio::time::Instant::now()+Duration::from_millis(1));
+                        }
+                        batch.extend_from_slice(&data);
+                        if batch.len()>=16384 {
+                            send_data(&mut out,batch.split().freeze(),false,progress).await?;
+                        }
+                    }
+                    Some(None) if batch.is_empty()=>return out.send_data(Bytes::new(),true),
+                    Some(None)=>return send_data(&mut out,batch.freeze(),true,progress).await,
+                    None=>{
+                        out.send_reset(h2::Reason::INTERNAL_ERROR);
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+    send_data(&mut out, reply.data, true, progress).await
+}
+
+async fn send_data(
+    out: &mut h2::SendStream<Bytes>,
+    mut data: Bytes,
+    last: bool,
+    progress: &tokio::sync::Notify,
+) -> Result<(), h2::Error> {
     while !data.is_empty() {
         out.reserve_capacity(data.len().min(16384));
         let Some(capacity) = std::future::poll_fn(|cx| out.poll_capacity(cx)).await else {
             break;
         };
         let piece = data.split_to(capacity?.min(data.len()));
-        out.send_data(piece, data.is_empty())?;
+        out.send_data(piece, last && data.is_empty())?;
+        progress.notify_one();
     }
     Ok(())
 }

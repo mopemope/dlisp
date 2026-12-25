@@ -9,12 +9,22 @@ use tungstenite::{
     protocol::{Role, WebSocketConfig},
 };
 
+mod parts;
+pub(crate) use parts::Parts;
+
 const MAX: usize = 1 << 20;
-struct Transport(Arc<Socket>);
+enum Transport {
+    Http1(Arc<Socket>),
+    Http2(crate::http2::Tunnel),
+}
 
 impl Read for Transport {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self.0.as_ref() {
+        let socket = match self {
+            Self::Http1(socket) => socket,
+            Self::Http2(tunnel) => return tunnel.read(buf),
+        };
+        match socket.as_ref() {
             Socket::Stream { reader, .. } => reader.lock().unwrap().read(buf),
             Socket::Tls(state) => state
                 .lock()
@@ -29,7 +39,11 @@ impl Read for Transport {
 
 impl Write for Transport {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0
+        let socket = match self {
+            Self::Http1(socket) => socket,
+            Self::Http2(tunnel) => return tunnel.write(buf),
+        };
+        socket
             .write(|out| out.write_all(buf))
             .map_err(io::Error::other)?;
         Ok(buf.len())
@@ -41,21 +55,32 @@ impl Write for Transport {
 
 pub(crate) struct Session(WebSocket<Transport>);
 impl Session {
-    pub(crate) fn open(socket: Arc<Socket>, key: &str) -> Result<Self, String> {
+    pub(crate) fn open(socket: Arc<Socket>, key: &str, parts: bool) -> Result<Socket, String> {
+        if let Socket::Exchange(exchange) = socket.as_ref() {
+            let tunnel = exchange.lock().unwrap().tunnel()?;
+            return Ok(Self::session(Transport::Http2(tunnel), parts));
+        }
         if key.len() != 24 || !STANDARD.decode(key).is_ok_and(|v| v.len() == 16) {
             return Err("invalid WebSocket key".into());
         }
         let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
-        let mut transport = Transport(socket);
+        let mut transport = Transport::Http1(socket);
         write!(transport,"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").map_err(|e|e.to_string())?;
+        Ok(Self::session(transport, parts))
+    }
+
+    fn session(transport: Transport, parts: bool) -> Socket {
+        if parts {
+            return Socket::WsParts(std::sync::Mutex::new(Parts::new(transport)));
+        }
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX))
             .max_frame_size(Some(MAX));
-        Ok(Self(WebSocket::from_raw_socket(
+        Socket::Ws(std::sync::Mutex::new(Self(WebSocket::from_raw_socket(
             transport,
             Role::Server,
             Some(config),
-        )))
+        ))))
     }
 
     pub(crate) fn read(&mut self) -> Result<Output, String> {

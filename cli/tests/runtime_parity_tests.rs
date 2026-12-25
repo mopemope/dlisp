@@ -1916,6 +1916,87 @@ fn verify_http2(
             upload.send_data(vec![42; 65537].into(), true).unwrap();
             assert_eq!(post.await.unwrap().status(), 413);
 
+            assert!(client.is_extended_connect_protocol_enabled());
+            let connect = |version: &str| {
+                http::Request::builder()
+                    .method("CONNECT")
+                    .uri("https://localhost/ws")
+                    .extension(h2::ext::Protocol::from_static("websocket"))
+                    .header("sec-websocket-version", version)
+                    .body(())
+                    .unwrap()
+            };
+            let (bad, _) = client.send_request(connect("12"), true).unwrap();
+            assert_eq!(bad.await.unwrap().status(), 400);
+            let (open, mut ws) = client.send_request(connect("13"), false).unwrap();
+            let response = open.await.unwrap();
+            assert_eq!(response.status(), 200);
+            assert!(!response.headers().contains_key("sec-websocket-accept"));
+            let mut incoming = response.into_body();
+            ws.send_data(vec![129, 130, 1].into(), false).unwrap();
+            ws.send_data(vec![2, 3, 4, b'h' ^ 1, b'i' ^ 2].into(), false)
+                .unwrap();
+            let mut echo = Vec::new();
+            while echo.len() < 4 {
+                echo.extend_from_slice(&incoming.data().await.unwrap().unwrap());
+            }
+            assert_eq!(echo, b"\x81\x02hi");
+
+            // A second stream completes without closing the tunnel.
+            let req = http::Request::get("https://localhost/stream")
+                .body(())
+                .unwrap();
+            let (get, _) = client.send_request(req, true).unwrap();
+            let response = get.await.unwrap();
+            assert_eq!(response.status(), 200);
+            assert!(!response.headers().contains_key("transfer-encoding"));
+            assert_eq!(
+                h2_body(response).await,
+                [b"begin".as_slice(), &[0, 255].repeat(1024), b"end"].concat()
+            );
+            ws.send_data(vec![136, 128, 10, 11, 12, 13].into(), true)
+                .unwrap();
+            let mut closed = Vec::new();
+            while let Some(frame) = incoming.data().await {
+                closed.extend_from_slice(&frame.unwrap());
+            }
+            assert_eq!(closed, b"\x88\x00");
+
+            let mut large = connect("13");
+            *large.uri_mut() = "https://localhost/ws-stream".parse().unwrap();
+            let (open, mut ws) = client.send_request(large, false).unwrap();
+            let response = open.await.unwrap();
+            assert_eq!(response.status(), 200);
+            let mut incoming = response.into_body();
+            let bytes: Vec<u8> = (0..=255).cycle().take(1_048_999).collect();
+            let mut frame = vec![130, 255];
+            frame.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+            let mask = [1, 2, 3, 4];
+            frame.extend(mask);
+            frame.extend(bytes.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+            let tail = frame.split_off(4097);
+            ws.send_data(frame.into(), false).unwrap();
+            // A whole-message or whole-frame reader would deadlock here.
+            let first = incoming.data().await.unwrap().unwrap();
+            assert_eq!(first[0], 2);
+            incoming
+                .flow_control()
+                .release_capacity(first.len())
+                .unwrap();
+            let mut echo = first.to_vec();
+            ws.send_data(tail.into(), false).unwrap();
+            ws.send_data(vec![136, 128, 1, 2, 3, 4].into(), true)
+                .unwrap();
+            while let Some(frame) = incoming.data().await {
+                let frame = frame.unwrap();
+                incoming
+                    .flow_control()
+                    .release_capacity(frame.len())
+                    .unwrap();
+                echo.extend_from_slice(&frame);
+            }
+            verify_fragments(&echo, &bytes);
+
             // Start after six idle seconds. The upload has its own deadline.
             if check_idle {
                 tokio::time::sleep(Duration::from_secs(6)).await;
@@ -1937,6 +2018,36 @@ fn verify_http2(
         .await
         .expect("HTTP/2 exchange did not finish");
     });
+}
+
+fn verify_fragments(data: &[u8], expected: &[u8]) {
+    use tungstenite::protocol::frame::{
+        coding::{Data, OpCode},
+        FrameHeader,
+    };
+    let mut cursor = std::io::Cursor::new(data);
+    let mut offset = 0;
+    loop {
+        let (header, n) = FrameHeader::parse(&mut cursor).unwrap().unwrap();
+        assert_eq!(
+            header.opcode,
+            OpCode::Data(if offset == 0 {
+                Data::Binary
+            } else {
+                Data::Continue
+            })
+        );
+        assert!(header.mask.is_none() && n <= 16384);
+        let mut part = vec![0; n as usize];
+        cursor.read_exact(&mut part).unwrap();
+        assert_eq!(part, expected[offset..offset + part.len()]);
+        offset += part.len();
+        if header.is_final {
+            break;
+        }
+    }
+    assert_eq!(offset, expected.len());
+    assert_eq!(&data[cursor.position() as usize..], b"\x88\x00");
 }
 
 async fn h2_body(response: http::Response<h2::RecvStream>) -> Vec<u8> {
@@ -2122,6 +2233,17 @@ fn http_streaming_and_websocket() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../example-lisp/http_server.lisp");
     with_http_server(&source, &[], |mode, addr, _| {
         verify_websocket(http_socket(addr));
+        let (mut ws, _) =
+            tungstenite::client("ws://localhost/ws-stream", http_socket(addr)).unwrap();
+        for message in [
+            tungstenite::Message::text("猫".repeat(350000)),
+            tungstenite::Message::binary(vec![255; 1_048_577]),
+        ] {
+            ws.send(message.clone()).unwrap();
+            assert_eq!(ws.read().unwrap(), message);
+        }
+        ws.close(None).unwrap();
+        assert!(matches!(ws.read().unwrap(), tungstenite::Message::Close(_)));
         for (headers, body, expected) in [
             ("Content-Length: 131072", vec![255; 131072], "131072"),
             (
@@ -2202,7 +2324,16 @@ fn http2_handlers_overlap_during_streamed_upload() {
                   (if (contains? (get req :headers) "x-stop")
                       (progn (tcp-close listener) (tcp-close (get req :body-stream)))
                       (consume (get req :body-stream) ready))
-                  (progn (recv ready) (http-response 200 "started"))))))))
+                  (cond
+                    ((= (get req :target) "/fail")
+                      (http-stream-response 200
+                        (lambda (out)
+                          (http-stream-write out "partial")
+                          (recv ready)
+                          (throw 500))))
+                    ((= (get req :target) "/go")
+                      (progn (send ready true) (http-response 200 "ok")))
+                    (true (progn (recv ready) (http-response 200 "started"))))))))))
     "#,
     )
     .unwrap();
@@ -2237,6 +2368,19 @@ fn http2_handlers_overlap_during_streamed_upload() {
                 assert_eq!(h2_body(get.await.unwrap()).await, b"started", "{mode}");
                 upload.send_data(vec![0; 262144].into(), true).unwrap();
                 assert_eq!(h2_body(post.await.unwrap()).await, b"262145", "{mode}");
+                let get = |path: &str| {
+                    http::Request::get(format!("https://localhost/{path}"))
+                        .body(())
+                        .unwrap()
+                };
+                let (failed, _) = client.send_request(get("fail"), true).unwrap();
+                let mut partial = failed.await.unwrap().into_body();
+                assert_eq!(&partial.data().await.unwrap().unwrap()[..], b"partial");
+                let (release, _) = client.send_request(get("go"), true).unwrap();
+                assert_eq!(h2_body(release.await.unwrap()).await, b"ok");
+                assert!(partial.data().await.unwrap().unwrap_err().is_reset());
+                let (later, _) = client.send_request(get("go"), true).unwrap();
+                assert_eq!(h2_body(later.await.unwrap()).await, b"ok");
                 // A handler closing its handle early must not strand a
                 // worker or prevent server shutdown.
                 let req = http::Request::post("https://localhost/upload")
@@ -2263,5 +2407,143 @@ fn http2_handlers_overlap_during_streamed_upload() {
             );
             thread::sleep(Duration::from_millis(10));
         }
+    });
+}
+
+#[test]
+fn http_stream_producer_flushes_before_return_and_aborts_on_error() {
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("produce.lisp");
+    fs::write(
+        &source,
+        r#"
+    (require "http")
+    (defun main ()
+      (let ((listener (tcp-listen (car (script-args)))) (ready (chan)))
+        (print (tcp-local-addr listener))
+        (http-serve listener
+          (lambda (req)
+            (cond
+              ((= (get req :target) "/close")
+                (http-stream-response 200 (lambda (out) (tcp-close out))))
+              ((= (get req :target) "/finish")
+                (http-stream-response 200 (lambda (out) (http-stream-write out))))
+              ((= (get req :target) "/release")
+                (progn (send ready true) (http-response 200 "ok")))
+              ((= (get req :target) "/fail")
+                (http-stream-response 200
+                  (lambda (out) (http-stream-write out "first") (throw 500))))
+              (true (http-stream-response 200
+                (lambda (out)
+                  (http-stream-write out "first")
+                  (recv ready)
+                  (http-stream-write out "")
+                  (http-stream-write out [0 255])))))))))
+    "#,
+    )
+    .unwrap();
+    with_http_server(&source, &[], |mode, addr, _| {
+        let mut stream = http_socket(addr);
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let start=b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nfirst\r\n";
+        let mut prefix = vec![0; start.len()];
+        stream.read_exact(&mut prefix).unwrap();
+        assert_eq!(prefix, start, "{mode}");
+        let mut release = http_socket(addr);
+        release
+            .write_all(b"GET /release HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut rest = Vec::new();
+        stream.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, b"2\r\n\0\xff\r\n0\r\n\r\n", "{mode}");
+        let mut bad = http_socket(addr);
+        bad.write_all(b"GET /fail HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut truncated = Vec::new();
+        bad.read_to_end(&mut truncated).unwrap();
+        assert_eq!(truncated, start, "{mode}");
+        let check_pipeline = || {
+            let mut piped = http_socket(addr);
+            piped.write_all(b"GET /finish HTTP/1.1\r\nHost: localhost\r\n\r\nGET /release HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
+            let mut reply = String::new();
+            piped.read_to_string(&mut reply).unwrap();
+            assert_eq!(reply.matches("0\r\n\r\n").count(), 1, "{mode} {reply:?}");
+            assert!(
+                reply.contains("\r\n\r\n0\r\n\r\nHTTP/1.1 200 OK"),
+                "{mode} {reply:?}"
+            );
+        };
+        check_pipeline();
+        let mut closed = http_socket(addr);
+        closed
+            .write_all(b"GET /close HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        let mut bytes = Vec::new();
+        closed.read_to_end(&mut bytes).unwrap();
+        check_pipeline();
+    });
+}
+
+#[test]
+fn http2_legacy_loop_keeps_serving_after_extended_connect() {
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("legacy.lisp");
+    let (cert, key) = localhost_identity(&dir);
+    fs::write(
+        &source,
+        r#"
+    (defun main ()
+      (let ((args (script-args)))
+        (let ((listener (tls-listen (nth args 0) (nth args 1) (nth args 2))))
+          (print (tcp-local-addr listener))
+          (let ((client (tcp-accept listener)))
+            (http-negotiate client)
+            (loop [n 0]
+              (when (http2-next client)
+                (http2-reply client 200 ["ok"])
+                (recur (+ n 1))))))))
+    "#,
+    )
+    .unwrap();
+    with_http_server(&source, &[&cert, &key], |mode, addr, _| {
+        let mut config = h2_client_config(&cert).with_no_client_auth();
+        config.alpn_protocols = vec![b"h2".to_vec()];
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(6), async {
+                    let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config));
+                    let tls = connector
+                        .connect(
+                            "localhost".try_into().unwrap(),
+                            tokio::net::TcpStream::connect(addr).await.unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    let (mut client, driver) = h2::client::handshake(tls).await.unwrap();
+                    let task = tokio::spawn(driver);
+                    let get = || http::Request::get("https://localhost/").body(()).unwrap();
+                    let (first, _) = client.send_request(get(), true).unwrap();
+                    assert_eq!(h2_body(first.await.unwrap()).await, b"ok");
+                    let req = http::Request::builder()
+                        .method("CONNECT")
+                        .uri("https://localhost/ws")
+                        .extension(h2::ext::Protocol::from_static("websocket"))
+                        .header("sec-websocket-version", "13")
+                        .body(())
+                        .unwrap();
+                    let (response, _send) = client.send_request(req, false).unwrap();
+                    assert_eq!(response.await.unwrap().status(), 400, "{mode}");
+                    let (after, _) = client.send_request(get(), true).unwrap();
+                    assert_eq!(h2_body(after.await.unwrap()).await, b"ok");
+                    task.abort();
+                })
+                .await
+                .unwrap();
+            });
     });
 }

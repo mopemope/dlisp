@@ -6,15 +6,29 @@
       (websocket-write ws message)
       (recur (websocket-read ws)))))
 
+(defun echo-parts (ws)
+  (loop [part (websocket-read-part ws)]
+    (when part
+      (websocket-write-part ws (nth part 0) (nth part 1) (nth part 2))
+      (recur (websocket-read-part ws)))))
+
 (defun body-size (stream)
   (loop [total 0]
     (let ((part (http-body-next stream)))
       (if (nil? part) total (recur (+ total (count part)))))))
 
+(defun send-parts (out)
+  (http-stream-write out "begin")
+  (dotimes (i 1024) (http-stream-write out [0 255]))
+  (http-stream-write out "end"))
+
 (defun route (request)
   (let ((method (get request :method)) (target (get request :target)))
     (cond
-      ((and (= method "GET") (= target "/ws")) (websocket-response echo-messages))
+      ((and (= method "GET") (= target "/stream")) (http-stream-response 200 send-parts))
+      ((and (or (= method "GET") (= method "CONNECT")) (= target "/ws-stream"))
+        (websocket-stream-response echo-parts))
+      ((and (or (= method "GET") (= method "CONNECT")) (= target "/ws")) (websocket-response echo-messages))
       ((and (= method "POST") (= target "/size"))
         (http-response 200 (str (body-size (get request :body-stream)))))
       ((and (= method "GET") (= target "/")) (http-response 200 "こんにちは、dlisp!"))

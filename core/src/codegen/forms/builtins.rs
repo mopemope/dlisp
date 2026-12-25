@@ -42,6 +42,18 @@ pub fn compile_builtin<M: Module>(
             compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_http_negotiate)
         }
         "http2-next" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_http2_next),
+        "http-stream-open" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_http_stream_open)
+        }
+        "websocket-write-part" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_websocket_write_part)
+        }
+        "websocket-read-part" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_websocket_read_part)
+        }
+        "http-stream-write" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_http_stream_write)
+        }
         "websocket-write" => {
             compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_websocket_write)
         }

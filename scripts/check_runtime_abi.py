@@ -75,7 +75,7 @@ def codegen_signatures(source):
     pattern = re.compile(
         r"let mut (\w+) = module\.make_signature\(\);"
         r"|(\w+)\.(params|returns)\.push\(AbiParam::new\((int|types::\w+)\)\);"
-        r'|\.declare_function\(\s*"(dlisp_\w+)"\s*,\s*Linkage::Import\s*,\s*&(\w+)\s*\)'
+        r'|\.declare_function\(\s*"(dlisp_\w+)"\s*,\s*Linkage::Import\s*,\s*&(\w+)\s*,?\s*\)'
     )
     for match in pattern.finditer(source):
         name, used, side, kind, symbol, signature = match.groups()

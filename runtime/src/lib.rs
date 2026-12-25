@@ -78,6 +78,8 @@ pub use net::dlisp_http_body_open;
 pub use net::dlisp_http_negotiate;
 pub use net::dlisp_http_read_chunks;
 pub use net::dlisp_http_read_line;
+pub use net::dlisp_http_stream_open;
+pub use net::dlisp_http_stream_write;
 pub use net::dlisp_http_write_chunk;
 pub use net::dlisp_http2_next;
 pub use net::dlisp_http2_reply;
@@ -94,7 +96,9 @@ pub use net::dlisp_tcp_write_line;
 pub use net::dlisp_tls_listen;
 pub use net::dlisp_websocket_open;
 pub use net::dlisp_websocket_read;
+pub use net::dlisp_websocket_read_part;
 pub use net::dlisp_websocket_write;
+pub use net::dlisp_websocket_write_part;
 pub use predicates::{
     dlisp_is_empty, dlisp_keyword_p, dlisp_list_p, dlisp_map_p, dlisp_nil_p, dlisp_number_p,
     dlisp_string_p, dlisp_symbol_p, dlisp_type_of, dlisp_vector_p,

@@ -13,6 +13,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 pub(crate) enum Socket {
+    ChunkWriter(Mutex<Option<Arc<Socket>>>),
+    WsParts(Mutex<crate::websocket::Parts>),
     Ws(Mutex<crate::websocket::Session>),
     Listener(TcpListener, Option<Arc<rustls::ServerConfig>>),
     Tls(Mutex<State>),
@@ -103,6 +105,7 @@ pub enum Arg {
 }
 
 pub enum Output {
+    Part(&'static str, Vec<u8>, &'static str),
     Request(Request),
     Text(String),
     Bytes(Vec<u8>),
@@ -222,14 +225,34 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                 _ => Err("expected stream".into()),
             }
         }
-        ("websocket-open", [Int(id), Text(key)]) => {
+        ("websocket-open", [Int(id), Text(key), rest @ ..]) => {
+            let parts = match rest {
+                [] => false,
+                [Text(mode)] if mode == "parts" => true,
+                _ => return Err("invalid WebSocket mode".into()),
+            };
             let socket = lookup(*id)?;
-            if !matches!(&*socket, Socket::Stream { .. } | Socket::Tls(_)) {
+            if !matches!(
+                &*socket,
+                Socket::Stream { .. } | Socket::Tls(_) | Socket::Exchange(_)
+            ) {
                 return Err("expected stream".into());
             }
-            insert(Socket::Ws(Mutex::new(crate::websocket::Session::open(
-                socket, key,
-            )?)))
+            insert(crate::websocket::Session::open(socket, key, parts)?)
+        }
+        ("websocket-read-part" | "websocket-write-part", [Int(id), rest @ ..]) => {
+            let socket = lookup(*id)?;
+            let Socket::WsParts(ws) = socket.as_ref() else {
+                return Err("expected streaming WebSocket".into());
+            };
+            let mut ws = ws.lock().unwrap();
+            match (name, rest) {
+                ("websocket-read-part", []) => ws.read(),
+                ("websocket-write-part", [Text(kind), Arg::Bytes(data), Text(boundary)]) => {
+                    ws.write(kind, data, boundary)
+                }
+                _ => Err("invalid WebSocket part arguments".into()),
+            }
         }
         ("websocket-read" | "websocket-write", [Int(id), rest @ ..]) => {
             let socket = lookup(*id)?;
@@ -282,6 +305,9 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                 let mut stream = exchange.lock().unwrap();
                 return match (name, rest) {
                     ("http2-next", []) => stream.request(),
+                    ("http2-reply", [Int(status), Text(mode)]) if mode == "stream" => {
+                        stream.begin(*status)
+                    }
                     ("http2-reply", [Int(status), Arg::Parts(parts)]) => {
                         stream.reply(*status, parts)
                     }
@@ -305,6 +331,42 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
         ("http-read-line", [Int(id)]) => lookup(*id)?
             .read(|reader| Ok(crate::http::line(reader)?.map_or(Output::Eof, Output::Text))),
         ("http-read-chunks", [Int(id)]) => lookup(*id)?.read(crate::http::chunks),
+        ("http-stream-open", [Int(id)]) => {
+            let socket = lookup(*id)?;
+            if !matches!(&*socket, Socket::Stream { .. } | Socket::Tls(_)) {
+                return Err("expected HTTP/1.1 stream".into());
+            }
+            insert(Socket::ChunkWriter(Mutex::new(Some(socket))))
+        }
+        ("http-stream-write", [Int(id), rest @ ..]) => {
+            let data = match rest {
+                [Text(text)] => Some(text.as_bytes()),
+                [Arg::Bytes(bytes)] => Some(bytes.as_slice()),
+                [] => None,
+                _ => return Err("expected string or bytes".into()),
+            };
+            let socket = lookup(*id)?;
+            if let Socket::Exchange(stream) = socket.as_ref() {
+                return stream.lock().unwrap().write(data);
+            }
+            let Socket::ChunkWriter(writer) = &*socket else {
+                return Err("expected response writer".into());
+            };
+            let mut writer = writer.lock().unwrap();
+            match (writer.as_ref(), data) {
+                (None, None) => Ok(Output::Success),
+                (None, Some(_)) => Err("response finished".into()),
+                (Some(_), Some([])) => Ok(Output::Success),
+                (Some(client), Some(bytes)) => {
+                    client.write(|out| crate::http::write_chunk(out, bytes))
+                }
+                (Some(client), None) => {
+                    client.write(|out| crate::http::write_chunk(out, &[]))?;
+                    *writer = None;
+                    Ok(Output::Success)
+                }
+            }
+        }
         ("http-write-chunk", [Int(id), data]) => {
             let bytes = match data {
                 Text(text) => text.as_bytes(),
@@ -403,6 +465,13 @@ unsafe fn compiled(name: &str, args: *mut DlispValue) -> *mut DlispValue {
         Ok(Output::Int(n)) => dlisp_make_int(n),
         Ok(Output::Text(text)) => gc_string(&text),
         Ok(Output::Bytes(data)) => byte_vector(data),
+        Ok(Output::Part(kind, bytes, boundary)) => unsafe {
+            let result = crate::dlisp_make_vector(3);
+            crate::dlisp_vector_push(result, gc_string(kind));
+            crate::dlisp_vector_push(result, byte_vector(bytes));
+            crate::dlisp_vector_push(result, gc_string(boundary));
+            result
+        },
         Ok(Output::Request(req)) => unsafe {
             let result = crate::dlisp_make_vector(4);
             crate::dlisp_vector_push(result, gc_string(&req.method));
@@ -494,6 +563,30 @@ pub unsafe extern "C" fn dlisp_websocket_read(args: *mut DlispValue) -> *mut Dli
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_websocket_write(args: *mut DlispValue) -> *mut DlispValue {
     unsafe { compiled("websocket-write", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_http_stream_write(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("http-stream-write", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_websocket_read_part(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("websocket-read-part", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_websocket_write_part(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("websocket-write-part", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_http_stream_open(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("http-stream-open", args) }
 }
 /// # Safety
 /// `args` must be null or a valid runtime argument list.

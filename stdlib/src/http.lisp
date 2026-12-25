@@ -106,7 +106,7 @@
       (and (vector? data)
            (every (lambda (b) (and (= (type-of b) "integer") (>= b 0) (<= b 255))) data))))
 
-(defun http-send (client response persistent)
+(defun http-send-buffered (client response persistent)
   (unless (map? response) (throw 500))
   (let ((status (get response :status)) (body (get response :body))
         (chunked (get response :chunked false)))
@@ -129,6 +129,34 @@
           (http-write-chunk client ""))
         (if (vector? body) (tcp-write-bytes client body) (tcp-write client body)))))
 
+(defun http-stream-response (status producer)
+  (hash-map :status status :producer producer))
+
+(defun http-produce (output producer)
+  (producer output)
+  (http-stream-write output))
+
+(defun http-send (client response persistent)
+  (unless (map? response) (throw 500))
+  (let ((producer (get response :producer)) (status (get response :status)))
+    (if producer
+        (progn
+          (unless (http-reason status) (throw 500))
+          (tcp-write-line client (str "HTTP/1.1 " status " " (http-reason status)))
+          (tcp-write-line client "Content-Type: application/octet-stream")
+          (tcp-write-line client "Transfer-Encoding: chunked")
+          (tcp-write-line client (if persistent "Connection: keep-alive" "Connection: close"))
+          (tcp-write-line client "")
+          ;; No second status line or successful terminator after a failed callback.
+          (let ((out (http-stream-open client)))
+            (try
+              (http-produce out producer)
+              (tcp-close out)
+              (catch err
+                (try (tcp-close out) (catch closed nil))
+                (throw "response interrupted")))))
+        (http-send-buffered client response persistent))))
+
 (defun http-write-response (client response)
   (http-send client response false))
 
@@ -139,7 +167,19 @@
 (defun websocket-response (callback)
   (hash-map :websocket callback))
 
-(defun http-upgrade (client request callback)
+(defun websocket-stream-response (callback)
+  (hash-map :websocket callback :parts true))
+
+(defun http-websocket (client key response)
+  (let ((callback (get response :websocket))
+        (ws (if (get response :parts) (websocket-open client key "parts")
+                                    (websocket-open client key))))
+    ;; After the handshake, errors must never write an HTTP response.
+    (try (callback ws) (catch err nil))
+    (try (tcp-close ws) (catch err nil))
+    nil))
+
+(defun http-upgrade (client request response)
   (let ((headers (get request :headers)))
     (unless (and (= (get request :method) "GET")
                  (= (string-lower (get headers "upgrade" "")) "websocket")
@@ -148,11 +188,7 @@
                  (some (lambda (token) (= (string-trim token) "upgrade"))
                        (string-split (string-lower (get headers "connection" "")) ",")))
       (throw 400))
-    (let ((ws (websocket-open client (get headers "sec-websocket-key" ""))))
-      ;; After 101, errors must never write an HTTP response.
-      (try (callback ws) (catch err nil))
-      (try (tcp-close ws) (catch err nil))
-      nil)))
+    (http-websocket client (get headers "sec-websocket-key" "") response)))
 
 (defun http-dispatch (client handler path)
   (try
@@ -161,13 +197,18 @@
         (let ((stream (get request :body-stream))
               (response (try (handler request) (catch err nil))))
           (let ((state (if stream (http-body-next stream "status") 200)))
-            (when stream (tcp-close stream))
-            (cond
-              ((= state 400) (http-response 400 (http-reason 400)))
-              ((not (map? response)) (http-response 500 (http-reason 500)))
-              ((get response :websocket) (http-upgrade client request (get response :websocket)))
-              (true (assoc response :persistent
-                      (and (= state 200) (http-persistent? (get request :headers))))))))))
+            ;; A response producer may capture the upload handle. Keep it
+            ;; alive until the producer finishes, then close the connection
+            ;; if input was still pending at the start of the response.
+            (let ((defer (and stream (/= state 400) (map? response)
+                              (not (get response :websocket)) (get response :producer))))
+              (when (and stream (not defer)) (tcp-close stream))
+              (cond
+                ((= state 400) (http-response 400 (http-reason 400)))
+                ((not (map? response)) (http-response 500 (http-reason 500)))
+                ((get response :websocket) (http-upgrade client request response))
+                (true (assoc (assoc response :input (if defer stream nil)) :persistent
+                        (and (= state 200) (http-persistent? (get request :headers)))))))))))
     (catch err
       (let ((code (error-value err)))
         (if (http-reason code)
@@ -178,14 +219,15 @@
   (let ((response (http-dispatch client handler path)))
     (when response
       (let ((persistent (and (> remaining 1) (get response :persistent false))))
-        (try
-          (http-send client response persistent)
-          persistent
-          (catch err
-            ;; Validation fails before any status line is written.
-            (when (= (error-value err) 500)
-              (http-write-response client (http-response 500 (http-reason 500))))
-            false))))))
+        (let ((input (get response :input))
+              (result (try (progn (http-send client response persistent) persistent)
+                           (catch err
+                             (when (= (error-value err) 500)
+                               (try (http-write-response client (http-response 500 (http-reason 500)))
+                                    (catch failed nil)))
+                             false))))
+          (when input (try (tcp-close input) (catch closed nil)))
+          result)))))
 
 (defun http2-handle (stream handler)
   (try
@@ -197,10 +239,18 @@
                                       (assoc base :body-stream stream)
                                       (assoc base :body (nth fields 3))))))
             (unless (map? response) (throw 500))
-            (let ((status (if (get response :websocket) 400 (get response :status)))
-                  (body (if (get response :websocket) "Bad Request" (get response :body))))
-              (unless (http-reason status) (throw 500))
-              (http2-reply stream status (if (get response :chunked false) body (vector body))))))))
+            (let ((status (get response :status)) (body (get response :body))
+                  (callback (get response :websocket)))
+              (cond
+                (callback (if (= (nth fields 0) "CONNECT")
+                              (http-websocket stream "" response)
+                              (http2-reply stream 400 ["Bad Request"])))
+                ((not (http-reason status)) (throw 500))
+                ((get response :producer)
+                  (progn (http2-reply stream status "stream")
+                         (http-produce stream (get response :producer))))
+                (true (http2-reply stream status
+                        (if (get response :chunked false) body (vector body))))))))))
     (catch err (http2-reply stream 500 ["Internal Server Error"]))))
 
 (defun http2-process (stream handler)
@@ -250,7 +300,7 @@
             (when (http-exchange client handler remaining (if pool (nth pool 3) ""))
               (recur (- remaining 1)))))
       (catch err nil))
-    (tcp-close client)))
+    (try (tcp-close client) (catch closed nil))))
 
 (defun http-serve-one (listener handler)
   (http-accept listener handler nil))

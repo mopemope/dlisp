@@ -233,6 +233,17 @@ module.declare_function("dlisp_make_int", Linkage::Import, &sig);'''
         signatures = abi.runtime_signatures('pub extern "C" fn dlisp_cb(f: extern "C" fn(*mut u8, i64) -> i64, x: bool) -> *mut u8 { }')
         self.assertEqual(signatures["dlisp_cb"], (["ptr", "I8"], ["ptr"]))
 
+    def test_multiline_import_trailing_comma(self):
+        source = """let mut sig = module.make_signature();
+sig.params.push(AbiParam::new(int));
+module.declare_function(
+    "dlisp_websocket_write_part",
+    Linkage::Import,
+    &sig,
+);"""
+        declarations = module("check_runtime_abi").codegen_signatures(source)
+        self.assertEqual(declarations["dlisp_websocket_write_part"], (["ptr"], []))
+
     def test_signature_mismatch_detected(self):
         abi = module("check_runtime_abi")
         source = '''let int = module.target_config().pointer_type();
