@@ -6,7 +6,7 @@ use crate::value::{DlispValue, ValueType};
 use crate::{dlisp_make_bool, dlisp_make_nil};
 use std::ffi::CStr;
 use std::fs;
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read};
 
 unsafe fn path_arg(val: *mut DlispValue, message: &str) -> Result<String, *mut DlispValue> {
     unsafe {
@@ -258,17 +258,26 @@ fn read_contents(path: &str) -> Result<Option<String>, String> {
 }
 
 pub fn write_file(path: &str, content: &str) -> Result<(), String> {
-    if crate::http_cancel::current().is_some() {
-        return atomic::write(path.to_owned(), content.to_owned());
+    // FIFOs and character devices have stream semantics outside requests.
+    // Never create or truncate here, even if the path changes after lstat.
+    #[cfg(unix)]
+    if crate::http_cancel::current().is_none() {
+        use std::io::Write;
+        use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+        let stream = |m: &fs::Metadata| m.file_type().is_fifo() || m.file_type().is_char_device();
+        if fs::symlink_metadata(path).as_ref().is_ok_and(stream) {
+            let mut file = fs::File::options()
+                .write(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(path)
+                .map_err(atomic::error)?;
+            if !stream(&file.metadata().map_err(atomic::error)?) {
+                return Err("write-file error: changed stream".into());
+            }
+            return file.write_all(content.as_bytes()).map_err(atomic::error);
+        }
     }
-    crate::http_cancel::check()?;
-    let mut file = fs::File::create(path).map_err(|error| format!("write-file error: {error}"))?;
-    for block in content.as_bytes().chunks(BLOCK) {
-        crate::http_cancel::check()?;
-        file.write_all(block)
-            .map_err(|error| format!("write-file error: {error}"))?;
-    }
-    Ok(())
+    atomic::write(path.to_owned(), content.to_owned())
 }
 
 // Serialize readers, including the cancellation-aware wait for stdin.

@@ -2,14 +2,36 @@
 //! so a delayed OS completion can never overwrite a cancelled destination.
 use crate::http_cancel;
 use std::{fs, io::Write, path::PathBuf};
-use tempfile::NamedTempFile;
+#[cfg(unix)]
+mod stage;
+#[cfg(unix)]
+use stage::Stage;
+
+#[cfg(not(unix))]
+struct Stage {
+    file: fs::File,
+    path: tempfile::TempPath,
+}
+
+#[cfg(not(unix))]
+impl Stage {
+    fn new(parent: &std::path::Path) -> Result<Self, String> {
+        let (file, path) = tempfile::NamedTempFile::new_in(parent)
+            .map_err(error)?
+            .into_parts();
+        Ok(Self { file, path })
+    }
+    fn publish(self, destination: &std::path::Path) -> Result<(), String> {
+        self.path.persist(destination).map_err(|e| error(e.error))
+    }
+}
 
 struct Prepared {
-    file: NamedTempFile,
+    stage: Stage,
     destination: PathBuf,
 }
 
-fn error(e: std::io::Error) -> String {
+pub(super) fn error(e: std::io::Error) -> String {
     format!("write-file error: {e}")
 }
 
@@ -57,7 +79,8 @@ fn prepare(path: String, content: String) -> Result<Prepared, String> {
     };
 
     http_cancel::check()?;
-    let mut file = NamedTempFile::new_in(parent).map_err(error)?;
+    let mut stage = Stage::new(parent)?;
+    let file = &mut stage.file;
     for block in content.as_bytes().chunks(super::BLOCK) {
         http_cancel::check()?;
         file.write_all(block).map_err(error)?;
@@ -66,7 +89,7 @@ fn prepare(path: String, content: String) -> Result<Prepared, String> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::{MetadataExt, PermissionsExt};
-            let target = file.as_file();
+            let target = &*file;
             let temp = target.metadata().map_err(error)?;
             if temp.uid() != info.uid() || temp.gid() != info.gid() {
                 std::os::unix::fs::fchown(target, Some(info.uid()), Some(info.gid()))
@@ -77,22 +100,22 @@ fn prepare(path: String, content: String) -> Result<Prepared, String> {
                 .map_err(error)?;
         }
         #[cfg(not(unix))]
-        file.as_file()
-            .set_permissions(info.permissions())
-            .map_err(error)?;
+        file.set_permissions(info.permissions()).map_err(error)?;
     }
-    file.as_file().sync_all().map_err(error)?;
-    Ok(Prepared { file, destination })
+    file.sync_all().map_err(error)?;
+    // Keep all preparation (including directory locking and linkat) off
+    // the handler. The caller performs only the final check and rename.
+    http_cancel::check()?;
+    #[cfg(target_os = "linux")]
+    stage.finish(parent)?;
+    Ok(Prepared { stage, destination })
 }
 
 impl Prepared {
     fn commit(self) -> Result<(), String> {
         // Rename is the commit point. Never report cancellation after it.
         http_cancel::check()?;
-        self.file
-            .persist(self.destination)
-            .map_err(|e| error(e.error))?;
-        Ok(())
+        self.stage.publish(&self.destination)
     }
 }
 
@@ -123,8 +146,8 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                fs::read_dir(dir.path()).unwrap().count(),
-                usize::from(existing) + 1
+                staged.stage.file.metadata().unwrap().len(),
+                (super::super::BLOCK + 1) as u64
             );
             drop(guard);
             let result = staged.commit();

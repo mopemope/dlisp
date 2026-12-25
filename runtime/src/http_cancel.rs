@@ -41,6 +41,13 @@ impl Request {
         })
     }
 
+    pub fn budget(&self) -> Option<Arc<crate::native::Budget>> {
+        match &self.source {
+            Source::Tcp(peer) => peer.upgrade().map(|peer| peer.server.native.clone()),
+            Source::Stream(rx) => Some(rx.borrow().native.clone()),
+        }
+    }
+
     pub fn set_timeout(&self, ms: i64) -> Result<(), String> {
         if !(0..=86_400_000).contains(&ms) {
             return Err("invalid request timeout".into());
