@@ -6,6 +6,8 @@ use std::{fs, io::Write, path::PathBuf};
 mod stage;
 #[cfg(unix)]
 use stage::Stage;
+#[cfg(unix)]
+pub(crate) use stage::startup;
 
 #[cfg(not(unix))]
 struct Stage {
@@ -91,6 +93,9 @@ fn prepare_at(
     };
 
     http_cancel::check()?;
+    #[cfg(unix)]
+    let mut stage = Stage::new(parent, destination.parent().unwrap())?;
+    #[cfg(not(unix))]
     let mut stage = Stage::new(parent)?;
     let file = &mut stage.file;
     for block in content.as_bytes().chunks(super::BLOCK) {
@@ -119,7 +124,7 @@ fn prepare_at(
     // the handler. Once renamed, the caller must finish the sync barriers.
     http_cancel::check()?;
     #[cfg(target_os = "linux")]
-    stage.finish(parent)?;
+    stage.finish(parent, destination.parent().unwrap())?;
     Ok(Prepared {
         stage,
         destination,

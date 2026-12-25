@@ -46,6 +46,9 @@ pub(super) fn existing(parent: &File, destination: &Path) -> Result<Option<fs::M
     File::from(file).metadata().map(Some).map_err(super::error)
 }
 
+mod registry;
+pub(crate) use registry::startup;
+
 const PREFIX: &str = ".dlisp-write-";
 const RANDOM: usize = 24;
 
@@ -57,10 +60,11 @@ struct Slot {
     data: String,
     lock: File,
     watcher: Option<Child>,
+    record: Option<registry::Record>,
 }
 
 impl Slot {
-    fn lock(parent: &File, directory: &str) -> io::Result<Self> {
+    fn lock(parent: &File, directory: &str, expected: Option<(u64, u64)>) -> io::Result<Self> {
         let lock = File::from(openat(
             parent,
             directory,
@@ -78,6 +82,13 @@ impl Slot {
         {
             return Err(io::Error::other("invalid staging directory"));
         }
+        if let Some(expected) = expected {
+            use std::os::unix::fs::MetadataExt;
+            let meta = lock.metadata()?;
+            if (meta.dev(), meta.ino()) != expected {
+                return Err(io::Error::other("staging directory changed"));
+            }
+        }
         let data = format!("data-{}", info.st_ino);
         Ok(Self {
             parent: parent.try_clone()?,
@@ -85,6 +96,7 @@ impl Slot {
             data,
             lock,
             watcher: None,
+            record: None,
         })
     }
 
@@ -140,7 +152,7 @@ impl Slot {
         Ok(())
     }
 
-    fn create(parent: &File) -> io::Result<Self> {
+    fn create(parent: &File, path: &Path) -> io::Result<Self> {
         loop {
             let suffix: String = (0..RANDOM).map(|_| fastrand::alphanumeric()).collect();
             let directory = format!("{PREFIX}{suffix}");
@@ -149,8 +161,9 @@ impl Slot {
                 Err(rustix::io::Errno::EXIST) => continue,
                 Err(e) => return Err(e.into()),
             }
-            match Self::lock(parent, &directory) {
+            match Self::lock(parent, &directory, None) {
                 Ok(mut slot) => {
+                    slot.record = registry::record(&slot, path).ok();
                     slot.watch()?;
                     return Ok(slot);
                 }
@@ -180,7 +193,11 @@ impl Drop for Slot {
         {
             let _ = unlinkat(&self.lock, self.data.as_str(), AtFlags::empty());
         }
-        let _ = unlinkat(&self.parent, self.directory.as_str(), AtFlags::REMOVEDIR);
+        if unlinkat(&self.parent, self.directory.as_str(), AtFlags::REMOVEDIR).is_ok()
+            && let Some(record) = self.record.take()
+        {
+            record.remove();
+        }
         if let Some(mut child) = self.watcher.take() {
             let _ = child.wait();
         }
@@ -202,7 +219,7 @@ fn recover(parent: &File) -> Result<(), String> {
         if name.strip_prefix(PREFIX).is_some_and(|suffix| {
             suffix.len() == RANDOM && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
         }) {
-            drop(Slot::lock(parent, name));
+            drop(Slot::lock(parent, name, None));
         }
     }
     Ok(())
@@ -214,7 +231,7 @@ pub(super) struct Stage {
 }
 
 impl Stage {
-    pub fn new(parent: &File) -> Result<Self, String> {
+    pub fn new(parent: &File, path: &Path) -> Result<Self, String> {
         recover(parent)?;
         // During long writes and sync there is no directory entry to leak.
         #[cfg(target_os = "linux")]
@@ -229,11 +246,11 @@ impl Stage {
                 slot: None,
             });
         }
-        Self::named(parent).map_err(super::error)
+        Self::named(parent, path).map_err(super::error)
     }
 
-    fn named(parent: &File) -> io::Result<Self> {
-        let slot = Slot::create(parent)?;
+    fn named(parent: &File, path: &Path) -> io::Result<Self> {
+        let slot = Slot::create(parent, path)?;
         let file = File::from(openat(
             &slot.lock,
             slot.data.as_str(),
@@ -247,9 +264,9 @@ impl Stage {
     }
 
     #[cfg(target_os = "linux")]
-    fn link(&mut self, parent: &File) -> io::Result<()> {
+    fn link(&mut self, parent: &File, path: &Path) -> io::Result<()> {
         use rustix::fs::{CWD, linkat};
-        let slot = Slot::create(parent)?;
+        let slot = Slot::create(parent, path)?;
         let name = slot.data.as_str();
         // Older kernels can require privileges for AT_EMPTY_PATH.
         if linkat(&self.file, "", &slot.lock, name, AtFlags::EMPTY_PATH).is_err() {
@@ -261,9 +278,9 @@ impl Stage {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn finish(&mut self, parent: &File) -> Result<(), String> {
+    pub fn finish(&mut self, parent: &File, path: &Path) -> Result<(), String> {
         if self.slot.is_none() {
-            self.link(parent).map_err(super::error)?;
+            self.link(parent, path).map_err(super::error)?;
         }
         Ok(())
     }
@@ -346,20 +363,68 @@ mod tests {
     }
 
     #[test]
+    fn startup_after_both_processes_are_killed() {
+        const CHILD: &str = "DLISP_DOUBLE_KILL_TEST";
+        if let Some(root) = std::env::var_os(CHILD) {
+            let root = PathBuf::from(root);
+            if root.join("ready").exists() {
+                startup();
+                return;
+            }
+            let path = root.join("data");
+            let parent = File::open(&path).unwrap();
+            let mut staged = Stage::named(&parent, &path).unwrap();
+            staged.file.write_all(b"incomplete").unwrap();
+            let guard = staged.slot.as_mut().unwrap().watcher.as_mut().unwrap();
+            guard.kill().unwrap();
+            guard.wait().unwrap();
+            fs::write(root.join("ready"), "ready").unwrap();
+            std::thread::sleep(Duration::from_secs(15));
+            panic!("writer not killed");
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("data");
+        fs::create_dir(&path).unwrap();
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "io::atomic::stage::tests::startup_after_both_processes_are_killed",
+        ])
+        .env(CHILD, root.path())
+        .env("XDG_STATE_HOME", root.path());
+        let mut writer = cmd.spawn().unwrap();
+        let start = Instant::now();
+        while !root.path().join("ready").exists() {
+            assert!(writer.try_wait().unwrap().is_none());
+            if start.elapsed() > Duration::from_secs(10) {
+                let _ = writer.kill();
+                let _ = writer.wait();
+                panic!("writer did not stage");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        writer.kill().unwrap();
+        writer.wait().unwrap();
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+        assert!(cmd.status().unwrap().success());
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+    }
+
+    #[test]
     fn killed_writer_cleanup() {
         const CHILD: &str = "DLISP_TEST_KILLED_WRITER";
         if let Some(path) = std::env::var_os(CHILD) {
             let root = PathBuf::from(path);
             let parent = File::open(root.join("writes")).unwrap();
-            let mut normal = Stage::new(&parent).unwrap();
+            let mut normal = Stage::new(&parent, &root.join("writes")).unwrap();
             normal.file.write_all(b"in progress").unwrap();
-            let mut fallback = Stage::named(&parent).unwrap();
+            let mut fallback = Stage::named(&parent, &root.join("writes")).unwrap();
             fallback.file.write_all(b"fallback").unwrap();
             let anonymous = normal.slot.is_none();
             #[cfg(target_os = "linux")]
             if anonymous {
-                let mut publishing = Stage::new(&parent).unwrap();
-                publishing.link(&parent).unwrap();
+                let mut publishing = Stage::new(&parent, &root.join("writes")).unwrap();
+                publishing.link(&parent, &root.join("writes")).unwrap();
                 fs::write(root.join("ready"), "anonymous").unwrap();
                 std::thread::sleep(Duration::from_secs(20));
                 panic!("child not killed");
@@ -378,6 +443,7 @@ mod tests {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "io::atomic::stage::tests::killed_writer_cleanup"])
             .env(CHILD, root.path())
+            .env("XDG_STATE_HOME", root.path())
             .spawn()
             .unwrap();
         let start = Instant::now();

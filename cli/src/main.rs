@@ -184,13 +184,13 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    init_script_args(script_args);
     info!("Starting dlisp REPL...");
     let local = tokio::task::LocalSet::new();
 
     local
         .run_until(async move {
             if let Some(file) = args.file {
-                init_script_args(script_args);
                 let content = diagnostics::read(&file)?;
                 let mut env = default_env();
                 if let Some(parent) = file.parent() {
