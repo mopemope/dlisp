@@ -27,6 +27,10 @@ pub const COMPILED_BUILTINS: &[&str] = &[
     "/",
     "%",
     "mod",
+    "abs",
+    "pow",
+    "min",
+    "max",
     ">",
     "<",
     "=",
@@ -34,6 +38,12 @@ pub const COMPILED_BUILTINS: &[&str] = &[
     "<=",
     "/=",
     // values / collections
+    "sort",
+    "format",
+    "gensym",
+    "print-str",
+    "println",
+    "eprintln",
     "print",
     "not",
     "list",
@@ -165,6 +175,7 @@ pub const COMPILED_BUILTINS: &[&str] = &[
     "script-args",
     "exit",
     "sh",
+    "exec",
     "sleep",
     // concurrency
     "chan",
@@ -553,6 +564,16 @@ impl CodeGen {
         let mut builder = FunctionBuilder::new(&mut self.ctx.func, &mut self.builder_context);
         let entry = builder.create_block();
         builder.switch_to_block(entry);
+
+        // Macro expansion runs in the compiler process. The executable
+        // starts with a fresh counter, including before top-level forms.
+        let symbols = dlisp_runtime::builtin_values::symbol_count();
+        if symbols != 0 {
+            let reserve = builtins::declare_builtins(module)?.dlisp_reserve_symbol_ids;
+            let local = module.declare_func_in_func(reserve, builder.func);
+            let count = builder.ins().iconst(types::I64, symbols as i64);
+            builder.ins().call(local, &[count]);
+        }
 
         let local_entry = module.declare_func_in_func(entry_id, builder.func);
         let entry_addr = builder.ins().func_addr(int, local_entry);

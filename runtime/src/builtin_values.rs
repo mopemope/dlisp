@@ -5,6 +5,26 @@ use crate::http_cancel::{NativeLoop, native_try};
 use crate::lists::{collect_sequence, list_cell, visit_sequence};
 use crate::value::{ClosureData, DlispValue};
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static SYMBOL_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+pub fn next_symbol_id() -> usize {
+    SYMBOL_COUNTER.fetch_add(1, Ordering::SeqCst)
+}
+
+pub fn symbol_count() -> usize {
+    SYMBOL_COUNTER.load(Ordering::SeqCst)
+}
+
+/// Keep symbols embedded by macro expansion distinct from runtime gensyms.
+#[unsafe(no_mangle)]
+pub extern "C" fn dlisp_reserve_symbol_ids(count: i64) {
+    if let Ok(count) = usize::try_from(count) {
+        SYMBOL_COUNTER.fetch_max(count, Ordering::SeqCst);
+    }
+}
+
 type Ptr = *mut DlispValue;
 type Entry = unsafe extern "C" fn(Ptr, Ptr) -> Ptr;
 

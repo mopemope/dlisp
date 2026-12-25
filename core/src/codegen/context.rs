@@ -628,7 +628,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         }
     }
 
-    fn compile_indirect_call(
+    pub(super) fn compile_indirect_call(
         &mut self,
         func_var_name: &str,
         list: &[Value],

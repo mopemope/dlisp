@@ -36,7 +36,7 @@
 - `/`, `%`, `mod` のゼロ除算は `Division by zero`。浮動小数点の `0.0` / `-0.0` も含む
 - `(+)` は 0、`(*)` は 1。単項 `+` / `*` も数値を検査し、単項 `-` は符号を反転する。`/` は最低2引数、`%` / `mod` はちょうど2引数
 - 全引数を左から右へ一度ずつ評価した後に演算する。引数評価中の例外は以降の引数評価を中断する。エラーは `(error-value e)` で文字列を取り出せる。未捕捉時は終了コード1
-- `abs` の整数結果が範囲を超える場合も `Integer overflow` として捕捉できる。`pow` の整数指数は64ビットの値と偶奇を維持する。整数同士の非負指数は `u32::MAX` までで、整数結果のオーバーフロー時は Float に変換する。`abs` / `pow` は interpreter-only で、これらを呼ぶ関数は JIT を使用せず、AOT は明示的なコンパイルエラーになる
+- `abs` の整数結果が範囲を超える場合も `Integer overflow` として捕捉できる。`pow` の整数指数は64ビットの値と偶奇を維持する。整数同士の非負指数は `u32::MAX` までで、整数結果のオーバーフロー時は Float に変換する。
 
 ## 評価モデル
 - Symbol は現在の environment から解決する。
@@ -47,6 +47,7 @@
 - quote や backquote で引用された Map の中の式は実行しない。
 - macro expansion は評価前に走る。
 - `defmacro` は registry ではなく evaluator 側で特別扱いされる。
+- `gensym` は指定した接頭辞（省略時は `G__`）と連番からシンボルを作る。AOT 実行ファイルはコンパイル時のマクロ展開で発行した番号を再利用しない。
 
 ## 束縛と関数
 
@@ -149,7 +150,7 @@
 - `(map-indexed f xs)` は 0 始まりの位置と要素を順にコールバックに渡す。List / Vector の種類を保ち、`nil` には `nil` を返す
 - `(map-keys f m)` と `(map-vals f m)` はキーまたは値をそれぞれ一度変換し、新しい Map を返す。`nil` には `nil` を返す。列挙順は未規定で、変換後のキーが衝突すると最後に処理した値が残る。どの値が残るかに依存しないこと
 - `(update m key f args...)` は元の Map を変えず、指定キーの値を `(f old args...)` の結果で置き換える。キーがなければ元の値は `nil`。第 1 引数が `nil` なら空 Map から始める。先頭 3 引数を左から一度ずつ評価して Map の型を検査し、成功した場合のみ追加引数を左から評価する
-- 登録済みのすべての組み込み関数は、interpreter / JIT / AOT で関数値として参照できる。例は `(map abs [-1 2])`、`(reduce max 0 [3 1])`、`(apply format ["{}" 42])`、`(let ((f pow)) (f 2 10))`。マクロや特殊形式は対象外。直接呼び出しのコンパイル対応は別に判定する。たとえば `abs` は関数値として渡せるが、`(abs x)` は直接のコード生成に未対応。
+- 登録済みのすべての組み込み関数は、interpreter / JIT / AOT で直接呼び出せるほか、関数値としても参照できる。例は `(map abs [-1 2])`、`(reduce max 0 [3 1])`、`(apply format ["{}" 42])`、`(let ((f pow)) (f 2 10))`。マクロや特殊形式は対象外。
 - `(require "core")` で以下の関数も使える。列の処理は即時評価で、List / Vector / `nil` の種類を保つ
   - `(keep f xs)` は各要素を変換し、結果が `nil` のものだけを除く。`(keep-indexed f xs)` では元の列の 0 始まりの位置も第 1 引数に渡す。どちらも `false` と 0 を残す。`(remove pred xs)` は判定が真となった要素を除く
   - `(count-while pred xs)` は先頭から判定が真の間の要素数を返す。`(take-while pred xs)` はその範囲、`(drop-while pred xs)` は残り、`(split-with pred xs)` は両方を順に並べた Vector を返す。判定は最初に偽になる要素まで各一度。`nil` に対する分割結果は `[nil nil]`
@@ -191,8 +192,9 @@
   - HTTP 要求の有無にかかわらず、保存先と同じファイルシステムで一時ファイルに書き込み、同期後に rename で一括反映する。管理下の書き込み可能なディレクトリにある通常ファイルまたは新規パスを使う。シンボリックリンク、特殊ファイル、Unix で複数のハードリンクを持つファイルは拒否する。例外として Unix の要求外では FIFO・文字デバイスに直接書き込む。
   - Unix の既存ファイルでは所有者・グループ・通常のアクセス権を引き継ぎ、新規作成は 0600（umask 適用前）。inode は変わる。拡張属性・ACL の保持や電源断時の永続性は保証しない。
   - Linux で `O_TMPFILE` が使える場合、同期完了まで無名のまま書き込む。この間にプロセスが強制終了しても最後のファイル記述子を閉じると OS が回収する。Unix では公開直前、または無名ファイルを使えない環境で、保存先の親に `.dlisp-write-` と英数字 24 文字からなる専用ディレクトリを使う。この形式の名前は予約済み。すべての書き手が同じディレクトリロックを共有できる保存先を使う。ホスト間でこのロックを共有しないネットワークファイルシステムでは、他ホストが使用中の一時ファイルを回収するおそれがある。通常は処理終了時、強制終了で残った場合は同じ親への次回のアトミック書き込み時に自動回収を試みる。利用中のロックは待たずに飛ばす。親の列挙・削除に失敗した場合や Unix 以外で強制終了した場合は一時ファイルが残り得る。
-- `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `list-dir`, `delete-file`, `sh` は interpreter / JIT / AOT で利用でき、型・OS エラーを `try` で捕捉できる
+- `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `list-dir`, `delete-file`, `sh`, `exec` は interpreter / JIT / AOT で利用でき、型・OS エラーを `try` で捕捉できる
 - 不存在の場合、`read-file` は `nil`、`file-exists?` / `is-dir?` / `is-file?` / `delete-file` は `false`。それ以外の OS エラーは例外。`list-dir` の列挙順は保証しない。`delete-file` はディレクトリを再帰削除する
+- `exec` は `sh` の別名。ローカルタスクが並行する場合、両方とも子プロセスの終了待ち中に他のタスクを実行できるよう JIT は協調実行に切り替える。
 - `sh` は単一文字列なら `sh -c`、複数文字列なら実行ファイルと引数として実行し、`{:status 整数 :stdout 文字列 :stderr 文字列}` を返す。終了コードが非ゼロでも map を返し、直接指定した実行ファイルが存在しない場合は status -1。シグナル終了も status -1
 - `read-file` の内容に NUL が含まれる場合は `read-file result contains NUL`、`sh` の stdout / stderr に NUL が含まれる場合は `sh output contains NUL`。いずれも全経路で捕捉可能エラーとなり、文字列を切り捨てない
 - compiled runtime の I/O は同期処理。`read-file`、`file-exists?`、`is-dir?`、`is-file?`、`list-dir`、`delete-file`、`json-parse`、`json-stringify`、`read-line`、`read-stdin`、`write-file`、`tcp-accept`、`tcp-read-line`、`tcp-read-bytes`、`tcp-write-bytes`、`tcp-write`、`tcp-write-line`、`tls-listen`、`tcp-close`、`http-read-line`、`http-read-chunks`、`http-write-chunk`、`http-negotiate`、`http2-next`、`http2-reply` に到達し得る関数は、同じセッションで評価器が起動した `spawn` のタスクが並行する場合、評価器の協調実行を使う。実行経路は関数本体の評価前に選ぶ

@@ -192,6 +192,8 @@ impl ScriptIoBindings {
             matches!(
                 name,
                 "json-parse"
+                    | "exec"
+                    | "sh"
                     | "json-stringify"
                     | "read-file"
                     | "list-dir"

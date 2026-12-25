@@ -1,5 +1,6 @@
 //! Adapters whose arity or value representation differs from the direct FFI.
 use super::Ptr;
+pub use super::next_symbol_id;
 use crate::errors::{gc_string, raise_message};
 use crate::http_cancel::native_try;
 use crate::print::format_lisp_value;
@@ -8,12 +9,6 @@ use crate::value::ValueType::{
 };
 use crate::{dlisp_make_float, dlisp_make_int, dlisp_make_nil, dlisp_throw_sentinel};
 use std::io::Write;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-pub fn next_symbol_id() -> usize {
-    static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    COUNTER.fetch_add(1, Ordering::SeqCst)
-}
 
 /// Keep the full i64 exponent, including its parity and i64::MIN magnitude.
 pub fn pow_integer_exponent(mut base: f64, exponent: i64) -> f64 {

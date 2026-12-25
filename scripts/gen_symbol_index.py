@@ -66,12 +66,12 @@ def compiled_builtins() -> set[str]:
 def builtins(compiled: set[str]) -> list[tuple[str, str]]:
     mod_path = ROOT_DIR / "core/src/builtins/mod.rs"
     entries: list[tuple[str, str]] = []
-    for no, line in enumerate(read_lines(mod_path), start=1):
-        match = re.search(r'env\.set\(\s*"([^"]+)"\.to_string\(', line)
-        if match:
-            name = match.group(1)
-            marker = " [compiled]" if name in compiled else ""
-            entries.append((f"{name}{marker}", f"{rel(mod_path)}:{no}"))
+    text = "\n".join(read_lines(mod_path))
+    for match in re.finditer(r'env\.set\(\s*"([^"]+)"\.to_string\(', text):
+        name = match.group(1)
+        no = text.count("\n", 0, match.start(1)) + 1
+        marker = " [compiled]" if name in compiled else ""
+        entries.append((f"{name}{marker}", f"{rel(mod_path)}:{no}"))
     return entries
 
 

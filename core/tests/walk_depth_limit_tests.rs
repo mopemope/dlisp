@@ -57,9 +57,9 @@ async fn test_self_expanding_macro_is_catchable_error() {
 
 #[tokio::test]
 async fn test_deep_interpreted_recursion_is_catchable_error() {
-    // `format` is interpreter-only, so the JIT gate keeps `spin` on the
+    // `eval` is interpreter-only, so the JIT gate keeps `spin` on the
     // tree-walking interpreter and the recursion goes through `eval`.
-    let code = "(defun spin (n) (if (= n 0) 0 (format \"~a\" (spin (- n 1)))))\n(spin 1000)";
+    let code = "(defun spin (n) (if (= n 0) 0 (eval (spin (- n 1)))))\n(spin 1000)";
     let failure = run_expect_depth_error(code).await;
     assert!(
         failure.to_string().contains("Maximum evaluation depth"),

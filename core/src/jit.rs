@@ -35,6 +35,10 @@ impl JIT {
 
         // Register runtime symbols directly so tests and the CLI see the same ABI.
         builder.symbol(
+            "dlisp_reserve_symbol_ids",
+            dlisp_runtime::dlisp_reserve_symbol_ids as *const u8,
+        );
+        builder.symbol(
             "dlisp_record_location",
             dlisp_runtime::dlisp_record_location as *const u8,
         );
