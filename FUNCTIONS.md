@@ -50,6 +50,8 @@
 - `print`, `println`, `print-str`, `eprintln`, `format`, `str`
 
 ファイルと OS:
+- `tcp-listen`, `tcp-local-addr`, `tcp-accept`, `tcp-read-line`, `tcp-write`, `tcp-write-line`, `tcp-close` は全経路で利用できる
+- `string-byte-length` は文字列の UTF-8 バイト数を返す
 - `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh`, `exec`
 - `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh` は全経路で利用でき、型・OS エラーは捕捉可能
 - `read-line` は標準入力の次の行、`read-stdin` は標準入力の残り全文を返す

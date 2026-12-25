@@ -15,6 +15,7 @@ pub mod io;
 pub mod json;
 pub mod lists;
 pub mod maps;
+pub mod net;
 pub mod os;
 pub mod predicates;
 pub mod print;
@@ -68,6 +69,14 @@ pub use maps::{
     dlisp_contains, dlisp_dissoc, dlisp_keys, dlisp_make_map, dlisp_map_assoc, dlisp_map_get,
     dlisp_merge, dlisp_select_keys, dlisp_vals,
 };
+pub use net::dlisp_string_byte_length;
+pub use net::dlisp_tcp_accept;
+pub use net::dlisp_tcp_close;
+pub use net::dlisp_tcp_listen;
+pub use net::dlisp_tcp_local_addr;
+pub use net::dlisp_tcp_read_line;
+pub use net::dlisp_tcp_write;
+pub use net::dlisp_tcp_write_line;
 pub use predicates::{
     dlisp_is_empty, dlisp_keyword_p, dlisp_list_p, dlisp_map_p, dlisp_nil_p, dlisp_number_p,
     dlisp_string_p, dlisp_symbol_p, dlisp_type_of, dlisp_vector_p,

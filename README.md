@@ -76,6 +76,22 @@ cargo build --locked -p dlisp_runtime
 cargo test --workspace --quiet
 ```
 
+## Lisp で HTTP サーバーを動かす
+
+[http_server.lisp](example-lisp/http_server.lisp) はローカルで試せる逐次処理のサンプルです。HTTP/1.1 の GET を接続ごとに 1 件処理し、`/` に日本語の本文を返します。ヘッダーは最大 64 行です。完全な HTTP 構文検証、リクエスト本文、TLS、同時接続の処理には対応していません。
+
+```bash
+cargo build --workspace
+target/debug/dlisp example-lisp/http_server.lisp 127.0.0.1:8080
+```
+
+別端末で `curl -i http://127.0.0.1:8080/` を実行します。Ctrl-C で停止後、同じサンプルを AOT でも実行できます。アドレスを省略すると `127.0.0.1:8080` を使います。
+
+```bash
+target/debug/dlisp compile example-lisp/http_server.lisp -o /tmp/dlisp-http
+/tmp/dlisp-http
+```
+
 ## CLI
 
 ```text

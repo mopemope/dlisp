@@ -157,11 +157,18 @@ impl ScriptIoBindings {
         };
         if used.builtins.contains("recv") {
             Some(Fallback::LocalReceive)
-        } else if used
-            .builtins
-            .iter()
-            .any(|&name| matches!(name, "read-line" | "read-stdin" | "write-file"))
-        {
+        } else if used.builtins.iter().any(|&name| {
+            matches!(
+                name,
+                "read-line"
+                    | "read-stdin"
+                    | "write-file"
+                    | "tcp-accept"
+                    | "tcp-read-line"
+                    | "tcp-write"
+                    | "tcp-write-line"
+            )
+        }) {
             Some(Fallback::LocalTasks)
         } else {
             None

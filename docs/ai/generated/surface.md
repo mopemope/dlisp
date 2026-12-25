@@ -136,6 +136,7 @@
 - `str`
 - `string->number`
 - `string-append`
+- `string-byte-length`
 - `string-contains?`
 - `string-ends-with?`
 - `string-index-of`
@@ -152,6 +153,13 @@
 - `substring`
 - `symbol?`
 - `take`
+- `tcp-accept`
+- `tcp-close`
+- `tcp-listen`
+- `tcp-local-addr`
+- `tcp-read-line`
+- `tcp-write`
+- `tcp-write-line`
 - `try-recv`
 - `type-of`
 - `vals`

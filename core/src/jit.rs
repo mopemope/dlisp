@@ -336,6 +336,38 @@ impl JIT {
             dlisp_runtime::dlisp_read_stdin as *const u8,
         );
         builder.symbol(
+            "dlisp_tcp_listen",
+            dlisp_runtime::dlisp_tcp_listen as *const u8,
+        );
+        builder.symbol(
+            "dlisp_tcp_local_addr",
+            dlisp_runtime::dlisp_tcp_local_addr as *const u8,
+        );
+        builder.symbol(
+            "dlisp_tcp_accept",
+            dlisp_runtime::dlisp_tcp_accept as *const u8,
+        );
+        builder.symbol(
+            "dlisp_tcp_read_line",
+            dlisp_runtime::dlisp_tcp_read_line as *const u8,
+        );
+        builder.symbol(
+            "dlisp_tcp_write",
+            dlisp_runtime::dlisp_tcp_write as *const u8,
+        );
+        builder.symbol(
+            "dlisp_tcp_write_line",
+            dlisp_runtime::dlisp_tcp_write_line as *const u8,
+        );
+        builder.symbol(
+            "dlisp_tcp_close",
+            dlisp_runtime::dlisp_tcp_close as *const u8,
+        );
+        builder.symbol(
+            "dlisp_string_byte_length",
+            dlisp_runtime::dlisp_string_byte_length as *const u8,
+        );
+        builder.symbol(
             "dlisp_write_file",
             dlisp_runtime::dlisp_write_file as *const u8,
         );

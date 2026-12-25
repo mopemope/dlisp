@@ -17,6 +17,7 @@ pub mod macro_ops;
 pub mod map;
 pub mod math;
 pub mod mul;
+mod net;
 pub mod os;
 pub mod print;
 pub mod sleep;
@@ -26,10 +27,21 @@ pub mod sys;
 pub mod type_ops;
 pub mod vector;
 
-pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 6] = [
+pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 14] = [
     ("script-args", Value::NativeFunc(sys::get_script_args)),
     ("read-line", Value::NativeFunc(io::read_line)),
     ("read-stdin", Value::NativeFunc(io::read_stdin)),
+    ("tcp-listen", Value::NativeFunc(net::tcp_listen)),
+    ("tcp-local-addr", Value::NativeFunc(net::tcp_local_addr)),
+    ("tcp-accept", Value::NativeFunc(net::tcp_accept)),
+    ("tcp-read-line", Value::NativeFunc(net::tcp_read_line)),
+    ("tcp-write", Value::NativeFunc(net::tcp_write)),
+    ("tcp-write-line", Value::NativeFunc(net::tcp_write_line)),
+    ("tcp-close", Value::NativeFunc(net::tcp_close)),
+    (
+        "string-byte-length",
+        Value::NativeFunc(net::string_byte_length),
+    ),
     ("write-file", Value::NativeFunc(io::write_file)),
     ("json-parse", Value::NativeFunc(json::parse)),
     ("json-stringify", Value::NativeFunc(json::stringify)),
@@ -76,6 +88,26 @@ pub fn install(env: &mut Environment) {
     env.set("read-line".to_string(), Value::NativeFunc(io::read_line));
     env.set("read-stdin".to_string(), Value::NativeFunc(io::read_stdin));
     env.set("read-file".to_string(), Value::NativeFunc(io::read_file));
+    env.set("tcp-listen".to_string(), Value::NativeFunc(net::tcp_listen));
+    env.set(
+        "tcp-local-addr".to_string(),
+        Value::NativeFunc(net::tcp_local_addr),
+    );
+    env.set("tcp-accept".to_string(), Value::NativeFunc(net::tcp_accept));
+    env.set(
+        "tcp-read-line".to_string(),
+        Value::NativeFunc(net::tcp_read_line),
+    );
+    env.set("tcp-write".to_string(), Value::NativeFunc(net::tcp_write));
+    env.set(
+        "tcp-write-line".to_string(),
+        Value::NativeFunc(net::tcp_write_line),
+    );
+    env.set("tcp-close".to_string(), Value::NativeFunc(net::tcp_close));
+    env.set(
+        "string-byte-length".to_string(),
+        Value::NativeFunc(net::string_byte_length),
+    );
     env.set("write-file".to_string(), Value::NativeFunc(io::write_file));
     env.set(
         "file-exists?".to_string(),

@@ -1416,3 +1416,119 @@ fn map_literal_evaluates_all_pairs_once_in_source_order() {
         &["interpreter", "checked-jit", "aot", "aot-release"],
     );
 }
+
+#[test]
+fn tcp_handles_and_errors_match_across_paths() {
+    run_case_in_modes(
+        r#"(let ((listener (tcp-listen "127.0.0.1:0")))
+              (print (string-starts-with? (tcp-local-addr listener) "127.0.0.1:"))
+              (try (tcp-read-line listener) (catch e (print (error? e))))
+              (print (tcp-close listener))
+              (try (tcp-close listener) (catch e (print (error? e))))
+              (try (tcp-accept listener) (catch e (print (error? e)))))
+            (try (tcp-listen "bad") (catch e (print (error? e))))
+            (try (tcp-write 1) (catch e (print (error? e))))
+            (try (string-byte-length 1) (catch e (print (error? e))))
+            (print (string-byte-length "猫!"))"#,
+        "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n4\n",
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn http_server_handles_successive_connections() {
+    use std::net::{SocketAddr, TcpStream};
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../example-lisp/http_server.lisp");
+    for mode in ["jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let mut cmd = if mode == "jit" {
+            let mut cmd = ProcessCommand::new(env!("CARGO_BIN_EXE_dlisp"));
+            cmd.arg(&source);
+            cmd
+        } else {
+            let _ = source_command(&source, mode, &dir);
+            ProcessCommand::new(dir.path().join("probe"))
+        };
+        let mut server = Server(
+            cmd.arg("127.0.0.1:0")
+                .current_dir(dir.path())
+                .env("XDG_STATE_HOME", dir.path())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let stdout = server.0.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(BufReader::new(stdout).lines().next());
+        });
+        let addr: SocketAddr = rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(addr.ip().is_loopback());
+        for (request, status, body) in [
+            ("GET / HTTP/1.1\r\n", "400 Bad Request", "Bad Request"),
+            (
+                "GET /missing HTTP/1.1\r\nhost: localhost\r\n",
+                "404 Not Found",
+                "Not Found",
+            ),
+            (
+                "GET / HTTP/1.1\r\nHost: localhost\r\n",
+                "200 OK",
+                "こんにちは、dlisp!",
+            ),
+        ] {
+            let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            write!(stream, "{request}\r\n").unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            assert_eq!(response, format!("HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()),"{mode}");
+        }
+    }
+}
+
+#[test]
+fn closing_listener_interrupts_pending_accept() {
+    for mode in ["jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("close.lisp");
+        fs::write(
+            &source,
+            r#"
+            (defun wait-client (listener started done)
+              (send started true)
+              (try (tcp-accept listener) (catch e (send done (error? e)))))
+            (defun main ()
+              (let ((listener (tcp-listen "127.0.0.1:0")) (started (chan)) (done (chan)))
+                (spawn wait-client listener started done)
+                (recv started)
+                (sleep 50)
+                (tcp-close listener)
+                (print (recv done))))"#,
+        )
+        .unwrap();
+        source_command(&source, mode, &dir)
+            .current_dir(dir.path())
+            .env("XDG_STATE_HOME", dir.path())
+            .timeout(Duration::from_secs(4))
+            .assert()
+            .success()
+            .stdout("true\n");
+    }
+}
