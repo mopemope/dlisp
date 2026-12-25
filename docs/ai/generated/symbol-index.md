@@ -145,14 +145,14 @@ Registered into the default environment.
 
 `extern "C"` symbols linked by JIT/AOT codegen.
 
-- `dlisp_add` — runtime/src/arith.rs:86
+- `dlisp_add` — runtime/src/arith.rs:87
 - `dlisp_append` — runtime/src/lists.rs:91
 - `dlisp_args` — runtime/src/sys.rs:164
 - `dlisp_atom_deref` — runtime/src/concurrency.rs:352
 - `dlisp_atom_new` — runtime/src/concurrency.rs:337
 - `dlisp_atom_p` — runtime/src/concurrency.rs:392
 - `dlisp_atom_reset` — runtime/src/concurrency.rs:367
-- `dlisp_butlast` — runtime/src/lists.rs:174
+- `dlisp_butlast` — runtime/src/lists.rs:180
 - `dlisp_call_closure` — runtime/src/constructors.rs:119
 - `dlisp_call_user_main` — runtime/src/task.rs:189
 - `dlisp_car` — runtime/src/lists.rs:8
@@ -171,8 +171,8 @@ Registered into the default environment.
 - `dlisp_cwd` — runtime/src/sys.rs:135
 - `dlisp_delete_file` — runtime/src/io.rs:98
 - `dlisp_dissoc` — runtime/src/maps.rs:279
-- `dlisp_div` — runtime/src/arith.rs:107
-- `dlisp_drop` — runtime/src/lists.rs:321
+- `dlisp_div` — runtime/src/arith.rs:108
+- `dlisp_drop` — runtime/src/lists.rs:327
 - `dlisp_eq` — runtime/src/cmp.rs:177
 - `dlisp_error_p` — runtime/src/errors.rs:87
 - `dlisp_error_value` — runtime/src/errors.rs:99
@@ -181,7 +181,7 @@ Registered into the default environment.
 - `dlisp_file_exists` — runtime/src/io.rs:23
 - `dlisp_filter` — runtime/src/higher_order.rs:145
 - `dlisp_find` — runtime/src/higher_order.rs:308
-- `dlisp_flatten` — runtime/src/lists.rs:257
+- `dlisp_flatten` — runtime/src/lists.rs:263
 - `dlisp_for_each` — runtime/src/higher_order.rs:345
 - `dlisp_gc_init` — runtime/src/gc.rs:30
 - `dlisp_gc_malloc` — runtime/src/gc.rs:40
@@ -224,8 +224,8 @@ Registered into the default environment.
 - `dlisp_map_get` — runtime/src/maps.rs:197
 - `dlisp_map_p` — runtime/src/predicates.rs:65
 - `dlisp_merge` — runtime/src/maps.rs:311
-- `dlisp_mod` — runtime/src/arith.rs:114
-- `dlisp_mul` — runtime/src/arith.rs:100
+- `dlisp_mod` — runtime/src/arith.rs:115
+- `dlisp_mul` — runtime/src/arith.rs:101
 - `dlisp_neq` — runtime/src/cmp.rs:247
 - `dlisp_nil_p` — runtime/src/predicates.rs:8
 - `dlisp_number_p` — runtime/src/predicates.rs:26
@@ -235,8 +235,8 @@ Registered into the default environment.
 - `dlisp_read_line` — runtime/src/io.rs:165
 - `dlisp_read_stdin` — runtime/src/io.rs:179
 - `dlisp_reduce` — runtime/src/higher_order.rs:188
-- `dlisp_require_dotimes_count` — runtime/src/arith.rs:73
-- `dlisp_require_number` — runtime/src/arith.rs:60
+- `dlisp_require_dotimes_count` — runtime/src/arith.rs:74
+- `dlisp_require_number` — runtime/src/arith.rs:61
 - `dlisp_reverse` — runtime/src/lists.rs:118
 - `dlisp_script_args` — runtime/src/sys.rs:179
 - `dlisp_select_keys` — runtime/src/maps.rs:334
@@ -263,10 +263,10 @@ Registered into the default environment.
 - `dlisp_string_trim_left` — runtime/src/strings.rs:205
 - `dlisp_string_trim_right` — runtime/src/strings.rs:212
 - `dlisp_string_upper` — runtime/src/strings.rs:170
-- `dlisp_sub` — runtime/src/arith.rs:93
+- `dlisp_sub` — runtime/src/arith.rs:94
 - `dlisp_substring` — runtime/src/strings.rs:32
 - `dlisp_symbol_p` — runtime/src/predicates.rs:44
-- `dlisp_take` — runtime/src/lists.rs:286
+- `dlisp_take` — runtime/src/lists.rs:292
 - `dlisp_take_thrown` — runtime/src/errors.rs:54
 - `dlisp_tcp_accept` — runtime/src/net.rs:211
 - `dlisp_tcp_close` — runtime/src/net.rs:239
@@ -285,7 +285,7 @@ Registered into the default environment.
 - `dlisp_vector_get` — runtime/src/vectors.rs:92
 - `dlisp_vector_p` — runtime/src/predicates.rs:58
 - `dlisp_vector_push` — runtime/src/vectors.rs:32
-- `dlisp_vector_to_list` — runtime/src/lists.rs:235
+- `dlisp_vector_to_list` — runtime/src/lists.rs:241
 - `dlisp_write_file` — runtime/src/io.rs:192
 
 ## Bundled stdlib
