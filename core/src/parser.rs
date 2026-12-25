@@ -80,6 +80,7 @@ pub struct SourceId(Rc<Source>);
 
 #[derive(Debug)]
 struct Source {
+    lines: std::cell::OnceCell<Vec<usize>>,
     name: String,
     text: String,
 }
@@ -93,6 +94,21 @@ impl PartialEq for SourceId {
 impl Eq for SourceId {}
 
 impl SourceId {
+    pub(crate) fn line_column(&self, offset: usize) -> (usize, usize) {
+        // Cache per input, not per display name. Two immutable sources can
+        // have the same path but different UTF-8 boundaries.
+        let lines = self.0.lines.get_or_init(|| {
+            std::iter::once(0)
+                .chain(self.text().match_indices('\n').map(|(i, _)| i + 1))
+                .collect()
+        });
+        let line = lines.partition_point(|&s| s <= offset);
+        (
+            line,
+            self.text()[lines[line - 1]..offset].chars().count() + 1,
+        )
+    }
+
     pub fn name(&self) -> &str {
         &self.0.name
     }
@@ -114,34 +130,43 @@ pub struct LocatedForm {
     pub value: Value,
     pub span: SourceSpan,
     pub(crate) body: Vec<SourceSpan>,
+    pub(crate) syntax: SyntaxSpan,
+}
+
+// Keep child positions separate from Value, whose equality, hashing and
+// quoted representation must not depend on where it was read.
+#[derive(Debug)]
+pub(crate) struct SyntaxSpan {
+    pub span: SimpleSpan,
+    pub children: Vec<SyntaxSpan>,
 }
 
 struct Parsed {
     value: Value,
-    span: SimpleSpan,
-    body: Vec<SimpleSpan>,
+    syntax: SyntaxSpan,
 }
 
 impl Parsed {
     fn plain(value: Value, span: SimpleSpan) -> Self {
         Self {
             value,
-            span,
-            body: Vec::new(),
+            syntax: SyntaxSpan {
+                span,
+                children: Vec::new(),
+            },
         }
     }
 
-    fn list(forms: Vec<Self>, span: SimpleSpan) -> Self {
-        // A literal defun preserves body slots through macro expansion.
-        // Do not infer source locations from structural equality of Values.
-        let body = match forms.first().map(|f| &f.value) {
-            Some(Value::Symbol(s)) if s == "defun" => {
-                forms.iter().skip(3).map(|form| form.span).collect()
-            }
-            _ => Vec::new(),
-        };
-        let value = Value::List(forms.into_iter().map(|form| form.value).collect());
-        Self { value, span, body }
+    fn collection(
+        forms: Vec<Self>,
+        span: SimpleSpan,
+        make: impl FnOnce(Vec<Value>) -> Value,
+    ) -> Self {
+        let (values, children) = forms.into_iter().map(|p| (p.value, p.syntax)).unzip();
+        Self {
+            value: make(values),
+            syntax: SyntaxSpan { span, children },
+        }
     }
 }
 
@@ -217,32 +242,30 @@ fn forms_parser<'src>() -> impl Parser<'src, &'src str, Vec<Parsed>, extra::Err<
         let list = items
             .clone()
             .delimited_by(just('('), just(')'))
-            .map_with(|forms, e| Parsed::list(forms, e.span()));
+            .map_with(|forms, e| Parsed::collection(forms, e.span(), Value::List));
 
-        let values =
-            items.map(|forms| forms.into_iter().map(|form| form.value).collect::<Vec<_>>());
-        let vector = values
+        let vector = items
             .clone()
             .delimited_by(just('['), just(']'))
-            .map(Value::Vector);
+            .map_with(|forms, e| Parsed::collection(forms, e.span(), Value::Vector));
 
-        let map = values
+        let map = items
             .delimited_by(just('{'), just('}'))
-            .try_map(|vec, span| {
-                if vec.len() % 2 != 0 {
+            .try_map(|forms, span| {
+                if forms.len() % 2 != 0 {
                     Err(Rich::custom(
                         span,
                         "Map literal must have even number of elements",
                     ))
                 } else {
-                    // Move parsed subtrees into the map. Cloning here would
-                    // recursively walk a value before the evaluator's depth check.
-                    let mut m = Vec::with_capacity(vec.len() / 2);
-                    let mut items = vec.into_iter();
-                    while let Some(key) = items.next() {
-                        m.push((key, items.next().expect("even map literal length")));
-                    }
-                    Ok(Value::MapLiteral(m))
+                    Ok(Parsed::collection(forms, span, |values| {
+                        let mut m = Vec::with_capacity(values.len() / 2);
+                        let mut items = values.into_iter();
+                        while let Some(key) = items.next() {
+                            m.push((key, items.next().expect("even map literal length")));
+                        }
+                        Value::MapLiteral(m)
+                    }))
                 }
             });
 
@@ -262,7 +285,7 @@ fn forms_parser<'src>() -> impl Parser<'src, &'src str, Vec<Parsed>, extra::Err<
             .map_with(|(name, form): (_, Parsed), e| {
                 // Operand padding may have consumed trailing whitespace/comments.
                 let mut span: SimpleSpan = e.span();
-                span.end = form.span.end;
+                span.end = form.syntax.span.end;
                 Parsed::plain(
                     Value::List(vec![Value::Symbol(name.to_string()), form.value]),
                     span,
@@ -273,7 +296,7 @@ fn forms_parser<'src>() -> impl Parser<'src, &'src str, Vec<Parsed>, extra::Err<
         choice((
             choice((float, int, boolean, nil, string)).map_with(|v, e| Parsed::plain(v, e.span())),
             list,
-            choice((vector, map)).map_with(|v, e| Parsed::plain(v, e.span())),
+            choice((vector, map)),
             reader,
             choice((keyword, symbol)).map_with(|v, e| Parsed::plain(v, e.span())),
         ))
@@ -294,6 +317,7 @@ pub fn parse_with_source<'src>(
     check_source(src)?;
     let forms = forms_parser().parse(src).into_result()?;
     let source_id = SourceId(Rc::new(Source {
+        lines: Default::default(),
         name: name.into(),
         text: src.to_owned(),
     }));
@@ -303,10 +327,13 @@ pub fn parse_with_source<'src>(
     };
     Ok(forms
         .into_iter()
-        .map(|form| LocatedForm {
-            value: form.value,
-            span: locate(form.span),
-            body: form.body.into_iter().map(locate).collect(),
+        .map(|form| {
+            let body = match &form.value {
+                Value::List(items) if matches!(items.first(), Some(Value::Symbol(s)) if s=="defun") =>
+                    form.syntax.children.iter().skip(3).map(|n| locate(n.span)).collect(),
+                _=>Vec::new(),
+            };
+            LocatedForm { value: form.value, span: locate(form.syntax.span), body, syntax: form.syntax }
         })
         .collect())
 }

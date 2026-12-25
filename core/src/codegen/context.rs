@@ -26,6 +26,8 @@ pub struct FunctionTranslationContext<'a, 'func, M: Module> {
     // A thrown sentinel value escapes to the innermost catch block, or out
     // of the current function when the stack is empty.
     pub try_frames: Vec<Block>,
+    pub locations: &'a super::locations::Locations,
+    pub location: Option<super::locations::Location>,
     pub captured_vars: HashMap<String, CapturedVariable>,
     pub env_param: Option<IrValue>,
     pub ptr_type: Type,
@@ -262,7 +264,13 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 let call = self.builder.ins().call(func, &[ptr]);
                 Ok(self.builder.inst_results(call)[0])
             }
-            Value::List(list) => self.compile_list(list),
+            Value::List(list) => {
+                let previous = self.location;
+                self.location = self.locations.get(list).or(previous);
+                let result = self.compile_list(list);
+                self.location = previous;
+                result
+            }
             Value::Vector(_) | Value::Map(_) | Value::MapLiteral(_) => {
                 self.compile_collection(val, Self::compile_expr)
             }
@@ -606,6 +614,13 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 op if crate::codegen::COMPILED_BUILTINS.contains(&op) => {
                     crate::codegen::forms::builtins::compile_builtin(self, op, list)
                 }
+                // Check unsupported direct calls only after resolving lexical
+                // bindings. A parameter or let variable can hold that builtin.
+                op if dlisp_runtime::builtin_values::id(op).is_some()
+                    || crate::forms::defun::is_interpreter_only_special_form(op) =>
+                {
+                    Err(format!("'{op}' has no codegen lowering for a direct call"))
+                }
                 _ => self.compile_function_call(op, list),
             }
         } else {
@@ -647,25 +662,44 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         let catch_block = self.try_frames.last().copied();
         let escape_block = self.builder.create_block();
         let cont_block = self.builder.create_block();
-        match catch_block {
-            Some(target) => {
-                self.builder
-                    .ins()
-                    .brif(is_thrown, target, &[], cont_block, &[]);
-            }
-            None => {
-                self.builder
-                    .ins()
-                    .brif(is_thrown, escape_block, &[], cont_block, &[]);
-                self.builder.switch_to_block(escape_block);
-                self.builder.seal_block(escape_block);
-                self.builder.ins().return_(&[result]);
-            }
+        if let Some(target) = catch_block.filter(|_| self.location.is_none()) {
+            self.builder
+                .ins()
+                .brif(is_thrown, target, &[], cont_block, &[]);
+        } else {
+            self.builder
+                .ins()
+                .brif(is_thrown, escape_block, &[], cont_block, &[]);
+            self.builder.switch_to_block(escape_block);
+            self.builder.seal_block(escape_block);
+            self.propagate_throw(result);
         }
 
         self.builder.switch_to_block(cont_block);
         self.builder.seal_block(cont_block);
         Ok(result)
+    }
+
+    pub(crate) fn propagate_throw(&mut self, sentinel: IrValue) {
+        if let Some(site) = self.location {
+            let data = self
+                .module
+                .declare_data_in_func(site.file, self.builder.func);
+            let path = self.builder.ins().symbol_value(self.ptr_type, data);
+            let [line, column, start, end] = [site.line, site.column, site.start, site.end]
+                .map(|v| self.builder.ins().iconst(types::I64, v as i64));
+            let record = self
+                .module
+                .declare_func_in_func(self.builtins.funcs.dlisp_record_location, self.builder.func);
+            self.builder
+                .ins()
+                .call(record, &[path, line, column, start, end]);
+        }
+        if let Some(&target) = self.try_frames.last() {
+            self.builder.ins().jump(target, &[]);
+        } else {
+            self.builder.ins().return_(&[sentinel]);
+        }
     }
 
     fn throw_sentinel(&mut self) -> Result<IrValue, String> {
@@ -782,8 +816,6 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                     self.assign_symbol(name, function)?;
                     Ok(function)
                 }
-                "defvar" => self.compile_defvar(list),
-                "setq" => self.compile_setq(list),
                 _ => self.compile_expr(expr),
             };
         }

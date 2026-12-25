@@ -276,7 +276,8 @@ impl Analysis<'_> {
                         }
                         // These native values have a lossless JIT representation.
                         Some(Value::NativeFunc(_))
-                            if dlisp_runtime::builtin_values::id(name).is_some() =>
+                            if matches!(name.as_str(), "json-parse" | "json-stringify")
+                                || dlisp_runtime::builtin_values::id(name).is_some() =>
                         {
                             ClosureInfo::default()
                         }

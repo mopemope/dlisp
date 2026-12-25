@@ -101,52 +101,10 @@ pub fn format_str(
             _ => return Err("format first argument must be a string".to_string()),
         };
 
-        let format_args = &args[1..];
-        let mut result = String::new();
-        let mut arg_idx = 0;
-        let chars: Vec<char> = fmt.chars().collect();
-        let len = chars.len();
-        let mut i = 0;
-
-        while i < len {
-            if chars[i] == '{' {
-                if i + 1 < len && chars[i + 1] == '{' {
-                    // Escaped `{{` → literal `{`
-                    result.push('{');
-                    i += 2;
-                } else if i + 1 < len && chars[i + 1] == '}' {
-                    // `{}` → substitute next argument
-                    if arg_idx >= format_args.len() {
-                        return Err(format!(
-                            "format: not enough arguments for placeholder #{} (have {} args)",
-                            arg_idx + 1,
-                            format_args.len()
-                        ));
-                    }
-                    result.push_str(&format!("{}", format_args[arg_idx]));
-                    arg_idx += 1;
-                    i += 2;
-                } else {
-                    // Unmatched `{` — just output it literally
-                    result.push('{');
-                    i += 1;
-                }
-            } else if chars[i] == '}' {
-                if i + 1 < len && chars[i + 1] == '}' {
-                    // Escaped `}}` → literal `}`
-                    result.push('}');
-                    i += 2;
-                } else {
-                    // Unmatched `}` — just output it literally
-                    result.push('}');
-                    i += 1;
-                }
-            } else {
-                result.push(chars[i]);
-                i += 1;
-            }
-        }
-
+        let result =
+            dlisp_runtime::builtin_values::extra::interpolate(&fmt, args.len() - 1, |i| {
+                args[i + 1].to_string()
+            })?;
         Ok(Value::String(result))
     })
 }

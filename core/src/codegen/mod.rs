@@ -1,6 +1,7 @@
 pub mod builtins;
 pub mod context;
 pub mod forms;
+mod locations;
 
 use crate::ast::Value;
 use context::{Builtins, FunctionTranslationContext};
@@ -186,6 +187,7 @@ pub struct FunctionMetadata {
 }
 
 pub struct CodeGen {
+    pub(crate) locations: locations::Locations,
     /// The function builder context, which is reused across multiple
     /// function compilations.
     pub builder_context: FunctionBuilderContext,
@@ -207,6 +209,7 @@ pub struct CodeGen {
 impl Default for CodeGen {
     fn default() -> Self {
         Self {
+            locations: Default::default(),
             builder_context: FunctionBuilderContext::new(),
             ctx: codegen::Context::new(),
             data_ctx: DataDescription::new(),
@@ -388,6 +391,8 @@ impl CodeGen {
                 closure_scope_ids: Vec::new(),
                 loop_frames: Vec::new(),
                 try_frames: Vec::new(),
+                locations: &self.locations,
+                location: None,
                 captured_vars: HashMap::new(),
                 env_param: Some(env_param),
                 ptr_type: int,
@@ -485,6 +490,8 @@ impl CodeGen {
             closure_scope_ids: Vec::new(),
             loop_frames: Vec::new(),
             try_frames: Vec::new(),
+            locations: &self.locations,
+            location: None,
             captured_vars: HashMap::new(),
             env_param: Some(env_param),
             ptr_type: int,

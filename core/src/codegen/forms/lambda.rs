@@ -57,7 +57,8 @@ pub fn compile_lambda<M: Module>(
         // it distinct from a captured local for conditional defvar checks.
         !ctx.resolves_to_global(name)
             && (ctx.is_variable_bound(name)
-                || !crate::codegen::COMPILED_BUILTINS.contains(&name.as_str()))
+                || (!crate::codegen::COMPILED_BUILTINS.contains(&name.as_str())
+                    && dlisp_runtime::builtin_values::id(name).is_none()))
     });
 
     // 2. Allocate Environment
@@ -129,6 +130,8 @@ pub fn compile_lambda<M: Module>(
                 closure_scope_ids: Vec::new(),
                 loop_frames: Vec::new(),
                 try_frames: Vec::new(),
+                locations: ctx.locations,
+                location: ctx.location,
                 captured_vars: captures,
                 env_param: Some(env_param),
                 ptr_type: int,

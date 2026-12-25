@@ -115,6 +115,8 @@ fn test_add_lambda_jit() {
         closure_scope_ids: Vec::new(),
         loop_frames: Vec::new(),
         try_frames: Vec::new(),
+        locations: &Default::default(),
+        location: None,
         captured_vars: HashMap::new(),
         env_param: None,
         ptr_type: int,
@@ -182,4 +184,15 @@ extern "C" fn dummy_make_nil() -> *mut u64 {
 }
 extern "C" fn dummy_make_closure(_env: *mut u64, _func_ptr: *const u8) -> *mut u64 {
     dummy_malloc(16) as *mut u64
+}
+
+#[tokio::test]
+async fn compiler_distinguishes_different_sources_with_the_same_name() {
+    use dlisp_core::parser::parse_with_source;
+    let mut forms = parse_with_source("same.lisp", " \n(print 0)").unwrap();
+    forms.extend(parse_with_source("same.lisp", ";日本\n(throw :oops)").unwrap());
+    dlisp_core::compiler::AOTCompiler::new()
+        .compile_located(forms, std::path::Path::new("."))
+        .await
+        .unwrap();
 }

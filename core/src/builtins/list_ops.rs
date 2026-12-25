@@ -139,27 +139,18 @@ pub fn sort(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
             return Err("sort requires exactly 1 argument".to_string());
         }
 
-        let do_sort = |mut items: Vec<Value>| -> Result<Vec<Value>, String> {
-            items.sort_by(|a, b| {
-                match (a, b) {
-                    (Value::Integer(x), Value::Integer(y)) => x.cmp(y),
-                    (Value::Float(x), Value::Float(y)) => {
-                        x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal)
-                    }
-                    (Value::Integer(x), Value::Float(y)) => (*x as f64)
-                        .partial_cmp(y)
-                        .unwrap_or(std::cmp::Ordering::Equal),
-                    (Value::Float(x), Value::Integer(y)) => x
-                        .partial_cmp(&(*y as f64))
-                        .unwrap_or(std::cmp::Ordering::Equal),
-                    (Value::String(x), Value::String(y)) => x.cmp(y),
-                    // If types are different or not comparable correctly, fallback to comparing formatted strings
-                    _ => format!("{}", a).cmp(&format!("{}", b)),
-                }
-            });
-            Ok(items)
+        use dlisp_runtime::higher_order::{SortKey, sort_values};
+        let do_sort = |items| {
+            sort_values(
+                items,
+                |v| match v {
+                    Value::Integer(i) => Some(SortKey::Integer(*i)),
+                    Value::Float(f) => Some(SortKey::Float(*f)),
+                    _ => None,
+                },
+                Value::to_string,
+            )
         };
-
         match &args[0] {
             Value::List(l) => Ok(Value::List(do_sort(l.clone())?)),
             Value::Vector(v) => Ok(Value::Vector(do_sort(v.clone())?)),

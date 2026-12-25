@@ -25,8 +25,11 @@ pub fn compile_spawn<M: Module>(
             if index == 0
                 && let Value::Symbol(name) = expr
                 && !ctx.is_variable_bound(name)
+                && (crate::codegen::COMPILED_BUILTINS.contains(&name.as_str())
+                    || dlisp_runtime::builtin_values::id(name).is_none())
             {
-                // Keep direct calls to named functions and builtins.
+                // Keep named calls when supported. Other builtins must
+                // travel into the worker as values, just like local callees.
                 thunk_body.push(expr.clone());
                 continue;
             }

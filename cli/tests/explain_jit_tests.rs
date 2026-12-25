@@ -514,3 +514,66 @@ fn jit_recv_distinguishes_local_names_from_calls_in_initializers() {
         "{stderr}"
     );
 }
+
+#[test]
+fn jit_recv_passed_as_a_callback_yields_before_side_effects() {
+    let dir = TempDir::new().unwrap();
+    for (body, callback) in [
+        ("(f ch)", "recv"),
+        ("(let ((r (get f :next))) (r ch))", "{:next recv}"),
+        ("(let ((r (nth f 0))) (r ch))", "[recv]"),
+    ] {
+        let program = format!(
+            "(defun wait-via (f ch) (print :once) {body})
+            (let ((ch (chan))) (spawn (lambda () (send ch 42)))
+                (print (wait-via {callback} ch)))"
+        );
+        let output = run(&dir, &program, &["--explain-jit"], &[]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b":once\n42\n");
+        let log = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            log.contains(
+                "JIT wait-via: compiled (interpreter boundary: blocking recv with local tasks)"
+            ),
+            "{log}"
+        );
+    }
+}
+
+#[test]
+fn builtin_values_including_json_return_without_a_closure_fallback() {
+    let dir = TempDir::new().unwrap();
+    let output = run(
+        &dir,
+        "(defun values () [abs json-parse json-stringify]) (print (count (values)))",
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"3\n");
+    assert_eq!(output.stderr, b"JIT values: compiled\n");
+}
+
+#[test]
+fn jit_receive_callback_from_a_mutable_handle_does_not_block_local_peers() {
+    for (read, init) in [
+        ("(deref handle)", "(atom recv)"),
+        (
+            "(try-recv handle)",
+            "(let ((box (chan))) (send box recv) box)",
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let program = format!(
+            "(defun wait-via (handle ch) (let ((f {read})) (f ch)))
+            (let ((ch (chan)) (handle {init})) (spawn (lambda () (send ch 42)))
+                (print (wait-via handle ch)))"
+        );
+        let output = run(&dir, &program, &["--explain-jit"], &[]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"42\n");
+        let log = String::from_utf8(output.stderr).unwrap();
+        assert!(log.contains("JIT wait-via: compiled (interpreter boundary: mutable callback source with local tasks)"),"{log}");
+    }
+}

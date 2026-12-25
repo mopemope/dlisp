@@ -450,6 +450,7 @@ fn compile_unary<M: Module>(
         op,
         "sleep"
             | "recv"
+            | "empty?"
             | "reverse"
             | "last"
             | "butlast"
