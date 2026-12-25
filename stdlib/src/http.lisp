@@ -391,7 +391,7 @@
 
 (defun http-configure (listener mode options)
   (unless (map? options) (throw "expected HTTP options map"))
-  (let ((defaults (hash-map :connections 4 :workers 8 :stream-path ""
+  (let ((defaults (hash-map :connections 4 :workers 8 :native-workers 0 :stream-path ""
                             :io-timeout-ms 5000 :handshake-timeout-ms 5000
                             :idle-timeout-ms 10000 :stream-timeout-ms 10000
                             :shutdown-timeout-ms 10000 :request-timeout-ms 0)))
@@ -407,7 +407,7 @@
         (http-setting settings :io-timeout-ms) (http-setting settings :handshake-timeout-ms)
         (http-setting settings :idle-timeout-ms) (http-setting settings :stream-timeout-ms)
         (http-setting settings :shutdown-timeout-ms) (get settings :stream-path 0)
-        (get settings :request-timeout-ms -1)))))
+        (get settings :request-timeout-ms -1) (http-setting options :native-workers)))))
 
 (defun http-reconfigure (listener options)
   (http-configure listener "update" options))

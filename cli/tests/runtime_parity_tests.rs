@@ -801,6 +801,33 @@ fn script_io_stdin_errors_are_catchable_and_consumed_once() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn script_io_atomic_replacement_outside_requests() {
+    for mode in ["interpreter", "jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("target");
+        fs::write(&target, "old").unwrap();
+        let original = fs::File::open(&target).unwrap();
+        std::os::unix::fs::symlink(&target, dir.path().join("alias")).unwrap();
+        program_command(
+            r#"(print (write-file "target" "new"))
+               (try (write-file "alias" "wrong") (catch e (print (error? e))))
+               (print (read-file "target"))"#,
+            mode,
+            &dir,
+        )
+        .current_dir(dir.path())
+        .timeout(Duration::from_secs(10))
+        .assert()
+        .success()
+        .stdout("true\ntrue\nnew\n")
+        .stderr("");
+        assert_eq!(std::io::read_to_string(original).unwrap(), "old", "{mode}");
+        assert_eq!(fs::read_to_string(target).unwrap(), "new", "{mode}");
+    }
+}
+
 #[test]
 fn script_io_write_errors_stop_later_side_effects() {
     let body = r#"
@@ -1515,6 +1542,8 @@ fn with_server_args(
         };
         let mut server = Server(
             cmd.args(flags)
+                // The server fixtures exercise the default process budget.
+                .env_remove("DLISP_NATIVE_WORKERS")
                 .arg("127.0.0.1:0")
                 .args(tls_files)
                 .current_dir(dir.path())

@@ -54,6 +54,7 @@ struct State {
 }
 
 pub(crate) struct Server {
+    pub native: Arc<crate::native::Budget>,
     state: Mutex<State>,
     changed: Condvar,
     phase: watch::Sender<Phase>,
@@ -70,6 +71,7 @@ pub(crate) struct Peer {
 impl Server {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
+            native: Arc::new(crate::native::Budget::new()),
             state: Mutex::default(),
             changed: Condvar::new(),
             phase: watch::channel(Phase::Running).0,
@@ -81,7 +83,7 @@ impl Server {
         if values.contains(&0) {
             return Err("expected positive timeouts".into());
         }
-        self.configure_service(true, [0; 2], values, -1, None)
+        self.configure_service(true, [0; 2], values, -1, 0, None)
     }
 
     // Zero means absent in a partial update. Validate the entire patch
@@ -92,8 +94,12 @@ impl Server {
         limits: [i64; 2],
         values: [i64; 5],
         request_ms: i64,
+        native: i64,
         path: Option<&str>,
     ) -> Result<(), String> {
+        if !(0..=crate::native::process_limit()? as i64).contains(&native) {
+            return Err("native-workers exceeds process limit".into());
+        }
         if !(-1..=86_400_000).contains(&request_ms)
             || !limits.iter().all(|v| (0..=224).contains(v))
             || !values.iter().all(|v| (0..=86_400_000).contains(v))
@@ -112,6 +118,9 @@ impl Server {
         }
         if start && path.is_some() && limits.contains(&0) {
             return Err("expected positive HTTP limits".into());
+        }
+        if native != 0 {
+            self.native.resize(native as usize);
         }
         state.configured = true;
         for (limit, n) in state.limits.iter_mut().zip(limits) {
@@ -401,11 +410,11 @@ mod tests {
     fn handshake_snapshots_deadline_before_scheduling() {
         let server = Server::new();
         server
-            .configure_service(true, [1; 2], [5; 5], -1, Some(""))
+            .configure_service(true, [1; 2], [5; 5], -1, 0, Some(""))
             .unwrap();
         let work = server.handshake(std::future::pending::<()>());
         server
-            .configure_service(false, [0; 2], [0, 5000, 0, 0, 0], -1, None)
+            .configure_service(false, [0; 2], [0, 5000, 0, 0, 0], -1, 0, None)
             .unwrap();
         tokio::runtime::Builder::new_current_thread()
             .enable_time()
@@ -423,7 +432,7 @@ mod tests {
     fn grow_reuse_and_reject_partial_updates() {
         let server = Server::new();
         server
-            .configure_service(true, [224; 2], [500; 5], -1, Some("/"))
+            .configure_service(true, [224; 2], [500; 5], -1, 0, Some("/"))
             .unwrap();
         for _ in 0..224 {
             assert_eq!(server.pool("claim-client").unwrap(), Some(1));
@@ -431,14 +440,14 @@ mod tests {
         }
         assert!(
             server
-                .configure_service(false, [1, 0], [86_400_001; 5], -1, Some("/bad"))
+                .configure_service(false, [1, 0], [86_400_001; 5], -1, 0, Some("/bad"))
                 .is_err()
         );
         assert_eq!(server.state.lock().unwrap().limits, [224; 2]);
         assert_eq!(server.timeouts().idle, Duration::from_millis(500));
         assert_eq!(&*server.path(&"".into()), "/");
         server
-            .configure_service(false, [1, 1], [0; 5], -1, None)
+            .configure_service(false, [1, 1], [0; 5], -1, 0, None)
             .unwrap();
         for _ in 0..224 {
             server.pool("release-client").unwrap();

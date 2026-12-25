@@ -313,9 +313,10 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                 extra @ ..,
             ],
         ) => {
-            let request_ms = match extra {
-                [] => -1,
-                [Int(ms)] => *ms,
+            let (request_ms, native) = match extra {
+                [] => (-1, 0),
+                [Int(ms)] => (*ms, 0),
+                [Int(ms), Int(limit)] => (*ms, *limit),
                 _ => return Err("invalid request timeout".into()),
             };
             let start = match mode.as_str() {
@@ -335,6 +336,7 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                 [*connections, *workers],
                 [*io, *handshake, *idle, *stream, *grace],
                 request_ms,
+                native,
                 path,
             )?;
             if start {
