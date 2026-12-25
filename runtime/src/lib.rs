@@ -65,8 +65,8 @@ pub use gc::{
 };
 pub use gc::{dlisp_gc_init, dlisp_gc_malloc};
 pub use higher_order::{
-    dlisp_every, dlisp_filter, dlisp_find, dlisp_for_each, dlisp_map, dlisp_map_indexed,
-    dlisp_reduce, dlisp_some,
+    dlisp_apply, dlisp_every, dlisp_filter, dlisp_find, dlisp_for_each, dlisp_map,
+    dlisp_map_indexed, dlisp_reduce, dlisp_some, dlisp_sort_by,
 };
 pub use http_cancel::dlisp_loop_checkpoint;
 pub use io::{dlisp_read_file, dlisp_read_line, dlisp_read_stdin, dlisp_write_file};

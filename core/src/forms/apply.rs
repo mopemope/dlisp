@@ -23,18 +23,24 @@ pub async fn apply_form(
     let mut eval_args = Vec::with_capacity(args.len() - 1);
 
     // For apply, all but the last argument are evaluated and pushed verbatim.
-    // The last argument is evaluated and MUST be a list, whose elements are then appended.
+    // The final sequence is spread without re-evaluating its elements.
     for arg in args.iter().take(args.len() - 1).skip(1) {
         eval_args.push(interpreter.eval(arg.clone(), env).await?);
     }
 
     let last_arg = interpreter.eval(args[args.len() - 1].clone(), env).await?;
+    // Compiled apply first traverses the evaluated call, then its spread tail.
+    if args.len() >= 256 {
+        dlisp_runtime::http_cancel::check()?;
+    }
     match last_arg {
-        Value::List(l) => {
-            eval_args.extend(l);
-        }
-        Value::Vector(v) => {
-            eval_args.extend(v);
+        Value::List(items) | Value::Vector(items) => {
+            let mut ticks = eval_args.len() as u8;
+            eval_args.reserve(items.len());
+            for item in items {
+                dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
+                eval_args.push(item);
+            }
         }
         Value::Nil => {}
         _ => {

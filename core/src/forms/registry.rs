@@ -396,6 +396,23 @@ impl SpecialForm for MapIndexedForm {
     }
 }
 
+/// Special form: `(sort-by f coll)` sorts by cached keys.
+pub struct SortByForm;
+impl SpecialForm for SortByForm {
+    fn call<'a>(
+        &self,
+        interpreter: &'a mut Interpreter,
+        args: &'a [Value],
+        env: &'a mut Rc<RefCell<Environment>>,
+    ) -> LocalBoxFuture<'a, Result<Option<Value>, EvalFailure>> {
+        Box::pin(crate::forms::higher_order::sort_by_form(
+            interpreter,
+            args,
+            env,
+        ))
+    }
+}
+
 /// Special form: `(eval expr)` parses and evaluates at runtime.
 pub struct EvalForm;
 impl SpecialForm for EvalForm {
@@ -616,6 +633,7 @@ pub fn standard_registry() -> FormRegistry {
     reg.register("find", FindForm);
     reg.register("for-each", ForEachForm);
     reg.register("map-indexed", MapIndexedForm);
+    reg.register("sort-by", SortByForm);
     reg.register("update", UpdateForm);
     reg.register("map-keys", MapKeysForm);
     reg.register("map-vals", MapValsForm);

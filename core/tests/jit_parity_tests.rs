@@ -931,18 +931,22 @@ async fn test_jit_hof_catch_does_not_poison_later_throws() {
 /// Evaluates `code` and asserts that `fn_name` was JIT-compiled by the
 /// eager `defun` gate, so a silent interpreter fallback cannot fake a pass.
 async fn eval_code_compiled(code: &str, fn_name: &str) -> Value {
+    eval_code_with_compiled_functions(code, &[fn_name]).await
+}
+
+async fn eval_code_with_compiled_functions(code: &str, names: &[&str]) -> Value {
     let mut env = default_env();
     let mut interpreter = Interpreter::new();
     let mut last_val = Value::Nil;
     for val in parse(code).unwrap() {
         last_val = interpreter.eval(val, &mut env).await.unwrap();
     }
-    let function = env.borrow().get(fn_name).expect("function must exist");
-    match function {
-        Value::UserFunc { jit_code, .. } => {
-            assert!(jit_code.is_some(), "{fn_name} must be JIT-compiled");
-        }
-        other => panic!("{fn_name} is not a UserFunc: {other:?}"),
+    for &fn_name in names {
+        let function = env.borrow().get(fn_name).expect("function must exist");
+        let Value::UserFunc { jit_code, .. } = function else {
+            panic!("{fn_name} is not a UserFunc: {function:?}");
+        };
+        assert!(jit_code.is_some(), "{fn_name} must be JIT-compiled");
     }
     last_val
 }
@@ -1519,4 +1523,79 @@ async fn collection_callback_factories_preserve_thrown_functions() {
     )
     .await;
     assert_eq!(value, parse("[7 8]").unwrap().remove(0));
+}
+
+#[tokio::test]
+async fn agent_tools_compile_and_preserve_escaping_callbacks() {
+    let mut interpreter = Interpreter::new();
+    let mut env = default_env();
+    for form in parse(r#"(require "core")
+        (defun spread (f xs) (apply f xs))
+        (defun ordered (xs) (sort-by count xs))
+        (defun make () (apply (lambda (x) (lambda () x)) [7]))
+        (defun caught () (try (apply (lambda (x) (throw x)) [(lambda () 8)]) (catch e (error-value e))))
+        (defun stored () (let ((g nil)) (apply (lambda (x y) (setq g y)) [0 (lambda () 9)]) g))"#).unwrap() {
+        interpreter.eval(form, &mut env).await.unwrap();
+    }
+    for name in ["spread", "ordered", "mapcat", "reduce-kv", "error-data"] {
+        assert!(
+            matches!(
+                env.borrow().get(name),
+                Some(Value::UserFunc {
+                    jit_code: Some(_),
+                    ..
+                })
+            ),
+            "{name}"
+        );
+    }
+    let expr = parse("(let ((f (make)) (g (caught)) (h (stored))) [(spread + [2 3]) (f) (g) (h)])")
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        interpreter.eval(expr, &mut env).await.unwrap(),
+        parse("[5 7 8 9]").unwrap().remove(0)
+    );
+}
+
+#[tokio::test]
+async fn agent_apply_preserves_writes_through_forwarded_functions() {
+    for args in [
+        "[(lambda () (setq g (lambda () 9)))]",
+        "(lambda () (setq g (lambda () 9))) nil",
+    ] {
+        let code = format!(
+            "(defun invoke (f) (f))
+            (defun make (counter) (let ((g nil))
+                (reset! counter (+ 1 (deref counter)))
+                (apply invoke {args}) g))
+            (let* ((counter (atom 0)) (h (make counter))) [(h) (deref counter)])"
+        );
+        let value = eval_code_with_compiled_functions(&code, &["invoke", "make"]).await;
+        assert_eq!(value, parse("[9 1]").unwrap().remove(0));
+    }
+}
+
+#[tokio::test]
+async fn agent_apply_forwards_a_callback_and_value_in_one_rest_argument() {
+    let value = eval_code_with_compiled_functions(
+        "(defun invoke (&rest xs) (let ((f (first xs))) (f (nth xs 1))))
+        (defun make () (let ((g nil)) (apply invoke [(lambda (x) (setq g x)) (lambda () 9)]) g))
+        (let ((h (make))) (h))",
+        &["invoke", "make"],
+    )
+    .await;
+    assert_eq!(value, Value::Integer(9));
+}
+
+#[tokio::test]
+async fn agent_apply_fixed_callback_can_store_a_callee_created_closure() {
+    let value = eval_code_with_compiled_functions(
+        "(defun invoke (f) (try (f (lambda () 9)) (catch e nil)))
+        (defun make () (let ((g nil)) (apply invoke (lambda (x) (setq g x)) nil) g))
+        (let ((h (make))) (h))",
+        &["invoke", "make"],
+    )
+    .await;
+    assert_eq!(value, Value::Integer(9));
 }

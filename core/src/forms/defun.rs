@@ -37,6 +37,8 @@ pub(crate) fn is_codegen_special_form(name: &str) -> bool {
             | "throw"
             | "map"
             | "map-indexed"
+            | "apply"
+            | "sort-by"
             | "update"
             | "map-keys"
             | "map-vals"
@@ -59,7 +61,7 @@ pub(crate) fn is_codegen_special_form(name: &str) -> bool {
 pub(crate) fn is_interpreter_only_special_form(name: &str) -> bool {
     matches!(
         name,
-        "eval" | "apply" | "macroexpand" | "load" | "require" | "import" | "export" | "defmacro"
+        "eval" | "macroexpand" | "load" | "require" | "import" | "export" | "defmacro"
     )
 }
 

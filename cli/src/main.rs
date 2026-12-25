@@ -1,6 +1,7 @@
 mod check;
 mod compile;
 mod config;
+mod diagnostics;
 mod format;
 mod repl;
 mod test_runner;
@@ -15,10 +16,9 @@ use config::setup_logging;
 use dlisp_core::builtins::sys::init_script_args;
 use dlisp_core::forms::require::normalize_source_dir;
 use dlisp_core::interpreter::{default_env, Interpreter};
-use dlisp_core::parser::diagnostics::parse_located_with_diagnostics;
+use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::{env, fs};
 use tracing::info;
 
 #[derive(Parser, Debug)]
@@ -28,7 +28,7 @@ use tracing::info;
     group(clap::ArgGroup::new("formatting")
         .args(["fmt", "fmt_check"])
         .conflicts_with_all(["file", "check", "format", "test", "explain_jit"])),
-    override_usage = "dlisp [--explain-jit] [FILE [[--] ARG...]]\n       dlisp --check FILE [--modules] [--format text|json]\n       dlisp --fmt FILE\n       dlisp --fmt-check FILE\n       dlisp --test FILE\n       dlisp <COMMAND>"
+    override_usage = "dlisp [--explain-jit] [FILE [[--] ARG...]]\n       dlisp --api [NAME]\n       dlisp --check FILE [--modules] [--format text|json]\n       dlisp --fmt FILE\n       dlisp --fmt-check FILE\n       dlisp --test FILE\n       dlisp <COMMAND>"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -37,6 +37,11 @@ struct Cli {
     /// Optional script file to execute if no subcommand is given
     #[arg(required = false)]
     file: Option<PathBuf>,
+
+    /// Print all public language entries or a single named entry as JSON
+    #[arg(long, value_name="NAME", num_args=0..=1,
+        conflicts_with_all=["file","check","test","fmt","fmt_check","explain_jit"])]
+    api: Option<Option<String>>,
 
     /// Parse one UTF-8 file without executing it
     #[arg(long, value_name = "FILE", conflicts_with_all = ["file", "explain_jit"])]
@@ -114,6 +119,19 @@ fn parse_cli() -> (Cli, Vec<OsString>) {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     let (args, script_args) = parse_cli();
+    if let Some(filter) = args.api {
+        let entries = dlisp_core::api::catalog();
+        let functions: Vec<_> = entries
+            .into_values()
+            .filter(|item| filter.as_ref().is_none_or(|s| item["name"] == s.as_str()))
+            .collect();
+        let missing = functions.is_empty();
+        println!("{}", serde_json::json!({"version":1,"functions":functions}));
+        if missing {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if let Some(file) = args.fmt.as_ref().or(args.fmt_check.as_ref()) {
         let status = format::run(file, args.fmt_check.is_some()).unwrap_or_else(|error| {
             eprintln!("{error}");
@@ -148,7 +166,19 @@ async fn main() -> anyhow::Result<()> {
                 optimize,
                 release,
             } => {
-                compile::compile_file(file, output, optimize, release).await?;
+                compile::compile_file(file.clone(), output, optimize, release)
+                    .await
+                    .inspect_err(|error| {
+                        if diagnostics::enabled() {
+                            diagnostics::fail(
+                                &file.to_string_lossy(),
+                                "compile_error",
+                                "compile",
+                                &error.to_string(),
+                                None,
+                            );
+                        }
+                    })?;
             }
         }
         return Ok(());
@@ -161,14 +191,14 @@ async fn main() -> anyhow::Result<()> {
         .run_until(async move {
             if let Some(file) = args.file {
                 init_script_args(script_args);
-                let content = fs::read_to_string(&file)?;
+                let content = diagnostics::read(&file)?;
                 let mut env = default_env();
                 if let Some(parent) = file.parent() {
                     env.borrow_mut()
                         .push_source_dir(normalize_source_dir(parent));
                 }
                 let mut interpreter = Interpreter::new();
-                match parse_located_with_diagnostics(file.display(), &content) {
+                match diagnostics::parse(&file, &content) {
                     Ok(vals) => {
                         let report_jit = args.explain_jit.then(|| interpreter.explain_script_jit());
                         let explain = || {
@@ -178,6 +208,12 @@ async fn main() -> anyhow::Result<()> {
                         };
                         for val in vals {
                             if let Err(e) = interpreter.eval_located(val, &mut env).await {
+                                diagnostics::runtime(
+                                    &file,
+                                    &e,
+                                    interpreter.last_error.as_ref(),
+                                    "eval",
+                                );
                                 eprintln!(
                                     "{}",
                                     e.diagnostic("Error", interpreter.last_error.as_ref())
@@ -188,6 +224,12 @@ async fn main() -> anyhow::Result<()> {
                         }
 
                         if let Err(e) = interpreter.run_main(&mut env).await {
+                            diagnostics::runtime(
+                                &file,
+                                &e,
+                                interpreter.last_error.as_ref(),
+                                "main",
+                            );
                             eprintln!(
                                 "{}",
                                 e.diagnostic("Error in main", interpreter.last_error.as_ref())

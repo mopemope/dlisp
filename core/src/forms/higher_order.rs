@@ -496,3 +496,51 @@ pub fn map_vals_form<'a>(
         }
     })
 }
+
+pub async fn sort_by_form(
+    interpreter: &mut Interpreter,
+    args: &[Value],
+    env: &mut Rc<RefCell<Environment>>,
+) -> Result<Option<Value>, EvalFailure> {
+    use dlisp_runtime::higher_order::{SORT_KEY_ERROR, SortKey, sort_keyed};
+    let [key_fn, source] = args else {
+        return Err(EvalFailure::message("sort-by requires exactly 2 arguments"));
+    };
+    let func = interpreter.eval(key_fn.clone(), env).await?;
+    let input = interpreter.eval(source.clone(), env).await?;
+    let vector = matches!(input, Value::Vector(_));
+    let values = match input {
+        Value::Nil => return Ok(Some(Value::Nil)),
+        Value::List(xs) | Value::Vector(xs) => xs,
+        other => {
+            return Err(format!(
+                "sort-by expects a list or vector as the second argument, got: {other}"
+            )
+            .into());
+        }
+    };
+    check_input(values.len())?;
+    let mut keyed = Vec::with_capacity(values.len());
+    let mut ticks = 0;
+    for item in values {
+        dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
+        let key = match interpreter
+            .apply(func.clone(), vec![item.clone()], env)
+            .await?
+        {
+            Value::Integer(i) => SortKey::Integer(i),
+            Value::Float(f) => SortKey::Float(f),
+            Value::String(s) => SortKey::Text(s),
+            _ => return Err(EvalFailure::message(SORT_KEY_ERROR)),
+        };
+        keyed.push((key, item));
+    }
+    sort_keyed(&mut keyed).map_err(EvalFailure::message)?;
+    check_input(keyed.len())?;
+    let sorted = keyed.into_iter().map(|(_, value)| value).collect();
+    Ok(Some(if vector {
+        Value::Vector(sorted)
+    } else {
+        Value::List(sorted)
+    }))
+}

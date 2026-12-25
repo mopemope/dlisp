@@ -160,6 +160,17 @@ pub fn compile_builtin<M: Module>(
             ctx.builtins.funcs.dlisp_map_vals,
         ),
         "update" => compile_update(ctx, list),
+        "apply" => {
+            // The evaluator checks the form before evaluating even the callee.
+            let list = if list.len() < 3 { &list[..1] } else { list };
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_apply)
+        }
+        "sort-by" => compile_binary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_sort_by,
+        ),
         "zip" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_zip),
         "map" => {
             compile_binary_builtin_with_throw_escape(ctx, op, list, ctx.builtins.funcs.dlisp_map)

@@ -3395,3 +3395,105 @@ fn collection_comparisons_stop_at_thrown_arguments() {
         &["interpreter", "checked-jit", "aot", "aot-release"],
     );
 }
+
+#[test]
+fn agent_apply_and_sort_by() {
+    run_case_in_modes(
+        r#"(print [(apply + 1 [2 3]) (apply list nil) (apply vector 1 '(2 3))])
+           (print (apply (lambda (a &rest more) [a more]) 1 [2 3]))
+           (print (apply (progn (print :fn) +) (progn (print :first) 1) (progn (print :last) [2])))
+           (print (try (apply + 3) (catch e (error-value e))))
+           (print (try (apply (lambda (x) x) []) (catch e (error-value e))))
+           (print (try (apply nil []) (catch e (error? e))))
+           (print (try (apply + (throw :stop) (print :never)) (catch e (error-value e))))
+           (print (try (apply (lambda (x) (throw x)) [42]) (catch e (error-value e))))
+           (print (sort-by (lambda (x) (print x) (count x)) ["bc" "a" "xy"]))
+           (print (sort-by string-lower '("Z" "b" "A")))
+           (print (sort-by (lambda (x) x) [3 1.5 -1 1]))
+           (print [(sort-by nil nil) (sort-by nil []) (sort-by nil (list))])
+           (print (try (sort-by (lambda (x) (throw x)) [8]) (catch e (error-value e))))
+           (print (try (sort-by (lambda (x) x) [1 "s"]) (catch e (error? e))))"#,
+        concat!(
+            "[6 () [1 2 3]]\n[1 (2 3)]\n:fn\n:first\n:last\n3\n",
+            "apply requires the last argument to be a list or vector\n",
+            "Function expects 1 arguments, got 0\ntrue\n:stop\n42\n",
+            "bc\na\nxy\n[a bc xy]\n(A b Z)\n[-1 1 1.5 3]\n[nil [] ()]\n8\ntrue\n"
+        ),
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn agent_core_tools() {
+    run_stdlib_case(
+        r#"(defun process ()
+             (print (mapcat (lambda (x) [x [x]]) [1 2]))
+             (print (mapcat (lambda (x) nil) [1]))
+             (print (reduce-kv (lambda (acc k v) (+ acc v)) 1 {:a 3 :b 5}))
+             (print (reduce-kv (lambda (acc i v) (+ acc (* i v))) 1 [2 3 4]))
+             (print [(reduce-kv nil 9 nil) (reduce-kv nil 8 {})])
+             (print (try (reduce-kv nil 0 1) (catch e (error? e))))
+             (print (try (mapcat (lambda (x) 1) [1]) (catch e (error? e))))
+             (print (try (reduce-kv (lambda (acc i v) (throw i)) 0 [7]) (catch e (error-value e))))
+             (try (throw {:code :invalid :message "missing" :field :a})
+                  (catch e (let ((d (error-data e)))
+                    (print [(get d :code) (get d :message) (get (get d :value) :field)]))))
+             (print (try (/ 1 0) (catch e (get (error-data e) :message)))))
+           (process)"#,
+        "(1 [1] 2 [2])\n()\n9\n12\n[9 8]\ntrue\ntrue\n0\n[:invalid missing :a]\nDivision by zero\n",
+    );
+}
+
+#[test]
+fn agent_diagnostics_keep_stdout_separate() {
+    for mode in ["interpreter", "jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let mut cmd = program_command(
+            "(print 42) (apply (lambda () (throw :broken)) nil) (print :never)",
+            mode,
+            &dir,
+        );
+        let output = cmd.env("DLISP_DIAGNOSTICS", "json").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{mode}");
+        assert_eq!(output.stdout, b"42\n");
+        let json: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(json["version"], 1);
+        assert_eq!(json["diagnostics"][0]["code"], "runtime_error");
+        assert_eq!(json["diagnostics"][0]["message"], ":broken");
+        if mode == "interpreter" {
+            assert_eq!(json["diagnostics"][0]["line"], 1);
+        }
+    }
+}
+
+#[test]
+fn agent_apply_checks_form_arity_before_effects() {
+    run_case_in_modes(
+        r#"(print (try (apply (print :never)) (catch e (error-value e))))
+           (print (try (apply) (catch e (error-value e))))"#,
+        &"apply requires at least 2 arguments (function and a list of arguments)\n".repeat(2),
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn agent_error_data_has_portable_types() {
+    run_stdlib_case(
+        r#"
+          (defun describe-error (x) (try (throw x) (catch e (get (error-data e) :type))))
+          (print [(describe-error true) (describe-error '(1 2)) (describe-error (lambda () 7))])"#,
+        "[bool list function]\n",
+    );
+}
+
+#[test]
+fn agent_apply_propagates_reverse_type_errors() {
+    run_case_in_modes(
+        "(print (try (apply (lambda (x) (reverse x)) [2]) (catch e (error-value e))))",
+        "reverse requires a list or vector\n",
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}

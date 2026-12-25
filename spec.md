@@ -96,7 +96,7 @@
 - マクロが受け取った Map 構文をそのまま展開結果に含めた場合、重複を含む記述順を保つ。通常の関数が自身の引用から作った Map はデータであり、後から `eval` やマクロに渡しても上書き前の式や元の記述順は復元しない。
 - `macroexpand` は macro の展開結果を確認する
 - `eval` は式を再評価する
-- `apply` はリスト状の引数で関数適用を行う
+- `(apply f prefix... xs)` は関数、固定の引数、末尾の列を左から一度ずつ評価する。List / Vector を展開し、`nil` は引数を追加しない。要素は再評価しない。全経路で固定長、`&rest`、対応する組み込み関数値を利用できる。例は `(apply + 1 [2 3])`。末尾の型エラーや適用先の引数個数エラーは捕捉可能
 - `load` はファイルから式を読み込み順に評価する。相対 path は現在評価中のファイルのディレクトリ、または REPL/current working directory を基準に解決する
 - `require` は module を一度だけ読み込む。`(require "core")` は同梱 stdlib module を読み込み、`./`、`../`、absolute path、または `.lisp` を含む文字列は file module として読み込む
 - file `require` の相対 path は、呼び出し元ファイルのディレクトリを基準に解決する。AOT compile では required file の式を呼び出し元へ include したものとして扱う
@@ -144,13 +144,16 @@
 - `(count xs)` は List / Vector の要素数、Map のキー数、文字列の文字数（`string-length` と同じ Unicode スカラー値の数）を返す。`nil` は 0。それ以外の型は `try` で捕捉できるエラーになる
 - `(zip xs ...)` は各列の同じ位置の要素を引数順にまとめた List の List を返す。List / Vector / `nil` を混在でき、最短の列で終わる。引数なし、空の列、`nil` を含む場合は空 List。型はすべての列について検査する
 - `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`, `map-indexed`, `update`, `map-keys`, `map-vals` は全経路で利用できる特殊形式。コールバックを実際に呼び出すときに引数の数を検査し、`&rest` に残りを渡す。コールバックの引数個数の不一致、数値比較の型エラー、`throw` は処理を直ちに中断し、`try` で捕捉できる
+- `(sort-by key-fn xs)` は元の順に各要素のキーを一度だけ計算し、昇順に安定ソートする。キーは数値同士または文字列同士。混在や非対応のキー、NaN は捕捉可能なエラー。List / Vector の種類を保ち、`nil` には `nil` を返す
 - `(map-indexed f xs)` は 0 始まりの位置と要素を順にコールバックに渡す。List / Vector の種類を保ち、`nil` には `nil` を返す
 - `(map-keys f m)` と `(map-vals f m)` はキーまたは値をそれぞれ一度変換し、新しい Map を返す。`nil` には `nil` を返す。列挙順は未規定で、変換後のキーが衝突すると最後に処理した値が残る。どの値が残るかに依存しないこと
 - `(update m key f args...)` は元の Map を変えず、指定キーの値を `(f old args...)` の結果で置き換える。キーがなければ元の値は `nil`。第 1 引数が `nil` なら空 Map から始める。先頭 3 引数を左から一度ずつ評価して Map の型を検査し、成功した場合のみ追加引数を左から評価する
-- 組み込みの `+`, `-`, `*`, `str`, `zip`, `count`, `nil?`, `number?`, `string?`, `string-upper`, `string-lower`, `string-trim`, `json-parse`, `json-stringify` は JIT / AOT でも関数値として参照できる。例は `(reduce + 0 [1 2 3])` と `(let ((f string-trim)) (f " hello "))`。それ以外の組み込みを渡すには、コンパイルに対応した呼び出しを `lambda` で包む
+- 組み込みの `list`, `vector`, `append`, `+`, `-`, `*`, `str`, `zip`, `count`, `nil?`, `number?`, `string?`, `string-upper`, `string-lower`, `string-trim`, `json-parse`, `json-stringify` は JIT / AOT でも関数値として参照できる。例は `(reduce + 0 [1 2 3])` と `(let ((f string-trim)) (f " hello "))`。それ以外の組み込みを渡すには、コンパイルに対応した呼び出しを `lambda` で包む
 - `(require "core")` で以下の関数も使える。列の処理は即時評価で、List / Vector / `nil` の種類を保つ
   - `(keep f xs)` は各要素を変換し、結果が `nil` のものだけを除く。`(keep-indexed f xs)` では元の列の 0 始まりの位置も第 1 引数に渡す。どちらも `false` と 0 を残す。`(remove pred xs)` は判定が真となった要素を除く
   - `(count-while pred xs)` は先頭から判定が真の間の要素数を返す。`(take-while pred xs)` はその範囲、`(drop-while pred xs)` は残り、`(split-with pred xs)` は両方を順に並べた Vector を返す。判定は最初に偽になる要素まで各一度。`nil` に対する分割結果は `[nil nil]`
+  - `(mapcat f xs)` は `map` の結果を外側の1段だけ連結し、List を返す。コールバックの戻り値は List / Vector / `nil`。空入力は空 List
+  - `(reduce-kv f initial coll)` は `(f acc key value)` で集約する。Map の順序は未規定。Vector は 0 始まりの添字順。`nil` と空入力では初期値を返す
   - `(zipmap ks vs)` は `zip` と同じ規則でキーと値を組み合わせて Map を作る。同じキーには後の値を使い、対がなければ空 Map を返す
 - `(require "core")` の stdlib は Clojure 風のヘルパーを提供する: `member?`, `distinct`, `frequencies`, `group-by`, `merge-with`(2 map), `get-in`, `assoc-in`, `update-in`(unary f、パスは vector), `partition`, `interleave`。`interleave` はリストとベクターを混在させても、短い方が尽きるまで交互に要素を取り出してリストにする。片方が空なら `nil` を返す。これらは Lisp 実装で、interpreter / JIT / AOT 全経路で compile される。`merge-with` は値が `nil` のキーも衝突として扱い、`get-in` はパスが存在すれば格納値をそのまま返す
 - `partition` の幅は正の整数に限る。0、負数、整数以外を渡すと、空のコレクションでも `try` で捕捉できるエラーになる
@@ -227,7 +230,7 @@
 - ハンドラーとその応答コールバックの `sleep`、`recv`、`(http-cancellable-sleep request ms)` は待機中に約 10 ミリ秒以下の間隔で確認し、キャンセル時に同じ例外を送出する。サーバーは全ワーカーの復帰を待つ。
 - 要求内の `spawn` はその時点の要求を子孫タスクに継承する。起動後に変更した期限も共有する。応答終了時（正常終了を含む）にも残った子孫をキャンセルし、実行開始前にキャンセルされた子の本体は実行しない。引数は従来どおり呼び出し元で評価する。子の終了は親や兄弟をキャンセルしない。親は子の完了を待たず、子の例外は親に伝播しない。要求外の `spawn` は独立して動く。
 - 計算ループ（`loop` / `recur`、`while`、`dotimes`、`dolist`）では 256 回の反復を目安にキャンセルを確認し、同じ例外を送出する。ネイティブ処理も次の区切りで確認する。
-  - `map`、`map-indexed`、`filter`、`reduce`、`some`、`every`、`find`、`for-each`、`map-keys`、`map-vals`、`append`、`reverse`、`flatten`、`zip`、JSON の値変換、`string-split`、`string-replace`、`list-dir` の走査は約 256 ステップごと。コンパイル時はリストの `count`、`nth`、`last`、`butlast`、`take`、`drop` などの内部走査も対象。
+  - `apply` の引数展開、`sort-by` のキー計算、`map`、`map-indexed`、`filter`、`reduce`、`some`、`every`、`find`、`for-each`、`map-keys`、`map-vals`、`append`、`reverse`、`flatten`、`zip`、JSON の値変換、`string-split`、`string-replace`、`list-dir` の走査は約 256 ステップごと。コンパイル時はリストの `count`、`nth`、`last`、`butlast`、`take`、`drop` などの内部走査も対象。
   - 要求内のファイル読み取り、属性取得、ディレクトリ列挙、TLS 設定読み込み、JSON 解析・シリアライズ、ファイル書き込みの準備は専用ワーカー（プロセスあたり最大 16）で実行する。処理枠や結果の待機も約 10 ミリ秒ごとにキャンセルを確認する。中断できない OS 呼び出しやライブラリ処理からは復帰を待たずに離れ、結果を破棄する。呼び出し自体は復帰まで枠を使う。任意の FFI、巨大な値の単一コピー、削除開始後の `delete-file` は強制停止しない。
   - Unix の `read-line`、`read-stdin` と FIFO 読み取りは入力待ちも中断する。標準入力の読みかけのバイト列は次の読み取りで利用できる。
   - 要求内の `write-file` は同じディレクトリの一時ファイルへ 64 KiB ごとにキャンセルを確認しながら書き、同期後に呼び出し元で再確認して rename で一括反映する。反映前にキャンセルを検出した場合は元ファイルを保持する。未作成なら作成しない。一時ファイルは破棄時に削除を試みる。OS 処理から復帰する前にプロセスが終了した場合や削除に失敗した場合は一時ファイルが残り得る。最終確認後の rename は取り消さない。書き込み成功後の要求キャンセルは反映済みの変更を巻き戻さない。
@@ -292,7 +295,16 @@
 - 「compiled」はコード生成が成功したことを表す。関数値を含む戻り値の境界判定や、呼び出し時にローカルタスクとの並行実行、組み込みや依存するユーザー定義関数の再束縛、引数の変換によって interpreter を選択した理由も、該当する関数に併記する。`FILE` より後ろに指定した `--explain-jit` はスクリプトの引数になる
 - 変更後は interpreter 系テストと JIT / compile 系テストの両方で確認する
 
+## 関数仕様の取得
+
+`dlisp --api [NAME]` はスクリプトを実行せず、標準出力に `{"version":1,"functions":[...]}` を返す。登録された特殊形式・組み込みと公開標準ライブラリを名前順に列挙する。引数は完全一致で検索し、該当なしは空配列で終了コード 1。`-` から始まる名前は `--api=->` のようにシェルで引用する。
+
+各項目の `"name"`, `"kind"`, `"module"`, `"arguments"`, `"returns"`, `"example"` が契約を表す。引数の `[x]` は任意、`xs...` と `&rest xs` は残りの引数。module が非 null の場合は先に require する。例には外部の変数やファイルを前提にしたものがある。`"interpreter"`, `"jit"`, `"aot"` はその名前の対応可否で、マクロは展開後の式に依存する。`"top_level"` は定義・読み込み用の形式。`"compiled_function_value"` はコンパイル時にその名前を関数値として渡せるかを示す。個々の関数のコンパイル結果は `--explain-jit` で確認する。
+
 ## 実行時の診断
+
+- `(require "core")` の `(error-data e)` は catch 変数から `:code`（既定 `:runtime-error`）、`:message`（既定は値を文字列化）、`:type`、`:value` を持つ Map を返す。投げた Map の `:code` と `:message` を優先し、元の値はそのまま保持する。エラー以外は nil
+- 環境変数 `DLISP_DIAGNOSTICS=json` を指定するとスクリプト実行、コンパイル、AOT 実行ファイルの未捕捉エラーを標準エラーに JSON 1 行で報告する。終了コードは 1。成功時は診断なし。アプリの出力はそのまま。構文検査と同じ `"version"`, `"file"`, `"diagnostics"` 形式で、先頭のエラーに `"phase"` を追加する。`"code"` は `"read_error"`, `"parse_error"`, `"compile_error"`, `"link_error"`, `"runtime_error"` のいずれか。位置や元のファイル名が不明な場合は null。AOT 実行時は `"phase"` が `"aot"` で位置は付かない。ユーザーコードが標準エラーに出す内容や別タスクの例外、OS による強制終了、従来のランタイムの abort、REPL とテストランナーは対象外。実行失敗時は `--explain-jit` の説明より JSON 診断を優先する
 - スクリプトと REPL の未捕捉エラーは、判明した範囲でファイル名、1 起算の行・列、該当行とキャレットを標準エラー出力に表示する。列は Unicode スカラー値、キャレット位置は文字の表示幅で計算する。REPL は入力単位で行を数える
 - トップレベル式と、名前で直接呼び出した関数のインタプリタ実行では、元の定義と対応する本体の式を追跡する。`require` と `load` では読み込んだソースを使う。入れ子やマクロ展開で内側の位置が不明な場合は、追跡できた外側の式を示す
 - JIT 内の失敗は判明している呼出し境界までを示す。自動実行の main 関数などで位置が不明な場合や AOT 実行では位置を省略する。診断のために式を再実行しない。catch 節が受け取る値に位置は含めない

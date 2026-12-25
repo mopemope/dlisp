@@ -2,6 +2,8 @@
 
 このファイルは `dlisp` の surface を素早く確認するための索引です。完全な source of truth ではありません。
 
+関数名・引数・戻り値・例・JIT / AOT 対応を機械可読な形で調べるには [CLI の関数仕様](spec.md#関数仕様の取得) を参照。
+
 ## Source of truth
 - special forms: `core/src/forms/registry.rs`
 - builtins: `core/src/builtins/mod.rs`
@@ -27,7 +29,7 @@
 - `quote` の糖衣構文と改行の扱いは [言語仕様](spec.md#評価補助とメタプログラミング) を参照
 
 高階操作（インタプリタ、JIT、AOT 共通）
-- `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`, `map-indexed`, `update`, `map-keys`, `map-vals`
+- `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`, `map-indexed`, `sort-by`, `update`, `map-keys`, `map-vals`
 - 組み込み関数を直接渡せる。対応する関数名と例は[高階操作の仕様](spec.md#コレクションと高階操作)を参照
 
 非同期と例外:
@@ -142,6 +144,8 @@ Concurrency:
 - `match` — パターンマッチングマクロ。`(match expr (pattern body...)+)`。リテラル / 束縛 / `_` / `[p...]` (+ `&rest`、先頭に置くと列全体を束縛) / `{:k p}` (キー式を一度評価し、キーの存在と値のパターンを検査) / `(pat :when guard)` をサポートし、一致する節がなければ `nil`。詳細は `spec.md` の制御セクション
 - `range` — `(range end)` / `(range start end)` / `(range start end step)`。非整数引数や step 0 は `nil`。内部 helper として `range-build`, `range-iter` も定義される
 - コレクション: `member?`, `distinct`, `frequencies`, `group-by`, `merge-with`(2 map), `get-in`, `assoc-in`, `update-in`(unary f、パスは vector), `partition`, `interleave`（リスト・ベクターを混在可能、短い方で終了） — 全経路 compile 対応
+- `mapcat` は変換した列を1段だけ連結し、`reduce-kv` は Map のキーまたは Vector の添字と値を使って集約する
+- `error-data` は catch されたエラーをコード・メッセージ・型・元の値を持つ Map にする
 - `keep`, `keep-indexed`, `remove` は変換結果や条件で要素を選ぶ。`keep` 系は `nil` だけを除く
 - `count-while`, `take-while`, `drop-while`, `split-with` は先頭から条件を満たす範囲を扱う
 - `zipmap` はキーと値の列から Map を作る。[JSON の集計例](example-lisp/collection_pipeline.lisp)を参照

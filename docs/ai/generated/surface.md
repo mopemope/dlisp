@@ -38,6 +38,7 @@
 - `require`
 - `setq`
 - `some`
+- `sort-by`
 - `spawn`
 - `throw`
 - `try`

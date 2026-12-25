@@ -73,6 +73,8 @@ pub const COMPILED_BUILTINS: &[&str] = &[
     // higher-order
     "map",
     "map-indexed",
+    "apply",
+    "sort-by",
     "map-keys",
     "map-vals",
     "update",

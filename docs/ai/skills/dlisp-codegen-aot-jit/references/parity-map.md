@@ -24,7 +24,7 @@ Currently represented compiled builtins include:
   `string-starts-with?`, `string-ends-with?`, `string-contains?`,
   `string-index-of`, `string->number`, `number->string`, `char-at`,
   `nil?`, `list?`, `number?`, `string?`, `symbol?`, `keyword?`, `vector?`, `map?`, `type-of`
-- Higher-order/runtime-backed: `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`, `map-indexed`, `map-keys`, `map-vals`, `update`
+- Higher-order/runtime-backed: `apply`, `sort-by`, `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`, `map-indexed`, `map-keys`, `map-vals`, `update`
 - IO/sys/os subset: `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `list-dir`, `delete-file`, `getenv`, `setenv`, `cwd`, `set-cwd`, `args`, `script-args`, `exit`, `sh`, `sleep`
 - JSON: `json-parse`, `json-stringify`
 
@@ -74,7 +74,7 @@ Still interpreter-only examples include `sort`, `format`,
 `range` used to be an interpreter-only builtin; it now lives in the bundled
 stdlib (`stdlib/src/core.lisp`) as Lisp code and compiles on every path.
 
-Interpreter-only special forms (`eval`, `apply`,
+Interpreter-only special forms (`eval`,
 `macroexpand`, `load`, `require`, `defmacro`) are rejected by the AOT precheck via
 `is_interpreter_only_special_form` with an explicit error.
 
@@ -153,6 +153,9 @@ Limitations (compile-time safe, but documented):
   status, and side effects in child processes.
 
 ## Collection callbacks
+
+- `dlisp_apply` expands the final collection once, then dispatches through the checked list entry. `dlisp_sort_by` uses the same stable key ordering as the interpreter.
+- Check `cli/tests/agent_tools.rs`, `agent_` cases in `runtime_parity_tests.rs`, and `example-lisp/agent_tools.lisp` for catalog, JSON failures, and collection parity.
 
 - `runtime/src/builtin_values.rs` lists the additional builtins available as
   function values. Keep them in `TRACKED_COMPILED_BUILTINS` for shadowing

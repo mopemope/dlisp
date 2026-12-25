@@ -36,6 +36,8 @@ fn create_jit_module() -> JITModule {
     // Register all required symbols as dummies
     let unary_symbols = [
         "dlisp_keys",
+        "dlisp_apply",
+        "dlisp_sort_by",
         "dlisp_zip",
         "dlisp_builtin_function",
         "dlisp_make_string",
@@ -737,6 +739,8 @@ fn test_codegen_try_throw() {
 fn test_codegen_collection_transforms() {
     let mut module = create_jit_module();
     for (index, expr) in [
+        "(apply + 1 nil)",
+        "(sort-by count nil)",
         "(map-indexed + nil)",
         "(map-keys nil nil)",
         "(map-vals nil nil)",
