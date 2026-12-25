@@ -105,6 +105,33 @@
 ;; Collection helpers (Clojure-flavoured; compiled on every path)
 ;; ---------------------------------------------------------------------------
 
+;; Concatenate just the outer level, accepting lists, vectors and nil.
+(defun mapcat (f xs)
+  (apply append (map f xs)))
+
+(defun reduce-kv (f initial coll)
+  (cond ((nil? coll) initial)
+        ((map? coll)
+         (reduce (lambda (acc k) (f acc k (get coll k))) initial (keys coll)))
+        ((vector? coll)
+         (reduce (lambda (acc i) (f acc i (nth coll i))) initial (range (count coll))))
+        (true (throw "reduce-kv expects a map, vector or nil"))))
+
+;; Preserve the original payload for recovery, including false, nil and maps.
+(defun error-data (err)
+  (if (error? err)
+      (let* ((v (error-value err))
+             (fields (if (map? v) v {}))
+             (kind (type-of v)))
+        (hash-map :code (get fields :code :runtime-error)
+                  :message (get fields :message (str v))
+                  :type (cond ((= kind "boolean") "bool")
+                              ((= kind "cons") "list")
+                              ((= kind "closure") "function")
+                              (true kind))
+                  :value v))
+      nil))
+
 ;; Discard only nil results. In particular, keep false and integer zero.
 (defun keep (f xs)
   (filter (lambda (x) (not (nil? x))) (map f xs)))

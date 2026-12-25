@@ -135,10 +135,7 @@ pub unsafe extern "C" fn dlisp_reverse(val: *mut DlispValue) -> *mut DlispValue 
                 }
                 rv
             }
-            _ => {
-                eprintln!("Type Error: reverse requires a list or vector");
-                std::process::abort();
-            }
+            _ => return crate::errors::raise_message("reverse requires a list or vector"),
         };
         std::hint::black_box(val);
         result

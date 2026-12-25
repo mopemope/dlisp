@@ -113,6 +113,11 @@ pub fn reverse(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>>
             Value::List(items) | Value::Vector(items) => {
                 let mut ticks = 0;
                 let len = items.len();
+                // Compiled reverse checks a full batch while collecting the
+                // input, even when fewer than 256 swaps are necessary.
+                if len >= 256 {
+                    dlisp_runtime::http_cancel::check()?;
+                }
                 for i in 0..len / 2 {
                     dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
                     items.swap(i, len - i - 1);

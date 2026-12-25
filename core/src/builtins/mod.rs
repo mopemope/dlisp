@@ -27,7 +27,10 @@ pub mod sys;
 pub mod type_ops;
 pub mod vector;
 
-pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 53] = [
+pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 56] = [
+    ("list", Value::NativeFunc(list::list)),
+    ("vector", Value::NativeFunc(vector::vector)),
+    ("append", Value::NativeFunc(list_ops::append)),
     ("+", Value::NativeFunc(add::add)),
     ("-", Value::NativeFunc(sub::sub)),
     ("*", Value::NativeFunc(mul::mul)),

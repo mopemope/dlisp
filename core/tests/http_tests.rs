@@ -288,6 +288,8 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
         env.borrow_mut()
             .set("items".into(), Value::Vector(vec![Value::Integer(1); 1024]));
         env.borrow_mut()
+            .set("batch".into(), Value::Vector(vec![Value::Integer(1); 256]));
+        env.borrow_mut()
             .set("text".into(), Value::String("ab".repeat(1024)));
         let mut waits = vec![
             "(slow-native)".to_string(),
@@ -300,6 +302,10 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
             r#"(string-replace text "a" "b")"#,
             "(some (lambda (x) true) items)",
             "(map (lambda (x) x) items)",
+            "(apply + items)",
+            "(sort-by (lambda (x) x) items)",
+            "(apply append [items])",
+            "(apply (lambda (xs) (reverse xs)) [batch])",
             "(flatten items)",
             "(json-stringify items)",
             "(reverse items)",
@@ -309,7 +315,7 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
         .enumerate()
         {
             let name = format!("cancel-probe-{i}");
-            let form = format!("(defun {name} (items text) {body})");
+            let form = format!("(defun {name} (items text batch) {body})");
             interpreter.eval(eval(&form), &mut env).await.unwrap();
             let mut function = env.borrow().get(&name).unwrap();
             let Value::UserFunc { jit_code, .. } = &mut function else {
@@ -321,7 +327,7 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
                 env.borrow_mut().set(name.clone(), function);
             }
             waits.push(format!(
-                "(sleep 5) (http-request-timeout r 1) ({name} items text)"
+                "(sleep 5) (http-request-timeout r 1) ({name} items text batch)"
             ));
         }
         for wait in waits {

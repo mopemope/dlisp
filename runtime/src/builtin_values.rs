@@ -1,7 +1,8 @@
 //! Adapters for builtins used as Lisp values. Direct calls still use their
 //! normal lowering. Each adapter takes (environment, list of Lisp arguments).
 use crate::errors::{gc_string, raise_message};
-use crate::lists::list_cell;
+use crate::http_cancel::{NativeLoop, native_try};
+use crate::lists::{collect_sequence, list_cell, visit_sequence};
 use crate::value::{ClosureData, DlispValue};
 
 type Ptr = *mut DlispValue;
@@ -32,6 +33,9 @@ static FUNCTIONS: &[(&str, Entry)] = &[
     ("*", multiply),
     ("str", stringify),
     ("zip", zip),
+    ("list", list),
+    ("vector", vector),
+    ("append", append),
     unary!("count", dlisp_vector_count),
     unary!("string-upper", dlisp_string_upper),
     unary!("string-lower", dlisp_string_lower),
@@ -126,4 +130,41 @@ unsafe extern "C" fn stringify(_: Ptr, mut args: Ptr) -> Ptr {
 
 unsafe extern "C" fn zip(_: Ptr, args: Ptr) -> Ptr {
     unsafe { crate::dlisp_zip(args) }
+}
+
+unsafe extern "C" fn list(_: Ptr, args: Ptr) -> Ptr {
+    if unsafe { list_cell(args) }.is_none() {
+        crate::dlisp_make_empty_list()
+    } else {
+        args
+    }
+}
+
+unsafe extern "C" fn vector(_: Ptr, args: Ptr) -> Ptr {
+    unsafe {
+        let items = native_try!(collect_sequence(args)).unwrap_or_default();
+        let result = crate::higher_order::build_collection(true, &items);
+        std::hint::black_box(args);
+        result
+    }
+}
+
+unsafe extern "C" fn append(_: Ptr, args: Ptr) -> Ptr {
+    unsafe {
+        let mut items = Vec::new();
+        let mut tail = args;
+        let mut ticks = NativeLoop::default();
+        while let Some((value, rest)) = list_cell(tail) {
+            if !native_try!(visit_sequence(value, &mut ticks, |item, _| {
+                items.push(item);
+                Ok(())
+            })) {
+                return raise_message("append requires lists or vectors");
+            }
+            tail = rest;
+        }
+        let result = crate::lists::build_list(&items);
+        std::hint::black_box(args);
+        result
+    }
 }

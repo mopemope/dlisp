@@ -1,5 +1,5 @@
+use crate::diagnostics;
 use dlisp_core::compiler::{AOTCompiler, CompilerOptions, OptimizationLevel};
-use dlisp_core::parser::diagnostics::parse_with_diagnostics;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
@@ -85,9 +85,10 @@ pub async fn compile_file(
     optimize: bool,
     release: bool,
 ) -> anyhow::Result<()> {
-    let content = fs::read_to_string(&file)?;
-    match parse_with_diagnostics(file.display(), &content) {
-        Ok(vals) => {
+    let content = diagnostics::read(&file)?;
+    match diagnostics::parse(&file, &content) {
+        Ok(forms) => {
+            let vals = forms.into_iter().map(|form| form.value).collect();
             let mut options = CompilerOptions::default();
             if release {
                 options.optimization_level = OptimizationLevel::SpeedAndSize;
@@ -148,13 +149,45 @@ pub async fn compile_file(
                         }
                     }
 
-                    let status = link_cmd.arg("-o").arg(&output_file).status()?;
+                    link_cmd.arg("-o").arg(&output_file);
+                    if diagnostics::enabled() {
+                        let result = link_cmd.output();
+                        // JSON reporting exits the process, so clean up the object first.
+                        drop(temp);
+                        let failure = match result {
+                            Ok(output) if output.status.success() => None,
+                            Ok(output) => {
+                                Some(String::from_utf8_lossy(&output.stderr).into_owned())
+                            }
+                            Err(error) => Some(error.to_string()),
+                        };
+                        if let Some(message) = failure {
+                            diagnostics::fail(
+                                &file.to_string_lossy(),
+                                "link_error",
+                                "link",
+                                &message,
+                                None,
+                            );
+                        }
+                    } else {
+                        let status = link_cmd.status()?;
 
-                    anyhow::ensure!(status.success(), "Linking failed");
+                        anyhow::ensure!(status.success(), "Linking failed");
+                    }
                     println!("Compiled to {:?}", output_file);
                     Ok(())
                 }
                 Err(e) => {
+                    if diagnostics::enabled() {
+                        diagnostics::fail(
+                            &file.to_string_lossy(),
+                            "compile_error",
+                            "compile",
+                            &e,
+                            None,
+                        );
+                    }
                     eprintln!("Compilation Error: {}", e);
                     std::process::exit(1);
                 }

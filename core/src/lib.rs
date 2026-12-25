@@ -1,6 +1,7 @@
 #![allow(clippy::mutable_key_type)]
 // Core modules for dlisp
 
+pub mod api;
 pub mod ast;
 pub mod builtins;
 pub mod codegen;

@@ -775,7 +775,16 @@ fn http_loop_and_blocking_io_deadlines() {
                    (progn (sleep 5) (http-request-timeout r 1)
                           (try (flatten items)
                                (catch e (send caught (= (error-value e) "HTTP handler cancelled"))))))
-                  ((= path "/caught") (unless (and (recv caught) (recv caught) (recv caught)) (throw "native cancellation")))
+                  ((= path "/apply")
+                   (progn (sleep 5) (http-request-timeout r 1)
+                          (try (apply + items)
+                               (catch e (send caught (= (error-value e) "HTTP handler cancelled"))))))
+                  ((= path "/sort-by")
+                   (try (sort-by (lambda (i)
+                          (when (= i 0) (sleep 5) (http-request-timeout r 1)) i) items)
+                        (catch e (send caught (= (error-value e) "HTTP handler cancelled")))))
+                  ((= path "/caught")
+                   (dotimes (i 5) (unless (recv caught) (throw "native cancellation"))))
                   ((= path "/while") (while true 1))
                   ((= path "/loop") (loop [n 0] (recur (+ n 1))))
                   ((= path "/times") (dotimes (i 1000000000) (+ i 1)))
@@ -787,7 +796,8 @@ fn http_loop_and_blocking_io_deadlines() {
     .unwrap();
     with_http_server(&source, &[], |mode, addr, child| {
         for path in [
-            "while", "loop", "times", "upload", "sh", "map", "flatten", "caught", "stop",
+            "while", "loop", "times", "upload", "sh", "map", "flatten", "apply", "sort-by",
+            "caught", "stop",
         ] {
             let mut s = http_socket(addr);
             if path == "upload" {
