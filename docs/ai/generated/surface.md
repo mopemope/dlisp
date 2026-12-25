@@ -97,10 +97,13 @@
 - `http-alt-svc`
 - `http-body-next`
 - `http-body-open`
+- `http-cancel`
 - `http-draining`
 - `http-negotiate`
+- `http-pool`
 - `http-read-chunks`
 - `http-read-line`
+- `http-settings`
 - `http-shutdown`
 - `http-stream-open`
 - `http-stream-write`

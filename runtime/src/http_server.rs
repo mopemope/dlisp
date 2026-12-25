@@ -2,7 +2,7 @@
 //! I/O mutex to interrupt a reader: it may be blocked while holding that mutex.
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -36,8 +36,24 @@ pub(crate) enum Phase {
     Forced,
 }
 
+#[derive(Default)]
+struct Pool {
+    busy: usize,
+    created: usize,
+}
+
+#[derive(Default)]
+struct State {
+    configured: bool,
+    limits: [usize; 2],
+    pools: [Pool; 2],
+    timeouts: Timeouts,
+    path: Option<Arc<str>>,
+}
+
 pub(crate) struct Server {
-    timeouts: OnceLock<Timeouts>,
+    state: Mutex<State>,
+    changed: Condvar,
     phase: watch::Sender<Phase>,
     tcp: Mutex<Vec<Weak<Peer>>>,
 }
@@ -51,32 +67,144 @@ pub(crate) struct Peer {
 impl Server {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            timeouts: OnceLock::new(),
+            state: Mutex::default(),
+            changed: Condvar::new(),
             phase: watch::channel(Phase::Running).0,
             tcp: Mutex::new(Vec::new()),
         })
     }
 
     pub fn configure(&self, values: [i64; 5]) -> Result<(), String> {
-        if !values.iter().all(|v| (1..=86_400_000).contains(v)) {
-            return Err("expected timeouts from 1 to 86400000 ms".into());
+        if values.contains(&0) {
+            return Err("expected positive timeouts".into());
         }
-        let [io, handshake, idle, stream, grace] =
-            values.map(|ms| Duration::from_millis(ms as u64));
-        self.timeouts
-            .set(Timeouts {
-                io,
-                handshake,
-                idle,
-                stream,
-                grace,
+        self.configure_service(true, [0; 2], values, None)
+    }
+
+    // Zero means absent in a partial update. Validate the entire patch
+    // before publishing it, including when multiple handlers update at once.
+    pub fn configure_service(
+        &self,
+        start: bool,
+        limits: [i64; 2],
+        values: [i64; 5],
+        path: Option<&str>,
+    ) -> Result<(), String> {
+        if !limits.iter().all(|v| (0..=224).contains(v))
+            || !values.iter().all(|v| (0..=86_400_000).contains(v))
+        {
+            return Err("invalid HTTP limits or timeouts".into());
+        }
+        let mut state = self.state.lock().unwrap();
+        if self.draining()
+            || (if start {
+                state.configured
+            } else {
+                state.path.is_none()
             })
-            .map_err(|_| "listener already configured".into())
+        {
+            return Err("listener not available for configuration".into());
+        }
+        if start && path.is_some() && limits.contains(&0) {
+            return Err("expected positive HTTP limits".into());
+        }
+        state.configured = true;
+        for (limit, n) in state.limits.iter_mut().zip(limits) {
+            if n != 0 {
+                *limit = n as usize;
+            }
+        }
+        let Timeouts {
+            io,
+            handshake,
+            idle,
+            stream,
+            grace,
+        } = &mut state.timeouts;
+        for (timeout, ms) in [io, handshake, idle, stream, grace].into_iter().zip(values) {
+            if ms != 0 {
+                *timeout = Duration::from_millis(ms as u64);
+            }
+        }
+        if let Some(path) = path {
+            state.path = Some(path.into());
+        }
+        self.changed.notify_all();
+        Ok(())
+    }
+
+    pub fn path(&self, fallback: &Arc<str>) -> Arc<str> {
+        self.state
+            .lock()
+            .unwrap()
+            .path
+            .clone()
+            .unwrap_or_else(|| fallback.clone())
     }
 
     pub fn timeouts(&self) -> Timeouts {
-        self.timeouts.get().copied().unwrap_or_default()
+        self.state.lock().unwrap().timeouts
     }
+
+    // Workers are created lazily and reused. A lower limit only prevents
+    // admission until enough outstanding jobs have returned their slots.
+    pub fn pool(&self, op: &str) -> Result<Option<i64>, String> {
+        let (action, kind) = op.split_once('-').ok_or("invalid pool operation")?;
+        let i = match kind {
+            "client" => 0,
+            "stream" => 1,
+            _ => return Err("invalid pool".into()),
+        };
+        let mut state = self.state.lock().unwrap();
+        loop {
+            let limit = state.limits[i];
+            let pool = &mut state.pools[i];
+            match action {
+                "release" => {
+                    pool.busy = pool.busy.checked_sub(1).ok_or("unclaimed slot")?;
+                    self.changed.notify_all();
+                    return Ok(Some(0));
+                }
+                "join" if pool.busy == 0 => return Ok(Some(pool.created as i64)),
+                "join" => (),
+                "ready" | "claim" => {
+                    let phase = *self.phase.borrow();
+                    if phase == Phase::Forced || (i == 0 && phase == Phase::Draining) {
+                        return Ok(None);
+                    }
+                    if pool.busy < limit {
+                        if action == "ready" {
+                            return Ok(Some(0));
+                        }
+                        pool.busy += 1;
+                        let grow = pool.busy > pool.created;
+                        pool.created = pool.created.max(pool.busy);
+                        return Ok(Some(i64::from(grow)));
+                    }
+                }
+                _ => return Err("invalid pool operation".into()),
+            }
+            state = self.changed.wait(state).unwrap();
+        }
+    }
+
+    pub fn cancelled(&self, delay: Duration) -> bool {
+        let forced = || *self.phase.borrow() == Phase::Forced;
+        if !delay.is_zero() {
+            let _wait = self
+                .changed
+                .wait_timeout_while(self.state.lock().unwrap(), delay, |_| !forced())
+                .unwrap();
+        }
+        forced()
+    }
+
+    fn transition(&self, phase: Phase) {
+        let _state = self.state.lock().unwrap();
+        self.phase.send_replace(phase);
+        self.changed.notify_all();
+    }
+
     pub fn subscribe(&self) -> watch::Receiver<Phase> {
         self.phase.subscribe()
     }
@@ -120,14 +248,14 @@ impl Server {
     }
 
     pub fn shutdown(self: &Arc<Self>, rt: &tokio::runtime::Runtime) {
-        self.phase.send_replace(Phase::Draining);
+        self.transition(Phase::Draining);
         self.interrupt(false);
         let grace = self.timeouts().grace;
         let server = Arc::downgrade(self);
         rt.spawn(async move {
             tokio::time::sleep(grace).await;
             if let Some(server) = server.upgrade() {
-                server.phase.send_replace(Phase::Forced);
+                server.transition(Phase::Forced);
                 server.interrupt(true);
             }
         });
@@ -139,6 +267,13 @@ impl Peer {
         &self,
         read: impl FnOnce() -> Result<Option<T>, String>,
     ) -> Result<Option<T>, String> {
+        if let Some(socket) = &self.socket {
+            let io = Some(self.server.timeouts().io);
+            socket
+                .set_read_timeout(io)
+                .and_then(|()| socket.set_write_timeout(io))
+                .map_err(|e| e.to_string())?;
+        }
         self.waiting.store(true, Ordering::SeqCst);
         let result = if self.server.draining() {
             Ok(None)
@@ -163,11 +298,80 @@ impl Server {
         let mut phase = self.subscribe();
         let _ = phase.wait_for(|v| *v == Phase::Forced).await;
     }
-    pub async fn handshake<F: IntoFuture>(&self, work: F) -> Option<F::Output> {
-        tokio::select! {
-            biased;
-            _ = self.stopping() => None,
-            result = tokio::time::timeout(self.timeouts().handshake,work) => result.ok(),
+    pub fn handshake<F: IntoFuture>(
+        self: &Arc<Self>,
+        work: F,
+    ) -> impl Future<Output = Option<F::Output>> + use<F> {
+        let server = self.clone();
+        let duration = self.timeouts().handshake;
+        async move {
+            tokio::select! {
+                biased;
+                _ = server.stopping() => None,
+                result = tokio::time::timeout(duration,work) => result.ok(),
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handshake_snapshots_deadline_before_scheduling() {
+        let server = Server::new();
+        server
+            .configure_service(true, [1; 2], [5; 5], Some(""))
+            .unwrap();
+        let work = server.handshake(std::future::pending::<()>());
+        server
+            .configure_service(false, [0; 2], [0, 5000, 0, 0, 0], None)
+            .unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                assert!(matches!(
+                    tokio::time::timeout(Duration::from_millis(250), work).await,
+                    Ok(None)
+                ));
+            });
+    }
+
+    #[test]
+    fn grow_reuse_and_reject_partial_updates() {
+        let server = Server::new();
+        server
+            .configure_service(true, [224; 2], [500; 5], Some("/"))
+            .unwrap();
+        for _ in 0..224 {
+            assert_eq!(server.pool("claim-client").unwrap(), Some(1));
+            assert_eq!(server.pool("claim-stream").unwrap(), Some(1));
+        }
+        assert!(
+            server
+                .configure_service(false, [1, 0], [86_400_001; 5], Some("/bad"))
+                .is_err()
+        );
+        assert_eq!(server.state.lock().unwrap().limits, [224; 2]);
+        assert_eq!(server.timeouts().idle, Duration::from_millis(500));
+        assert_eq!(&*server.path(&"".into()), "/");
+        server
+            .configure_service(false, [1, 1], [0; 5], None)
+            .unwrap();
+        for _ in 0..224 {
+            server.pool("release-client").unwrap();
+            server.pool("release-stream").unwrap();
+        }
+        assert_eq!(server.pool("claim-client").unwrap(), Some(0));
+        assert_eq!(server.pool("claim-stream").unwrap(), Some(0));
+        server.transition(Phase::Draining);
+        assert_eq!(server.pool("ready-client").unwrap(), None);
+        assert!(!server.cancelled(Duration::ZERO));
+        server.transition(Phase::Forced);
+        assert_eq!(server.pool("claim-stream").unwrap(), None);
+        assert!(server.cancelled(Duration::ZERO));
     }
 }

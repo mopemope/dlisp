@@ -51,6 +51,7 @@
 
 ファイルと OS:
 - `tls-listen`, `tcp-listen`, `tcp-local-addr`, `tcp-accept`, `tcp-read-line`, `tcp-read-bytes`, `tcp-write-bytes`, `tcp-write`, `tcp-write-line`, `tcp-close` は全経路で利用できる
+- `http-settings`, `http-pool`, `http-cancel` は標準ライブラリ内部で設定の反映、処理枠の管理、キャンセル待機を行う
 - `http-timeouts` は待ち受けの各種期限をミリ秒で設定する。通常は標準ライブラリの設定マップを使う
 - `http-shutdown` は受付を停止し処理中の通信に猶予を与える。`http-draining` は接続元のサーバーが終了処理中なら true を返す
 - `http3-listen` は QUIC で HTTP/3 を待ち受ける
@@ -118,6 +119,8 @@ Concurrency:
 `(require "http")` で HTTP サーバー用の関数を読み込む。
 
 - 標準ライブラリの `websocket-select` と `websocket-protocol` はサブプロトコルを選択して応答に設定する。`websocket-deflate` は permessage-deflate の交渉を有効にする
+- `http-reconfigure` は稼働中の待受ハンドルと変更分の設定マップを受け取る
+- `http-cancelled?`, `http-check-cancelled`, `http-cancellable-sleep` は要求マップを受け取り、終了猶予切れの確認、例外送出、中断可能な待機を行う。待機時間は第 2 引数にミリ秒で渡す
 - `http-serve-with` は待受ハンドル、ハンドラー、[設定マップ](spec.md#サーバー設定と終了処理) を受け取る
 - `http-serve`, `http-serve-stream`, `http-serve-one` は待受ハンドルとリクエストを処理する関数を受け取る。TLS では HTTP/2 と HTTP/1.1 を自動選択し、QUIC では HTTP/3 を使用する
 - `http-read-request`, `http-response`, `http-chunked-response`, `http-write-response` はリクエスト読取、応答作成、応答送信用。対応範囲は [HTTP の仕様](spec.md#http) を参照

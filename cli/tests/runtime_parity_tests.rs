@@ -3001,7 +3001,14 @@ fn https_dual_listener_advertises_only_bound_quic_port() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let dir = TempDir::new().unwrap();
     let (cert, key) = localhost_identity(&dir);
-    let occupied = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    // A UDP-assigned port may already be busy on TCP (including TIME_WAIT
+    // from concurrent tests). Reserve both before releasing just TCP.
+    let occupied = (0..32)
+        .find_map(|_| {
+            let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            std::net::UdpSocket::bind(tcp.local_addr().unwrap()).ok()
+        })
+        .expect("available TCP and UDP port");
     let addr = occupied.local_addr().unwrap();
     // A failed second bind must release the first one before the caller retries.
     run_case_in_modes(

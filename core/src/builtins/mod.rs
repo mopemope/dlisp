@@ -27,7 +27,7 @@ pub mod sys;
 pub mod type_ops;
 pub mod vector;
 
-pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 38] = [
+pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 41] = [
     ("script-args", Value::NativeFunc(sys::get_script_args)),
     ("read-line", Value::NativeFunc(io::read_line)),
     ("read-stdin", Value::NativeFunc(io::read_stdin)),
@@ -38,6 +38,9 @@ pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 38] = [
     ("http-negotiate", Value::NativeFunc(net::http_negotiate)),
     ("http2-next", Value::NativeFunc(net::http2_next)),
     ("http3-listen", Value::NativeFunc(net::http3_listen)),
+    ("http-settings", Value::NativeFunc(net::http_settings)),
+    ("http-pool", Value::NativeFunc(net::http_pool)),
+    ("http-cancel", Value::NativeFunc(net::http_cancel)),
     ("http-timeouts", Value::NativeFunc(net::http_timeouts)),
     ("http-draining", Value::NativeFunc(net::http_draining)),
     ("http-shutdown", Value::NativeFunc(net::http_shutdown)),
@@ -139,6 +142,15 @@ pub fn install(env: &mut Environment) {
     env.set(
         "http3-listen".to_string(),
         Value::NativeFunc(net::http3_listen),
+    );
+    env.set(
+        "http-settings".to_string(),
+        Value::NativeFunc(net::http_settings),
+    );
+    env.set("http-pool".to_string(), Value::NativeFunc(net::http_pool));
+    env.set(
+        "http-cancel".to_string(),
+        Value::NativeFunc(net::http_cancel),
     );
     env.set(
         "http-timeouts".to_string(),

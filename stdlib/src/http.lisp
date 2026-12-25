@@ -90,7 +90,7 @@
             (throw 400))
           (let ((headers (http-read-headers client)))
             (let ((base (hash-map :method method :target target :headers headers)))
-              (if (and (= method "POST") (= path target))
+              (if (and (= method "POST") (= (http-settings client path) target))
                   (assoc base :body-stream (http-body-open client (http-framing method headers 1073741824)))
                   (assoc base :body (http-read-body client method headers))))))))))
 
@@ -286,71 +286,81 @@
   (try (http2-handle stream handler) (catch err nil))
   (try (tcp-close stream) (catch closed nil)))
 
-;; Only integer handles cross the worker queue. A permit stays with a
-;; stream until its handler has returned, even if the client cancels.
-(defun http2-worker (handler jobs permits stopped)
+;; A slot stays claimed until the handler returns, including on disconnect.
+(defun http2-worker (handler pool)
   (loop [n 0]
-    (let ((stream (recv jobs)))
+    (let ((stream (recv (nth pool 2))))
       (if stream
           (progn
             (http2-process stream handler)
-            (send permits true)
+            (http-pool (nth pool 0) "release-stream")
             (recur 0))
-          (send stopped true)))))
-
-(defun http2-pool (handler path workers)
-  (let ((jobs (chan)) (permits (chan)) (stopped (chan)))
-    (dotimes (i workers)
-      (send permits true)
-      (spawn http2-worker handler jobs permits stopped))
-    (vector jobs permits stopped path workers)))
-
-(defun http2-stop (pool)
-  (close (nth pool 0))
-  (dotimes (i (nth pool 4)) (recv (nth pool 2))))
+          (send (nth pool 3) true)))))
 
 (defun http2-serve (client handler pool)
   (loop [n 0]
     (let ((stream (http2-next client "stream")))
       (when stream
         (if pool
-            (progn
-              (recv (nth pool 1))
-              (send (nth pool 0) stream))
+            (let ((grow (http-pool (nth pool 0) "claim-stream")))
+              (if (nil? grow)
+                  (tcp-close stream)
+                  (progn
+                    (when (= grow 1) (spawn http2-worker handler pool))
+                    (send (nth pool 2) stream))))
             (http2-process stream handler))
         (recur 0)))))
 
-(defun http-accept (listener handler pool)
-  (let ((client (tcp-accept listener)))
-    (try
-      (if (/= (http-negotiate client (if pool (nth pool 3) "")) "http/1.1")
-          (http2-serve client handler pool)
-          (loop [remaining 100]
-            (when (http-exchange client handler remaining (if pool (nth pool 3) ""))
-              (recur (- remaining 1)))))
-      (catch err nil))
-    (try (tcp-close client) (catch closed nil))))
+(defun http-client (client handler pool)
+  (try
+    (if (/= (http-negotiate client "") "http/1.1")
+        (http2-serve client handler pool)
+        (loop [remaining 100]
+          (when (http-exchange client handler remaining "")
+            (recur (- remaining 1)))))
+    (catch err nil))
+  (try (tcp-close client) (catch closed nil)))
 
 (defun http-serve-one (listener handler)
-  (http-accept listener handler nil))
+  (http-client (tcp-accept listener) handler nil))
 
-(defun http-worker (listener handler done pool)
-  (try
-    (loop [n 0]
-      (http-accept listener handler pool)
-      (recur 0))
-    (catch err
-      ;; One worker closes a failed listener. A listener already closed
-      ;; by a handler or another worker is a normal stop signal.
-      (let ((failed (try (tcp-close listener) (catch closed false))))
-        (send done (if failed (error-value err) nil))))))
+(defun http-worker (handler pool)
+  (loop [n 0]
+    (let ((client (recv (nth pool 1))))
+      (if client
+          (progn
+            (http-client client handler pool)
+            (http-pool (nth pool 0) "release-client")
+            (recur 0))
+          (send (nth pool 3) true)))))
 
-(defun http-pool-size (size)
-  (unless (and (= (type-of size) "integer") (>= size 1) (<= size 128))
-    (throw "expected a pool size from 1 to 128"))
-  size)
+(defun http-accept (listener handler pool)
+  (loop [n 0]
+    (unless (nil? (http-pool (nth pool 0) "ready-client"))
+      (let ((client (tcp-accept listener)))
+        ;; A concurrent update may have lowered the limit during accept.
+        (let ((grow (http-pool (nth pool 0) "claim-client")))
+          (if (nil? grow)
+              (tcp-close client)
+              (progn
+                (when (= grow 1) (spawn http-worker handler pool))
+                (send (nth pool 1) client)
+                (recur 0))))))))
 
-(defun http-serve-with (listener handler options)
+(defun http-stop-pool (pool index op)
+  (let ((workers (http-pool (nth pool 0) op)))
+    (close (nth pool index))
+    (dotimes (i workers) (recv (nth pool 3)))))
+
+(defun http-setting (settings key)
+  (if (contains? settings key)
+      (let ((value (get settings key)))
+        (unless (and (= (type-of value) "integer") (> value 0))
+          (throw "expected positive integer HTTP setting"))
+        value)
+      0))
+
+(defun http-configure (listener mode options)
   (unless (map? options) (throw "expected HTTP options map"))
   (let ((defaults (hash-map :connections 4 :workers 8 :stream-path ""
                             :io-timeout-ms 5000 :handshake-timeout-ms 5000
@@ -358,21 +368,48 @@
                             :shutdown-timeout-ms 10000)))
     (unless (every (lambda (key) (contains? defaults key)) (keys options))
       (throw "unknown HTTP option"))
-    (let ((settings (merge defaults options)))
-      (let ((path (get settings :stream-path))
-            (connections (http-pool-size (get settings :connections)))
-            (workers (http-pool-size (get settings :workers))))
-        (unless (string? path) (throw "expected streaming path"))
-        (http-timeouts listener (get settings :io-timeout-ms) (get settings :handshake-timeout-ms)
-                       (get settings :idle-timeout-ms) (get settings :stream-timeout-ms)
-                       (get settings :shutdown-timeout-ms))
-        (let ((done (chan)) (pool (http2-pool handler path workers)))
-          (dotimes (i connections) (spawn http-worker listener handler done pool))
-          (loop [remaining connections failure nil]
-            (if (= remaining 0)
-                (progn (http2-stop pool) (when failure (throw failure)))
-                (let ((result (recv done)))
-                  (recur (- remaining 1) (if (nil? result) failure result))))))))))
+    (let ((settings (if (= mode "start") (merge defaults options) options)))
+      (when (and (contains? settings :stream-path) (not (string? (get settings :stream-path))))
+        (throw "expected streaming path"))
+      (http-settings listener mode
+        (http-setting settings :connections) (http-setting settings :workers)
+        (http-setting settings :io-timeout-ms) (http-setting settings :handshake-timeout-ms)
+        (http-setting settings :idle-timeout-ms) (http-setting settings :stream-timeout-ms)
+        (http-setting settings :shutdown-timeout-ms) (get settings :stream-path 0)))))
+
+(defun http-reconfigure (listener options)
+  (http-configure listener "update" options))
+
+(defun http-cancelled? (request)
+  (let ((token (get request :cancel-token)))
+    (if token (http-cancel token 0) nil)))
+
+(defun http-check-cancelled (request)
+  (when (http-cancelled? request) (throw "HTTP handler cancelled")))
+
+(defun http-cancellable-sleep (request ms)
+  (when (http-cancel (get request :cancel-token) ms)
+    (throw "HTTP handler cancelled")))
+
+(defun http-run (listener handler pool)
+  (let ((failure (try (progn (http-accept listener handler pool) nil)
+                      (catch err
+                        (let ((failed (try (tcp-close listener) (catch closed false))))
+                          (if failed (error-value err) nil))))))
+    ;; Connection workers can submit streams until they exit.
+    (http-stop-pool pool 1 "join-client")
+    (http-stop-pool pool 2 "join-stream")
+    (http-pool (nth pool 0) "finish")
+    (when failure (throw failure))))
+
+(defun http-serve-with (listener handler options)
+  (let ((service (http-configure listener "start" options)))
+    (http-run listener
+      (lambda (request)
+        (let ((r (assoc request :cancel-token service)))
+          (http-check-cancelled r)
+          (handler r)))
+      (vector service (chan) (chan) (chan)))))
 
 (defun http-serve-stream (listener path handler)
   (http-serve-with listener handler (hash-map :stream-path path)))
