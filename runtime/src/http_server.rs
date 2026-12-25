@@ -13,6 +13,7 @@ pub(crate) struct Timeouts {
     pub idle: Duration,
     pub stream: Duration,
     grace: Duration,
+    pub request: Duration,
 }
 
 impl Default for Timeouts {
@@ -25,6 +26,7 @@ impl Default for Timeouts {
             idle: long,
             stream: long,
             grace: long,
+            request: Duration::ZERO,
         }
     }
 }
@@ -62,6 +64,7 @@ pub(crate) struct Peer {
     pub server: Arc<Server>,
     socket: Option<TcpStream>,
     waiting: AtomicBool,
+    disconnected: AtomicBool,
 }
 
 impl Server {
@@ -78,7 +81,7 @@ impl Server {
         if values.contains(&0) {
             return Err("expected positive timeouts".into());
         }
-        self.configure_service(true, [0; 2], values, None)
+        self.configure_service(true, [0; 2], values, -1, None)
     }
 
     // Zero means absent in a partial update. Validate the entire patch
@@ -88,9 +91,11 @@ impl Server {
         start: bool,
         limits: [i64; 2],
         values: [i64; 5],
+        request_ms: i64,
         path: Option<&str>,
     ) -> Result<(), String> {
-        if !limits.iter().all(|v| (0..=224).contains(v))
+        if !(-1..=86_400_000).contains(&request_ms)
+            || !limits.iter().all(|v| (0..=224).contains(v))
             || !values.iter().all(|v| (0..=86_400_000).contains(v))
         {
             return Err("invalid HTTP limits or timeouts".into());
@@ -120,7 +125,11 @@ impl Server {
             idle,
             stream,
             grace,
+            request,
         } = &mut state.timeouts;
+        if request_ms >= 0 {
+            *request = Duration::from_millis(request_ms as u64);
+        }
         for (timeout, ms) in [io, handshake, idle, stream, grace].into_iter().zip(values) {
             if ms != 0 {
                 *timeout = Duration::from_millis(ms as u64);
@@ -221,6 +230,7 @@ impl Server {
             server: self.clone(),
             socket,
             waiting: AtomicBool::new(false),
+            disconnected: AtomicBool::new(false),
         });
         let mut clients = self.tcp.lock().unwrap();
         if self.draining() {
@@ -263,6 +273,59 @@ impl Server {
 }
 
 impl Peer {
+    pub fn disconnected(&self) -> bool {
+        self.disconnected_with(|| self.probe_disconnect())
+    }
+
+    fn disconnected_with(&self, probe: impl FnOnce() -> bool) -> bool {
+        if !self.disconnected.load(Ordering::Acquire) && probe() {
+            self.disconnected.store(true, Ordering::Release);
+        }
+        self.disconnected.load(Ordering::Acquire)
+    }
+
+    fn probe_disconnect(&self) -> bool {
+        let Some(socket) = &self.socket else {
+            return false;
+        };
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            // RDHUP also sees a FIN behind buffered TLS or pipeline data.
+            let mut fd = libc::pollfd {
+                fd: socket.as_raw_fd(),
+                events: libc::POLLRDHUP,
+                revents: 0,
+            };
+            unsafe { libc::poll(&mut fd, 1, 0) > 0 && fd.revents != 0 }
+        }
+        #[cfg(all(unix, not(target_os = "linux")))]
+        {
+            use std::os::fd::AsRawFd;
+            let mut byte = 0u8;
+            // Do not consume pipelined data, or change blocking mode on
+            // the shared socket while TLS or a buffered reader owns it.
+            let n = unsafe {
+                libc::recv(
+                    socket.as_raw_fd(),
+                    (&mut byte as *mut u8).cast(),
+                    1,
+                    libc::MSG_PEEK | libc::MSG_DONTWAIT,
+                )
+            };
+            n == 0
+                || (n < 0
+                    && !matches!(
+                        std::io::Error::last_os_error().kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                    ))
+        }
+        #[cfg(not(unix))]
+        {
+            socket.take_error().ok().flatten().is_some()
+        }
+    }
+
     pub fn request_line<T>(
         &self,
         read: impl FnOnce() -> Result<Option<T>, String>,
@@ -319,14 +382,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn one_shot_socket_error_remains_cancelled() {
+        let peer = Server::new().attach(None).unwrap();
+        // take_error clears SO_ERROR on the first probe.
+        assert!(!peer.disconnected_with(|| false));
+        assert!(peer.disconnected_with(|| true));
+        assert!(peer.disconnected_with(|| false));
+    }
+
+    #[test]
     fn handshake_snapshots_deadline_before_scheduling() {
         let server = Server::new();
         server
-            .configure_service(true, [1; 2], [5; 5], Some(""))
+            .configure_service(true, [1; 2], [5; 5], -1, Some(""))
             .unwrap();
         let work = server.handshake(std::future::pending::<()>());
         server
-            .configure_service(false, [0; 2], [0, 5000, 0, 0, 0], None)
+            .configure_service(false, [0; 2], [0, 5000, 0, 0, 0], -1, None)
             .unwrap();
         tokio::runtime::Builder::new_current_thread()
             .enable_time()
@@ -344,7 +416,7 @@ mod tests {
     fn grow_reuse_and_reject_partial_updates() {
         let server = Server::new();
         server
-            .configure_service(true, [224; 2], [500; 5], Some("/"))
+            .configure_service(true, [224; 2], [500; 5], -1, Some("/"))
             .unwrap();
         for _ in 0..224 {
             assert_eq!(server.pool("claim-client").unwrap(), Some(1));
@@ -352,14 +424,14 @@ mod tests {
         }
         assert!(
             server
-                .configure_service(false, [1, 0], [86_400_001; 5], Some("/bad"))
+                .configure_service(false, [1, 0], [86_400_001; 5], -1, Some("/bad"))
                 .is_err()
         );
         assert_eq!(server.state.lock().unwrap().limits, [224; 2]);
         assert_eq!(server.timeouts().idle, Duration::from_millis(500));
         assert_eq!(&*server.path(&"".into()), "/");
         server
-            .configure_service(false, [1, 1], [0; 5], None)
+            .configure_service(false, [1, 1], [0; 5], -1, None)
             .unwrap();
         for _ in 0..224 {
             server.pool("release-client").unwrap();

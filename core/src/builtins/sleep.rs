@@ -1,6 +1,6 @@
 use crate::ast::Value;
 
-use tokio::time::{Duration, sleep};
+use tokio::time::Duration;
 
 pub fn sleep_fn(args: &[Value]) -> futures::future::LocalBoxFuture<'static, Result<Value, String>> {
     let args = args.to_vec();
@@ -18,7 +18,7 @@ pub fn sleep_fn(args: &[Value]) -> futures::future::LocalBoxFuture<'static, Resu
             return Err("sleep duration cannot be negative".to_string());
         }
 
-        sleep(Duration::from_millis(ms as u64)).await;
+        dlisp_runtime::http_cancel::sleep(Duration::from_millis(ms as u64)).await?;
         Ok(Value::Nil)
     })
 }

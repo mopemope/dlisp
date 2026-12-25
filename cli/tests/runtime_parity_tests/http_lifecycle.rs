@@ -28,7 +28,9 @@ fn http_configuration_rejects_invalid_values_before_starting_workers() {
                      (catch e (print (error? e)))))
               [(hash-map :connections 0) (hash-map :workers 225)
                (hash-map :workers "2") (hash-map :io-timeout-ms -1)
-               (hash-map :shutdown-timeout-ms 0) (hash-map :bogus 1)])
+               (hash-map :shutdown-timeout-ms 0) (hash-map :bogus 1)
+               (hash-map :request-timeout-ms -1) (hash-map :request-timeout-ms 86400001)
+               (hash-map :request-timeout-ms "10")])
             (print (http-shutdown listener))))"#;
     for mode in ["interpreter", "jit", "aot", "aot-release"] {
         let dir = TempDir::new().unwrap();
@@ -43,7 +45,7 @@ fn http_configuration_rejects_invalid_values_before_starting_workers() {
             .timeout(Duration::from_secs(6))
             .assert()
             .success()
-            .stdout("true\n".repeat(7));
+            .stdout("true\n".repeat(10));
     }
 }
 
@@ -445,8 +447,9 @@ fn http_dual_handlers_cancel_after_grace() {
                 (if (= (get r :target) "/h2")
                     (send started true)
                     (progn (recv started) (http-shutdown listener)))
-                (try (http-cancellable-sleep r 30000)
-                     (catch e (send done (http-cancelled? r)))))
+                (try (if (= (get r :target) "/h2") (sleep 30000) (recv (chan)))
+                     (catch e (send done (and (http-cancelled? r)
+                          (= (error-value e) "HTTP handler cancelled"))))))
               (hash-map :workers 2 :shutdown-timeout-ms 300))
             (unless (and (recv done) (recv done)) (throw "expected two cancellations")))))"#,
     )
@@ -487,6 +490,198 @@ fn http_dual_handlers_cancel_after_grace() {
                     .await
                     .unwrap();
                 stop.finish().await.unwrap();
+                while child.try_wait().unwrap().is_none() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect(mode);
+        });
+        exited(mode, child);
+    });
+}
+
+#[test]
+fn http_request_deadlines_and_tcp_disconnect_interrupt_waits() {
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("deadline.lisp");
+    fs::write(
+        &source,
+        r#"
+      (require "http")
+      (defun independent (result)
+        (sleep 50)
+        (send result true))
+      (defun main ()
+        (let ((listener (tcp-listen "127.0.0.1:0"))
+              (child (chan)) (waiting (chan)) (observed (chan)) (empty (chan)))
+          (print (tcp-local-addr listener))
+          (http-serve-with listener
+            (lambda (r)
+              (let ((path (get r :target)))
+                (cond
+                  ((= path "/deadline") (recv empty))
+                  ((= path "/override")
+                    (progn (http-request-timeout r 70) (sleep 30000)))
+                  ((= path "/update")
+                    (http-reconfigure listener (hash-map :request-timeout-ms 0)))
+                  ((= path "/disconnect")
+                    (progn
+                      (send waiting true)
+                      (try (recv empty)
+                           (catch e (send observed (and (http-cancelled? r)
+                              (= (error-value e) "HTTP handler cancelled")))))))
+                  ((= path "/child") (recv child))
+                  ((= path "/ready") (recv waiting))
+                  ((= path "/stop")
+                    (progn
+                      (unless (recv observed) (throw "not cancelled"))
+                      (http-shutdown listener))))
+                (if (= path "/producer")
+                    (http-stream-response 200
+                      (lambda (out)
+                        (http-stream-write out "start")
+                        (http-request-timeout r 200)
+                        (try (sleep 30000)
+                             (catch e
+                               (spawn independent child)
+                               (throw (error-value e))))))
+                    (http-response 200 "ok"))))
+            (hash-map :connections 2 :request-timeout-ms 150))))"#,
+    )
+    .unwrap();
+    with_http_server(&source, &[], |mode, addr, child| {
+        let mut s = http_socket(addr);
+        s.write_all(
+            concat!(
+                "GET /deadline HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                "GET /update HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                "GET /override HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let mut response = String::new();
+        s.read_to_string(&mut response).unwrap();
+        assert_eq!(
+            response
+                .split("HTTP/1.1 ")
+                .skip(1)
+                .map(|r| &r[..3])
+                .collect::<Vec<_>>(),
+            ["504", "200", "504", "200"],
+            "{mode} {response}"
+        );
+        let get = |path: &str| {
+            let mut client = http_socket(addr);
+            write!(
+                client,
+                "GET /{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            client
+        };
+        response.clear();
+        get("producer").read_to_string(&mut response).unwrap();
+        assert!(response.ends_with("5\r\nstart\r\n"), "{mode} {response}");
+        response.clear();
+        get("child").read_to_string(&mut response).unwrap();
+        assert!(response.ends_with("ok"), "{mode} {response}");
+        let blocked = get("disconnect");
+        for path in ["ready", "stop"] {
+            if path == "stop" {
+                blocked.shutdown(std::net::Shutdown::Both).unwrap();
+            }
+            response.clear();
+            get(path).read_to_string(&mut response).unwrap();
+            assert!(response.ends_with("ok"), "{mode} {path} {response}");
+        }
+        exited(mode, child);
+    });
+}
+
+#[test]
+fn http_stream_reset_disconnect_and_deadlines() {
+    let dir = TempDir::new().unwrap();
+    let (cert, key) = localhost_identity(&dir);
+    let source = dir.path().join("cancel.lisp");
+    fs::write(
+        &source,
+        r#"
+      (require "http")
+      (defun main ()
+        (let ((args (script-args)) (started (chan)) (done (chan)))
+          (let ((listener (https-listen (nth args 0) (nth args 1) (nth args 2))))
+            (print (tcp-local-addr listener))
+            (http-serve-with listener
+              (lambda (r)
+                (let ((path (get r :target)))
+                  (cond
+                    ((= path "/block")
+                      (progn
+                        (send started true)
+                        (try (sleep 30000)
+                             (catch e (send done (http-cancelled? r))))))
+                    ((= path "/ready") (recv started))
+                    ((= path "/observed") (unless (recv done) (throw "missing cancellation")))
+                    ((= path "/deadline") (progn (http-request-timeout r 60) (recv (chan))))
+                    ((= path "/stop") (http-shutdown listener)))
+                  (http-response 200 "ok")))
+              (hash-map :workers 2)))))"#,
+    )
+    .unwrap();
+    with_http_server(&source, &[&cert, &key], |mode, addr, child| {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                let mut config = h2_client_config(&cert).with_no_client_auth();
+                config.alpn_protocols = vec![b"h2".to_vec()];
+                let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config));
+                let tls = connector
+                    .connect(
+                        "localhost".try_into().unwrap(),
+                        tokio::net::TcpStream::connect(addr).await.unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let (mut h2, driver) = h2::client::handshake(tls).await.unwrap();
+                tokio::spawn(driver);
+                let get = |path: &str| {
+                    http::Request::get(format!("https://localhost/{path}"))
+                        .body(())
+                        .unwrap()
+                };
+                let (deadline, _) = h2.send_request(get("deadline"), true).unwrap();
+                assert_eq!(deadline.await.unwrap().status(), 504);
+                let (_blocked, mut reset) = h2.send_request(get("block"), true).unwrap();
+                let (ready, _) = h2.send_request(get("ready"), true).unwrap();
+                assert_eq!(ready.await.unwrap().status(), 200);
+                reset.send_reset(h2::Reason::CANCEL);
+                let (observed, _) = h2.send_request(get("observed"), true).unwrap();
+                assert_eq!(observed.await.unwrap().status(), 200);
+                let endpoint = http3_endpoint(h2_client_config(&cert).with_no_client_auth());
+                let conn = endpoint.connect(addr, "localhost").unwrap().await.unwrap();
+                let (mut transport, mut h3) =
+                    h3::client::new(h3_quinn::Connection::new(conn.clone()))
+                        .await
+                        .unwrap();
+                tokio::spawn(async move { transport.wait_idle().await });
+                let mut deadline = h3.send_request(get("deadline")).await.unwrap();
+                deadline.finish().await.unwrap();
+                assert_eq!(deadline.recv_response().await.unwrap().status(), 504);
+                let mut blocked = h3.send_request(get("block")).await.unwrap();
+                blocked.finish().await.unwrap();
+                let (ready, _) = h2.send_request(get("ready"), true).unwrap();
+                assert_eq!(ready.await.unwrap().status(), 200);
+                conn.close(0u32.into(), b"done");
+                let (observed, _) = h2.send_request(get("observed"), true).unwrap();
+                assert_eq!(observed.await.unwrap().status(), 200);
+                let (stop, _) = h2.send_request(get("stop"), true).unwrap();
+                assert_eq!(h2_body(stop.await.unwrap()).await, b"ok");
                 while child.try_wait().unwrap().is_none() {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }

@@ -214,7 +214,7 @@ async fn drive(
                     let (mut send, recv) = stream.split();
                     let progress = Notify::new();
                     let result = {
-                        let work = serve(req, &mut send, recv, &path, jobs, &progress);
+                        let work = serve(req, &mut send, recv, &path, jobs, &progress,server.clone());
                         tokio::pin!(work);
                         loop {
                             tokio::select! {
@@ -335,7 +335,9 @@ async fn serve(
     path: &str,
     jobs: mpsc::SyncSender<Job>,
     progress: &Notify,
+    server: Arc<Server>,
 ) -> Result<(), Code> {
+    let (_guard, lifetime) = watch::channel(server);
     let mut request = match head(req, path) {
         Ok(req) => req,
         Err(error) => return error.reject(out, progress).await,
@@ -353,6 +355,7 @@ async fn serve(
             Err(error) => return error.reject(out, progress).await,
         };
         jobs.try_send(Job {
+            lifetime,
             request,
             reply,
             body: None,
@@ -367,6 +370,7 @@ async fn serve(
     }
     let (tx, body) = tokio::sync::mpsc::channel(1);
     jobs.try_send(Job {
+        lifetime,
         request,
         reply,
         body: Some(body),

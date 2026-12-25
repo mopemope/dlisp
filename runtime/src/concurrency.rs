@@ -217,6 +217,22 @@ pub unsafe extern "C" fn dlisp_chan_try_recv(chan: *mut DlispValue) -> *mut Dlis
 /// `chan` must be a channel `DlispValue` (or null).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_chan_recv(chan: *mut DlispValue) -> *mut DlispValue {
+    if let Some(request) = crate::http_cancel::current() {
+        loop {
+            if request.cancelled() {
+                return crate::errors::raise_message(crate::http_cancel::CANCELLED);
+            }
+            if let Some((value, _)) = unsafe {
+                poll_inner(
+                    chan,
+                    crate::http_cancel::STEP.as_millis() as i64,
+                    Some(&request),
+                )
+            } {
+                return value;
+            }
+        }
+    }
     unsafe { dlisp_chan_poll(chan, -1, std::ptr::null_mut()) }
 }
 
@@ -231,6 +247,21 @@ pub unsafe fn poll_channel(
     chan: *mut DlispValue,
     timeout_ms: i64,
 ) -> Option<(*mut DlispValue, bool)> {
+    unsafe { poll_inner(chan, timeout_ms, None) }
+}
+
+/// Like poll_channel, but cancellation wins before dequeuing a message.
+/// # Safety
+/// The channel must be null or a valid runtime channel.
+pub unsafe fn poll_recv(chan: *mut DlispValue, timeout_ms: i64) -> Option<(*mut DlispValue, bool)> {
+    unsafe { poll_inner(chan, timeout_ms, crate::http_cancel::current().as_deref()) }
+}
+
+unsafe fn poll_inner(
+    chan: *mut DlispValue,
+    timeout_ms: i64,
+    request: Option<&crate::http_cancel::Request>,
+) -> Option<(*mut DlispValue, bool)> {
     let Some(data) = chan_data(chan) else {
         return Some((dlisp_make_nil(), false));
     };
@@ -244,6 +275,11 @@ pub unsafe fn poll_channel(
         // Value presence and closed flag are read under one lock hold: no
         // concurrent send can be dropped in favour of a later close.
         if !state.head.is_null() || state.closed {
+            if request.is_some_and(|r| r.cancelled()) {
+                // Pass the wakeup on to another receiver.
+                data.not_empty.notify_one();
+                return None;
+            }
             let closed = state.closed;
             let value = pop_locked(&mut state);
             drop(state);
@@ -432,6 +468,22 @@ mod tests {
             assert_eq!(dlisp_chan_poll(ch, 0, &mut closed), nil);
             assert_eq!(closed, 1);
             assert_eq!((*dlisp_chan_recv(ch)).type_, ValueType::Nil);
+        }
+    }
+
+    #[test]
+    fn cancelled_receiver_leaves_queued_message_for_next_worker() {
+        use crate::http_cancel::{Request, Source};
+        let (sender, lifetime) = tokio::sync::watch::channel(crate::http_server::Server::new());
+        let request = Request::new(Source::Stream(lifetime));
+        drop(sender);
+        unsafe {
+            crate::gc::dlisp_gc_init();
+            let ch = dlisp_chan_new();
+            let message = dlisp_make_int(42);
+            dlisp_chan_send(ch, message);
+            assert!(poll_inner(ch, 10, Some(&request)).is_none());
+            assert_eq!(poll_channel(ch, 0), Some((message, false)));
         }
     }
 

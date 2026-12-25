@@ -409,7 +409,9 @@ fn compile_unary<M: Module>(
     let result = ctx.builder.inst_results(call)[0];
     if matches!(
         op,
-        "keys"
+        "sleep"
+            | "recv"
+            | "keys"
             | "string-length"
             | "string-upper"
             | "string-lower"

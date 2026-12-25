@@ -105,7 +105,7 @@
 (defun http-reason (code)
   (get (hash-map 200 "OK" 201 "Created" 400 "Bad Request" 404 "Not Found"
                  411 "Length Required" 413 "Content Too Large" 417 "Expectation Failed"
-                 500 "Internal Server Error") code))
+                 500 "Internal Server Error" 504 "Gateway Timeout") code))
 
 (defun http-body? (data)
   (or (string? data)
@@ -218,12 +218,23 @@
       (throw 400))
     (http-websocket client (get headers "sec-websocket-key" "") response headers)))
 
+;; Keep the scope active through response producers and WebSocket callbacks.
+(defun http-invoke (handle handler request)
+  (let ((token (http-cancel handle "begin")))
+    (let ((response (try
+                      (when (http-cancel token "dispatch")
+                        (handler (assoc request :cancel-token token)))
+                      (catch err nil))))
+      (if (http-cancel token "expired")
+          (http-response 504 (http-reason 504))
+          response))))
+
 (defun http-dispatch (client handler path)
   (try
     (let ((request (http-request client path)))
       (when request
         (let ((stream (get request :body-stream))
-              (response (try (handler request) (catch err nil))))
+              (response (http-invoke client handler request)))
           (let ((state (if stream (http-body-next stream "status") 200)))
             ;; A response producer may capture the upload handle. Keep it
             ;; alive until the producer finishes, then close the connection
@@ -243,7 +254,7 @@
             (http-response code (http-reason code))
             (http-response 400 (http-reason 400)))))))
 
-(defun http-exchange (client handler remaining path)
+(defun http-exchange-inner (client handler remaining path)
   (let ((response (http-dispatch client handler path)))
     (when response
       (let ((persistent (and (> remaining 1) (get response :persistent false) (not (http-draining client)))))
@@ -257,13 +268,19 @@
           (when input (try (tcp-close input) (catch closed nil)))
           result)))))
 
+(defun http-exchange (client handler remaining path)
+  (let ((result (try (http-exchange-inner client handler remaining path)
+                     (catch err false))))
+    (http-cancel client "end")
+    result))
+
 (defun http2-handle (stream handler)
   (try
     (let ((fields (http2-next stream)))
       (when fields
         (let ((base (hash-map :method (nth fields 0) :target (nth fields 1)
                               :headers (nth fields 2))))
-          (let ((response (handler (if (nil? (nth fields 3))
+          (let ((response (http-invoke stream handler (if (nil? (nth fields 3))
                                       (assoc base :body-stream stream)
                                       (assoc base :body (nth fields 3))))))
             (unless (map? response) (throw 500))
@@ -284,6 +301,7 @@
 
 (defun http2-process (stream handler)
   (try (http2-handle stream handler) (catch err nil))
+  (http-cancel stream "end")
   (try (tcp-close stream) (catch closed nil)))
 
 ;; A slot stays claimed until the handler returns, including on disconnect.
@@ -360,22 +378,33 @@
         value)
       0))
 
+(defun http-validate-timeout (ms)
+  (unless (and (= (type-of ms) "integer") (>= ms 0) (<= ms 86400000))
+    (throw "expected request timeout from 0 to 86400000 ms"))
+  ms)
+
+(defun http-request-timeout (request ms)
+  (http-cancel (get request :cancel-token) "timeout" (http-validate-timeout ms)))
+
 (defun http-configure (listener mode options)
   (unless (map? options) (throw "expected HTTP options map"))
   (let ((defaults (hash-map :connections 4 :workers 8 :stream-path ""
                             :io-timeout-ms 5000 :handshake-timeout-ms 5000
                             :idle-timeout-ms 10000 :stream-timeout-ms 10000
-                            :shutdown-timeout-ms 10000)))
+                            :shutdown-timeout-ms 10000 :request-timeout-ms 0)))
     (unless (every (lambda (key) (contains? defaults key)) (keys options))
       (throw "unknown HTTP option"))
     (let ((settings (if (= mode "start") (merge defaults options) options)))
       (when (and (contains? settings :stream-path) (not (string? (get settings :stream-path))))
         (throw "expected streaming path"))
+      (when (contains? settings :request-timeout-ms)
+        (http-validate-timeout (get settings :request-timeout-ms)))
       (http-settings listener mode
         (http-setting settings :connections) (http-setting settings :workers)
         (http-setting settings :io-timeout-ms) (http-setting settings :handshake-timeout-ms)
         (http-setting settings :idle-timeout-ms) (http-setting settings :stream-timeout-ms)
-        (http-setting settings :shutdown-timeout-ms) (get settings :stream-path 0)))))
+        (http-setting settings :shutdown-timeout-ms) (get settings :stream-path 0)
+        (get settings :request-timeout-ms -1)))))
 
 (defun http-reconfigure (listener options)
   (http-configure listener "update" options))
@@ -404,11 +433,7 @@
 
 (defun http-serve-with (listener handler options)
   (let ((service (http-configure listener "start" options)))
-    (http-run listener
-      (lambda (request)
-        (let ((r (assoc request :cancel-token service)))
-          (http-check-cancelled r)
-          (handler r)))
+    (http-run listener handler
       (vector service (chan) (chan) (chan)))))
 
 (defun http-serve-stream (listener path handler)
