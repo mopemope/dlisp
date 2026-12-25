@@ -27,7 +27,7 @@ pub mod sys;
 pub mod type_ops;
 pub mod vector;
 
-pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 32] = [
+pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 33] = [
     ("script-args", Value::NativeFunc(sys::get_script_args)),
     ("read-line", Value::NativeFunc(io::read_line)),
     ("read-stdin", Value::NativeFunc(io::read_stdin)),
@@ -37,6 +37,7 @@ pub(crate) const TRACKED_COMPILED_BUILTINS: [(&str, Value); 32] = [
     ("tcp-read-line", Value::NativeFunc(net::tcp_read_line)),
     ("http-negotiate", Value::NativeFunc(net::http_negotiate)),
     ("http2-next", Value::NativeFunc(net::http2_next)),
+    ("http3-listen", Value::NativeFunc(net::http3_listen)),
     ("http-stream-open", Value::NativeFunc(net::http_stream_open)),
     (
         "websocket-write-part",
@@ -130,6 +131,10 @@ pub fn install(env: &mut Environment) {
         Value::NativeFunc(net::http_negotiate),
     );
     env.set("http2-next".to_string(), Value::NativeFunc(net::http2_next));
+    env.set(
+        "http3-listen".to_string(),
+        Value::NativeFunc(net::http3_listen),
+    );
     env.set(
         "http-stream-open".to_string(),
         Value::NativeFunc(net::http_stream_open),

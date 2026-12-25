@@ -187,7 +187,7 @@
 
 - `(http-serve listener handler)` は接続用の 4 個の `spawn` タスクで最大 4 接続を同時に処理する。待受を閉じると処理中の接続が終了してから戻る。接続受付が中断された場合や接続が確立前に破棄された場合は再試行し、その他の受付エラーでは待受を閉じて全ワーカー終了後にエラーを送出する。`(http-serve-one listener handler)` はワーカーを生成せず、1 接続だけを HTTP/2 でも逐次処理する。待受ハンドルは呼び出し元で管理する。
 - `(http-read-request client)` の戻り値を handler に渡す。リクエスト開始前の EOF とアイドルタイムアウトでは `nil` を返す。`:method` は文字列、`:target` はクエリを含む未加工のリクエストターゲット、`:headers` は小文字の名前から文字列へのマップ、`:body` はバイトの整数ベクター。
-- HTTP/1.1 では Host 必須。ヘッダーは ASCII の最大 64 行、名前は最大 128 文字。重複と GET の非空本文は 400、Expect は 417。POST は 20 桁以内の十進 Content-Length か Transfer-Encoding: chunked の一方が必要。両方を指定した場合や他の転送符号化、途中 EOF は 400、両方の欠落は 411、通常の受信で桁数超過またはデコード後 65536 バイト超は 413。構文エラー後は接続を閉じる。
+- HTTP/1.1 では Host 必須。ヘッダーは ASCII の最大 64 行、名前は最大 128 文字。WebSocket のサブプロトコル・拡張候補を除くヘッダーの重複と GET の非空本文は 400、Expect は 417。POST は 20 桁以内の十進 Content-Length か Transfer-Encoding: chunked の一方が必要。両方を指定した場合や他の転送符号化、途中 EOF は 400、両方の欠落は 411、通常の受信で桁数超過またはデコード後 65536 バイト超は 413。構文エラー後は接続を閉じる。
 - `(http-read-line client)` は CRLF を必須とし、改行込み 8192 バイトまで。`(http-read-chunks client)` は 16 進のサイズ行、データ、終端、トレーラーまで消費し、バイトベクターを返す。拡張は読み飛ばし、最大 64 行のトレーラーはヘッダーに混ぜず破棄する。本文またはサイズ行合計が 65536 バイトを超えると `nil` を返し、呼び出し側で接続を閉じる。
 - `(http-chunked-response status chunks)` は文字列またはバイトベクターを要素とするベクターを受け取り、空要素を飛ばして順に送信する。文字列だけなら text/plain、それ以外は application/octet-stream。Content-Length は併用しない。`(http-write-chunk client data)` は 1 チャンクを送信し、空データなら終端を送る。
 - handler は `(http-response status body)` で応答を作る。ステータスは 200、201、400、404、411、413、417、500 に対応する。`(http-write-response client response)` は文字列を UTF-8 の text/plain、バイトベクターを application/octet-stream として送る。handler の例外には 500 を返す。
@@ -200,6 +200,11 @@
 - `(http2-reply client status parts)` は直前に受け取ったストリームに応答する。第 3 引数は文字列やバイトベクターを並べたベクター。`(http-chunked-response status chunks)` の各要素も連結して DATA フレームで送る。Connection と Transfer-Encoding は送らない。
 - `(http2-next client "stream")` はストリーム専用ハンドルを返す。これを引数に `(http2-next stream)` で一度だけリクエストを取得し、`(http2-reply stream status parts)` で応答したら `(tcp-close stream)` で解放する。キャンセル済みならリクエストは nil。標準ライブラリがこの手順を管理する。
 
+### HTTP/3
+
+- `(http3-listen address cert-file key-file)` は IP アドレスとポートを指定して UDP で待ち受ける。QUIC と TLS 1.3 を使い、ALPN は h3。PEM と任意の第 4 引数のクライアント CA は tls-listen と同じ形式。TCP の待ち受けと Alt-Svc の広告は行わない。
+- `(http-serve listener handler)` と `(http-serve-stream listener target handler)` で HTTPS の GET と POST を扱う。HTTP/2 と同じ要求マップ、ストリーム専用ハンドル、本文上限、並列ワーカーを使う。接続ごとに同時 16 ストリームまで。10 秒間転送が進まない応答はリセットする。WebSocket は HTTP/1.1 と HTTP/2 に限定する。
+
 ### 本文のストリーミング
 
 - `(http-serve-stream listener target handler)` はクエリ込みの target に完全一致する POST だけをストリーミングで扱う。ハンドラーは `:body` の代わりに `:body-stream` を受け取り、`(http-body-next stream)` を繰り返して最大 16384 バイトずつ整数ベクターで読む。正常終了は nil、途中切断や不正な形式はエラー。ハンドルはハンドラーとその応答生成コールバック内だけで使い、解放はサーバーに任せる。本文は最大 1 GiB。HTTP/1.1 のサイズ行合計にも同じ上限を適用する。
@@ -210,6 +215,9 @@
 
 ### WebSocket
 
+- `(websocket-select request protocols)` はサーバーの候補ベクターの順で、大文字小文字を区別してクライアントの提示と照合する。一致しなければ nil。`(websocket-protocol response selected)` は選んだ名前を応答に設定し、nil なら応答をそのまま返す。必須の場合はハンドラーで不一致を拒否する。Sec-WebSocket-Protocol と Sec-WebSocket-Extensions の複数行はカンマ区切りで結合する。
+- `(websocket-deflate response)` は通常・分割の両モードで permessage-deflate の交渉を有効にする。送信窓は 15 ビット固定で双方ともメッセージごとに圧縮履歴を破棄する。引用符付きの拡張一覧や対応できない提案では圧縮しない。受信上限は展開後にも適用する。機密情報と外部入力が混在するメッセージでは圧縮を避ける。
+- 低水準の `(websocket-open client key mode selected offered extensions)` はモード "messages" または "parts"、選択名、候補一覧、拡張一覧を受け取る。未選択や圧縮無効の場合は対応する引数を空文字列にする。提示されていない名前は選択できない。
 - HTTP/1.1 GET のハンドラーから `(websocket-response callback)` を返すと、サーバーは Upgrade、Connection、バージョン 13 とキーを検証し、101 応答後に callback を WebSocket ハンドル付きで呼ぶ。無効な要求には 400 を返す。Origin の許可判定や認可はハンドラー側で行う。
 - `(websocket-open client key)` が接続を切り替える。`(websocket-read ws)` は文字列またはバイトベクターを返し、Close なら nil。`(websocket-write ws data)` は同じ型を送る。Ping に自動応答し、分割フレームは再構成する。通常モードのメッセージは最大 1 MiB。NUL を含むデータにはバイナリを使う。読み書きは逐次処理で HTTP/1.1 では TCP の 5 秒タイムアウトが適用される。callback 終了時に接続を閉じる。TLS とクライアント証明書認証も利用できる。
 - HTTP/2 では RFC 8441 の拡張 CONNECT を有効にする。メソッドは CONNECT、プロトコルは websocket、スキームは https、バージョンは 13。ハンドラーには `:method` が "CONNECT" の要求を渡す。許可時は 200 を返し、該当ストリームの DATA で WebSocket フレームを転送する。HTTP/1.1 用のキーは使わない。専用ハンドルを使わない従来の `(http2-next client)` は拡張 CONNECT だけに 400 を返し、次の要求を待つ。接続中は HTTP/2 ワーカーを 1 個使用する。

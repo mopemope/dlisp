@@ -14,10 +14,10 @@ use tokio_rustls::server::TlsStream;
 
 type Transport = TlsStream<tokio::net::TcpStream>;
 const WAIT: Duration = Duration::from_secs(5);
-const LIMIT: usize = 65536;
-const STREAMS: usize = 16;
+pub(crate) const LIMIT: usize = 65536;
+pub(crate) const STREAMS: usize = 16;
 
-static DRIVER: LazyLock<std::io::Result<Runtime>> = LazyLock::new(|| {
+pub(crate) static DRIVER: LazyLock<std::io::Result<Runtime>> = LazyLock::new(|| {
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     // AOT enters through a C entry point, without Rust main's SIGPIPE
     // disposition. Keep broken pipes local to the network I/O threads.
@@ -31,17 +31,19 @@ static DRIVER: LazyLock<std::io::Result<Runtime>> = LazyLock::new(|| {
     builder.worker_threads(2).enable_all().build()
 });
 
-struct Reply {
-    status: StatusCode,
-    binary: bool,
-    data: Bytes,
-    chunks: Option<Body>,
-    tunnel: bool,
+pub(crate) struct Reply {
+    pub(crate) headers: http::HeaderMap,
+    pub(crate) status: StatusCode,
+    pub(crate) binary: bool,
+    pub(crate) data: Bytes,
+    pub(crate) chunks: Option<Body>,
+    pub(crate) tunnel: bool,
 }
 
 impl Reply {
-    fn error(code: u16) -> Self {
+    pub(crate) fn error(code: u16) -> Self {
         Self {
+            headers: http::HeaderMap::new(),
             status: StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST),
             binary: false,
             data: Bytes::new(),
@@ -52,16 +54,16 @@ impl Reply {
 }
 
 pub(crate) struct Job {
-    request: Request,
-    reply: oneshot::Sender<Reply>,
-    body: Option<Body>,
+    pub(crate) request: Request,
+    pub(crate) reply: oneshot::Sender<Reply>,
+    pub(crate) body: Option<Body>,
 }
 
 pub(crate) struct Session {
-    jobs: mpsc::Receiver<Job>,
-    pending: Option<oneshot::Sender<Reply>>,
+    pub(crate) jobs: mpsc::Receiver<Job>,
+    pub(crate) pending: Option<oneshot::Sender<Reply>>,
     // Dropping this sender cancels the driver and any unfinished streams.
-    _stop: oneshot::Sender<()>,
+    pub(crate) _stop: oneshot::Sender<()>,
 }
 
 impl Session {
@@ -97,7 +99,7 @@ impl Session {
     }
 }
 
-type Body = tokio::sync::mpsc::Receiver<Option<Bytes>>;
+pub(crate) type Body = tokio::sync::mpsc::Receiver<Option<Bytes>>;
 
 pub(crate) struct Exchange {
     tunnel: bool,
@@ -122,12 +124,13 @@ impl Exchange {
         }
     }
 
-    fn start(&mut self, status: StatusCode) -> Result<Writer, String> {
+    fn start(&mut self, status: StatusCode, headers: http::HeaderMap) -> Result<Writer, String> {
         let (tx, rx) = tokio::sync::mpsc::channel(1);
         self.pending
             .take()
             .ok_or("response already started")?
             .send(Reply {
+                headers,
                 status,
                 binary: true,
                 data: Bytes::new(),
@@ -138,7 +141,7 @@ impl Exchange {
         Ok(Writer(tx))
     }
 
-    pub(crate) fn tunnel(&mut self) -> Result<Tunnel, String> {
+    pub(crate) fn tunnel(&mut self, headers: http::HeaderMap) -> Result<Tunnel, String> {
         if !self.tunnel {
             return Err("expected WebSocket CONNECT".into());
         }
@@ -146,7 +149,7 @@ impl Exchange {
         Ok(Tunnel {
             body,
             buffer: Bytes::new(),
-            writer: self.start(StatusCode::OK)?,
+            writer: self.start(StatusCode::OK, headers)?,
             eof: false,
         })
     }
@@ -155,7 +158,7 @@ impl Exchange {
         if self.tunnel {
             return Err("expected HTTP request".into());
         }
-        self.output = Some(self.start(status_code(status)?)?);
+        self.output = Some(self.start(status_code(status)?, http::HeaderMap::new())?);
         Ok(Output::Success)
     }
 
@@ -294,6 +297,7 @@ fn send_reply(
     let reply = pending.take().ok_or("no HTTP/2 request")?;
     // A peer resetting one stream must not terminate the connection.
     let _ = reply.send(Reply {
+        headers: http::HeaderMap::new(),
         status,
         binary,
         data: data.into(),
@@ -409,6 +413,63 @@ async fn drive(
     }
 }
 
+pub(crate) fn request_head(parts: http::request::Parts, path: &str) -> Result<Request, u16> {
+    if parts.headers.len() > 64 {
+        return Err(400);
+    }
+    let target = parts.uri.path_and_query().ok_or(400u16)?.as_str();
+    if !target.starts_with('/') || target.contains('\0') {
+        return Err(400);
+    }
+    let mut headers = std::collections::HashMap::<String, String>::new();
+    for (key, value) in &parts.headers {
+        let value = value.to_str().map_err(|_| 400u16)?;
+        if let Some(previous) = headers.get_mut(key.as_str()) {
+            previous.push_str(match key.as_str() {
+                "cookie" => "; ",
+                "sec-websocket-protocol" | "sec-websocket-extensions" => ", ",
+                _ => return Err(400),
+            });
+            previous.push_str(value);
+        } else {
+            headers.insert(key.to_string(), value.to_string());
+        }
+    }
+    if let Some(authority) = parts.uri.authority() {
+        if headers
+            .get("host")
+            .is_some_and(|host| !host.eq_ignore_ascii_case(authority.as_str()))
+        {
+            return Err(400);
+        }
+        headers.insert("host".into(), authority.to_string());
+    }
+    if headers.get("host").is_none_or(String::is_empty) {
+        return Err(400);
+    }
+    if headers.contains_key("expect") {
+        return Err(417);
+    }
+    let streaming = target == path && parts.method == http::Method::POST;
+    let limit = if streaming {
+        crate::http::MAX_STREAM
+    } else {
+        LIMIT
+    };
+    if let Some(length) = headers.get("content-length")
+        && length.parse::<usize>().map_err(|_| 400u16)? > limit
+    {
+        return Err(413);
+    }
+    Ok(Request {
+        method: parts.method.to_string(),
+        target: target.into(),
+        headers,
+        body: Vec::new(),
+        streaming,
+    })
+}
+
 async fn read_request(
     req: http::Request<h2::RecvStream>,
     path: &str,
@@ -439,60 +500,8 @@ async fn read_request(
     {
         return Err(400);
     }
-    if parts.headers.len() > 64 {
-        return Err(400);
-    }
-    let target = parts.uri.path_and_query().ok_or(400u16)?.as_str();
-    if !target.starts_with('/') || target.contains('\0') {
-        return Err(400);
-    }
-    let mut headers = std::collections::HashMap::<String, String>::new();
-    for (key, value) in &parts.headers {
-        let value = value.to_str().map_err(|_| 400u16)?;
-        if key == http::header::COOKIE
-            && let Some(cookie) = headers.get_mut("cookie")
-        {
-            cookie.push_str("; ");
-            cookie.push_str(value);
-            continue;
-        }
-        if headers.insert(key.to_string(), value.to_string()).is_some() {
-            return Err(400);
-        }
-    }
-    if let Some(authority) = parts.uri.authority() {
-        if headers
-            .get("host")
-            .is_some_and(|host| !host.eq_ignore_ascii_case(authority.as_str()))
-        {
-            return Err(400);
-        }
-        headers.insert("host".into(), authority.to_string());
-    }
-    if headers.get("host").is_none_or(String::is_empty) {
-        return Err(400);
-    }
-    if headers.contains_key("expect") {
-        return Err(417);
-    }
-    let streaming = target == path && parts.method == http::Method::POST;
-    let limit = if streaming {
-        crate::http::MAX_STREAM
-    } else {
-        LIMIT
-    };
-    if let Some(length) = headers.get("content-length")
-        && length.parse::<usize>().map_err(|_| 400u16)? > limit
-    {
-        return Err(413);
-    }
-    let mut request = Request {
-        method: parts.method.to_string(),
-        target: target.into(),
-        headers,
-        body: Vec::new(),
-        streaming,
-    };
+    let mut request = request_head(parts, path)?;
+    let streaming = request.streaming;
     if streaming || tunnel {
         return Ok((request, Some(stream)));
     }
@@ -509,7 +518,7 @@ async fn read_request(
             .map_err(|_| 400u16)?;
     }
     stream.trailers().await.map_err(|_| 400u16)?;
-    if parts.method == http::Method::GET && !body.is_empty() {
+    if request.method == "GET" && !body.is_empty() {
         return Err(400);
     }
     Ok((request, None))
@@ -612,6 +621,7 @@ async fn respond_with(
 ) -> Result<(), h2::Error> {
     let mut response = Response::new(());
     *response.status_mut() = reply.status;
+    *response.headers_mut() = reply.headers;
     if !reply.tunnel {
         response.headers_mut().insert(
             "content-type",

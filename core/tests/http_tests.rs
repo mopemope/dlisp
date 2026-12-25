@@ -45,6 +45,10 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
             "http-websocket",
             "websocket-stream-response",
             "echo-parts",
+            "websocket-select",
+            "websocket-protocol",
+            "echo-options",
+            "websocket-deflate",
             "websocket-response",
             "http-upgrade",
             "echo-messages",
@@ -138,7 +142,7 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
         let mut ws = std::net::TcpStream::connect(&addr).unwrap();
         ws.set_read_timeout(Some(std::time::Duration::from_secs(5)))
             .unwrap();
-        let mut wire=b"GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n".to_vec();
+        let mut wire=b"GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: echo.v1, echo.v2\r\n\r\n".to_vec();
         wire.extend([
             1,
             129,
@@ -168,6 +172,11 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
             .unwrap();
         let mut messages = Vec::new();
         ws.read_to_end(&mut messages).unwrap();
+        assert!(
+            String::from_utf8_lossy(&messages)
+                .to_ascii_lowercase()
+                .contains("sec-websocket-protocol: echo.v2\r\n")
+        );
         assert!(messages.starts_with(b"HTTP/1.1 101 "));
         assert!(
             messages.ends_with(b"\r\n\r\n\x81\x02hi\x88\x00"),

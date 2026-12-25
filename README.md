@@ -103,10 +103,23 @@ head -c 262144 /dev/zero | curl -sS -H 'Expect:' --data-binary @- http://127.0.0
 `/ws` はテキストとバイナリをエコーします。ブラウザーの開発者ツールで試す場合はサンプルのトップページを開き、コンソールから接続します。
 
 ```js
-const ws = new WebSocket("ws://127.0.0.1:8080/ws")
+const ws = new WebSocket("ws://127.0.0.1:8080/ws", ["echo.v1", "echo.v2"])
 ws.onopen = () => ws.send("こんにちは")
 ws.onmessage = event => { console.log(event.data); ws.close() }
 ```
+
+サンプルではサーバーの優先順で `echo.v2`、次に `echo.v1` を選びます。接続後に `ws.protocol` で結果を確認できます。相手が対応していれば `/ws` と `/ws-stream` で permessage-deflate も使います。
+
+### HTTP/3 で起動する
+
+証明書と秘密鍵を用意し、UDP ポートを指定します。別の端末から HTTP/3 対応版の curl で確認できます。以下は localhost 用の証明書を使う例です。
+
+```bash
+target/debug/dlisp example-lisp/http_server.lisp --http3 127.0.0.1:8443 server.pem server.key
+curl --http3-only --cacert server.pem https://localhost:8443/
+```
+
+AOT バイナリも同じ引数を受け取ります。秘密鍵の後にクライアント CA ファイルを指定するとクライアント証明書が必須になります。TCP の同時待ち受け、Alt-Svc の広告、HTTP/3 上の WebSocket には対応していません。
 
 ### 応答と WebSocket のストリーミング
 

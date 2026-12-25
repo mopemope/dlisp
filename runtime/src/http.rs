@@ -28,7 +28,7 @@ pub(crate) fn line(reader: &mut dyn BufRead) -> Result<Option<String>, String> {
     String::from_utf8(buf).map(Some).map_err(|e| e.to_string())
 }
 
-fn token(b: u8) -> bool {
+pub(crate) fn token(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 

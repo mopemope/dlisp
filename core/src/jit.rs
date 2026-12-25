@@ -392,6 +392,10 @@ impl JIT {
             dlisp_runtime::dlisp_http_stream_open as *const u8,
         );
         builder.symbol(
+            "dlisp_http3_listen",
+            dlisp_runtime::dlisp_http3_listen as *const u8,
+        );
+        builder.symbol(
             "dlisp_http2_next",
             dlisp_runtime::dlisp_http2_next as *const u8,
         );

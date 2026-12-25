@@ -104,6 +104,7 @@
 - `http-write-chunk`
 - `http2-next`
 - `http2-reply`
+- `http3-listen`
 - `is-dir?`
 - `is-file?`
 - `json-parse`

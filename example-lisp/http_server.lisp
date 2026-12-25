@@ -22,13 +22,16 @@
   (dotimes (i 1024) (http-stream-write out [0 255]))
   (http-stream-write out "end"))
 
+(defun echo-options (request response)
+  (websocket-protocol (websocket-deflate response) (websocket-select request ["echo.v2" "echo.v1"])))
+
 (defun route (request)
   (let ((method (get request :method)) (target (get request :target)))
     (cond
       ((and (= method "GET") (= target "/stream")) (http-stream-response 200 send-parts))
       ((and (or (= method "GET") (= method "CONNECT")) (= target "/ws-stream"))
-        (websocket-stream-response echo-parts))
-      ((and (or (= method "GET") (= method "CONNECT")) (= target "/ws")) (websocket-response echo-messages))
+        (echo-options request (websocket-stream-response echo-parts)))
+      ((and (or (= method "GET") (= method "CONNECT")) (= target "/ws")) (echo-options request (websocket-response echo-messages)))
       ((and (= method "POST") (= target "/size"))
         (http-response 200 (str (body-size (get request :body-stream)))))
       ((and (= method "GET") (= target "/")) (http-response 200 "こんにちは、dlisp!"))
@@ -40,9 +43,13 @@
   (cond
     ((empty? args) (tcp-listen "127.0.0.1:8080"))
     ((= (count args) 1) (tcp-listen (car args)))
+    ((and (= (count args) 4) (= (car args) "--http3"))
+      (http3-listen (nth args 1) (nth args 2) (nth args 3)))
+    ((and (= (count args) 5) (= (car args) "--http3"))
+      (http3-listen (nth args 1) (nth args 2) (nth args 3) (nth args 4)))
     ((= (count args) 3) (tls-listen (nth args 0) (nth args 1) (nth args 2)))
     ((= (count args) 4) (tls-listen (nth args 0) (nth args 1) (nth args 2) (nth args 3)))
-    (true (throw "usage: http_server [address [cert.pem key.pem [client-ca.pem]]]"))))
+    (true (throw "usage: http_server [--http3] [address [cert.pem key.pem [client-ca.pem]]]"))))
 
 (defun main ()
   (let ((listener (open-listener (script-args))))

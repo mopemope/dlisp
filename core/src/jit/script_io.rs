@@ -167,6 +167,7 @@ impl ScriptIoBindings {
                     | "tcp-read-line"
                     | "http-negotiate"
                     | "http2-next"
+                    | "http3-listen"
                     | "http-stream-open"
                     | "websocket-write-part"
                     | "websocket-read-part"

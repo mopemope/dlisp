@@ -48,9 +48,15 @@
               (http-reject-headers client remaining))
             (let ((key (string-lower (substring line 0 colon)))
                   (value (string-trim (substring line (+ colon 1) (string-length line)))))
-              (when (or (contains? headers key) (not (http-header-name? key)))
-                (http-reject-headers client remaining))
-              (recur (assoc headers key value) (- remaining 1))))))))
+              (when (not (http-header-name? key)) (http-reject-headers client remaining))
+              (let ((combined
+                      (cond
+                        ((not (contains? headers key)) value)
+                        ((or (= key "sec-websocket-protocol") (= key "sec-websocket-extensions"))
+                          (str (get headers key) ", " value))
+                        (true (http-reject-headers client remaining)))))
+                (when (> (string-byte-length combined) 8192) (http-reject-headers client remaining))
+                (recur (assoc headers key combined) (- remaining 1)))))))))
 
 (defun http-framing (method headers limit)
   (if (contains? headers "transfer-encoding")
@@ -170,10 +176,27 @@
 (defun websocket-stream-response (callback)
   (hash-map :websocket callback :parts true))
 
-(defun http-websocket (client key response)
+(defun websocket-select (request protocols)
+  (let ((offers (string-split (get (get request :headers) "sec-websocket-protocol" "") ",")))
+    (loop [i 0]
+      (when (< i (count protocols))
+        (let ((name (nth protocols i)))
+          (if (some (lambda (offer) (= name (string-trim offer))) offers)
+              name
+              (recur (+ i 1))))))))
+
+(defun websocket-deflate (response)
+  (assoc response :deflate true))
+
+(defun websocket-protocol (response selected)
+  (if selected (assoc response :protocol selected) response))
+
+(defun http-websocket (client key response headers)
   (let ((callback (get response :websocket))
-        (ws (if (get response :parts) (websocket-open client key "parts")
-                                    (websocket-open client key))))
+        (ws (websocket-open client key (if (get response :parts) "parts" "messages")
+                            (get response :protocol "")
+                            (get headers "sec-websocket-protocol" "")
+                            (if (get response :deflate) (get headers "sec-websocket-extensions" "") ""))))
     ;; After the handshake, errors must never write an HTTP response.
     (try (callback ws) (catch err nil))
     (try (tcp-close ws) (catch err nil))
@@ -188,7 +211,7 @@
                  (some (lambda (token) (= (string-trim token) "upgrade"))
                        (string-split (string-lower (get headers "connection" "")) ",")))
       (throw 400))
-    (http-websocket client (get headers "sec-websocket-key" "") response)))
+    (http-websocket client (get headers "sec-websocket-key" "") response headers)))
 
 (defun http-dispatch (client handler path)
   (try
@@ -243,7 +266,8 @@
                   (callback (get response :websocket)))
               (cond
                 (callback (if (= (nth fields 0) "CONNECT")
-                              (http-websocket stream "" response)
+                              (try (http-websocket stream "" response (nth fields 2))
+                                   (catch bad (http2-reply stream 400 ["Bad Request"])))
                               (http2-reply stream 400 ["Bad Request"])))
                 ((not (http-reason status)) (throw 500))
                 ((get response :producer)
@@ -294,7 +318,7 @@
 (defun http-accept (listener handler pool)
   (let ((client (tcp-accept listener)))
     (try
-      (if (= (http-negotiate client (if pool (nth pool 3) "")) "h2")
+      (if (/= (http-negotiate client (if pool (nth pool 3) "")) "http/1.1")
           (http2-serve client handler pool)
           (loop [remaining 100]
             (when (http-exchange client handler remaining (if pool (nth pool 3) ""))

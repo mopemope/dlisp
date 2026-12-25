@@ -51,7 +51,8 @@
 
 ファイルと OS:
 - `tls-listen`, `tcp-listen`, `tcp-local-addr`, `tcp-accept`, `tcp-read-line`, `tcp-read-bytes`, `tcp-write-bytes`, `tcp-write`, `tcp-write-line`, `tcp-close` は全経路で利用できる
-- `tls-listen` の第 4 引数にクライアント CA ファイルを渡すと証明書認証が必須になる
+- `http3-listen` は QUIC で HTTP/3 を待ち受ける
+- `tls-listen` と `http3-listen` の第 4 引数にクライアント CA ファイルを渡すと証明書認証が必須になる
 - `http-negotiate`, `http2-next`, `http2-reply` は接続のプロトコル選択と HTTP/2 の受信・応答を扱う
 - `http-body-open`, `http-body-next` は本文を分割して読み取る
 - `http-stream-open`, `http-stream-write` はストリーミング応答に文字列やバイト列を追加する
@@ -112,7 +113,8 @@ Concurrency:
 
 `(require "http")` で HTTP サーバー用の関数を読み込む。
 
-- `http-serve`, `http-serve-one` は待受ハンドルとリクエストを処理する関数を受け取る。TLS では HTTP/2 と HTTP/1.1 を自動選択する
+- 標準ライブラリの `websocket-select` と `websocket-protocol` はサブプロトコルを選択して応答に設定する。`websocket-deflate` は permessage-deflate の交渉を有効にする
+- `http-serve`, `http-serve-stream`, `http-serve-one` は待受ハンドルとリクエストを処理する関数を受け取る。TLS では HTTP/2 と HTTP/1.1 を自動選択し、QUIC では HTTP/3 を使用する
 - `http-read-request`, `http-response`, `http-chunked-response`, `http-write-response` はリクエスト読取、応答作成、応答送信用。対応範囲は [HTTP の仕様](spec.md#http) を参照
 
 `test` module （`(require "test")` で読み込み、`dlisp --test FILE` では自動読み込み）:
