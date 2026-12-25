@@ -1,15 +1,14 @@
 //! HTTP/3 over QUIC. The same bounded job and response channels as HTTP/2
 //! keep Lisp values and application code off the transport runtime.
+use crate::http_server::Server;
 use crate::http2::{self, DRIVER, Job, Reply, STREAMS, Session};
 use bytes::{Buf, Bytes};
 use h3::error::Code;
 use h3::server::RequestStream;
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
 use tokio::sync::{Notify, oneshot, watch};
 use tokio::time::timeout;
 
-const WAIT: Duration = Duration::from_secs(10);
 type SendHalf = RequestStream<h3_quinn::SendStream<Bytes>, Bytes>;
 type ReceiveHalf = RequestStream<h3_quinn::RecvStream, Bytes>;
 
@@ -69,6 +68,8 @@ impl Listener {
             quinn::crypto::rustls::QuicServerConfig::try_from(tls).map_err(|e| e.to_string())?;
         let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
         let mut transport = quinn::TransportConfig::default();
+        // The application driver enforces the configured idle deadline.
+        transport.max_idle_timeout(None);
         transport.max_concurrent_bidi_streams((STREAMS as u32).into());
         config.transport_config(Arc::new(transport));
         let endpoint = quinn::Endpoint::server(config, addr).map_err(|e| e.to_string())?;
@@ -136,14 +137,19 @@ impl Listener {
     }
 }
 
-pub(crate) fn session(incoming: quinn::Incoming, path: Arc<str>) -> Result<Session, String> {
+pub(crate) fn session(
+    incoming: quinn::Incoming,
+    path: Arc<str>,
+    server: Arc<Server>,
+) -> Result<Session, String> {
     let rt = DRIVER.as_ref().map_err(|e| e.to_string())?;
     let (sender, jobs) = mpsc::sync_channel(STREAMS);
     let (stop, stopped) = oneshot::channel();
     rt.spawn(async move {
         tokio::select! {
             _ = stopped => (),
-            _ = drive(incoming, path, sender) => (),
+            _ = server.forced() => (),
+            _ = drive(incoming, path, sender, server.clone()) => (),
         }
     });
     Ok(Session {
@@ -153,37 +159,56 @@ pub(crate) fn session(incoming: quinn::Incoming, path: Arc<str>) -> Result<Sessi
     })
 }
 
-async fn drive(incoming: quinn::Incoming, path: Arc<str>, jobs: mpsc::SyncSender<Job>) {
-    let Ok(Ok(conn)) = timeout(Duration::from_secs(5), incoming).await else {
+async fn drive(
+    incoming: quinn::Incoming,
+    path: Arc<str>,
+    jobs: mpsc::SyncSender<Job>,
+    server: Arc<Server>,
+) {
+    let Some(Ok(conn)) = server.handshake(incoming).await else {
         return;
     };
-    let Ok(Ok(mut h3)) = timeout(
-        WAIT,
-        h3::server::builder()
-            .enable_extended_connect(true)
-            .max_field_section_size(32768)
-            .build::<_, Bytes>(h3_quinn::Connection::new(conn)),
-    )
-    .await
+    let Some(Ok(mut h3)) = server
+        .handshake(
+            h3::server::builder()
+                .enable_extended_connect(true)
+                .max_field_section_size(32768)
+                .build::<_, Bytes>(h3_quinn::Connection::new(conn)),
+        )
+        .await
     else {
         return;
     };
+    let settings = server.timeouts();
     let mut tasks = tokio::task::JoinSet::new();
+    let mut seen_stream = false;
+    let mut draining = false;
     loop {
         tokio::select! {
             biased;
-            _ = tokio::time::sleep(WAIT), if tasks.is_empty() => return,
+            _ = server.stopping(), if !draining => {
+                draining = true;
+                // GOAWAY carries the first stream ID that will not be served.
+                if h3.shutdown(usize::from(seen_stream)).await.is_err() { return; }
+                // Keep polling while the peer receives queued QUIC data.
+                // The server-wide grace deadline bounds this wait.
+            }
+            _ = tokio::time::sleep(settings.idle), if !draining && tasks.is_empty() => return,
             Some(_) = tasks.join_next(), if !tasks.is_empty() => (),
             accepted = h3.accept() => {
-                let Ok(Some(resolver)) = accepted else { return };
-                if tasks.len() >= STREAMS {
-                    drop(resolver);
+                let Ok(Some(mut resolver)) = accepted else { return };
+                if draining || server.draining() || tasks.len() >= STREAMS {
+                    // h3 0.0.9 can still yield the stream at the GOAWAY
+                    // boundary. Reset before parsing headers or dispatching.
+                    use h3::quic::SendStream;
+                    resolver.frame_stream.reset(Code::H3_REQUEST_REJECTED.value());
                     continue;
                 }
+                seen_stream = true;
                 let jobs = jobs.clone();
                 let path = path.clone();
                 tasks.spawn(async move {
-                    let Ok(Ok((req, stream))) = timeout(WAIT, resolver.resolve_request()).await else {
+                    let Ok(Ok((req, stream))) = timeout(settings.stream, resolver.resolve_request()).await else {
                         return;
                     };
                     let (mut send, recv) = stream.split();
@@ -195,7 +220,7 @@ async fn drive(incoming: quinn::Incoming, path: Arc<str>, jobs: mpsc::SyncSender
                             tokio::select! {
                                 result = &mut work => break result,
                                 _ = progress.notified() => (),
-                                _ = tokio::time::sleep(WAIT) => break Err(Code::H3_INTERNAL_ERROR),
+                                _ = tokio::time::sleep(settings.stream) => break Err(Code::H3_INTERNAL_ERROR),
                             }
                         }
                     };

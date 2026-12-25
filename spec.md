@@ -165,7 +165,7 @@
   - `(tcp-listen "127.0.0.1:0")` は IP アドレスとポートを指定して待ち受け、整数ハンドルを返す。IPv6 は `"[::1]:8080"` の形式。ポート 0 は OS が選ぶ。`(tcp-local-addr listener)` で実際の待受アドレスを文字列として取得する。
   - `(tls-listen address cert-file key-file)` は証明書チェーンと暗号化されていない秘密鍵を PEM ファイルから読み込み、TLS 1.2 / 1.3 で待ち受ける。第 4 引数に PEM ファイルを指定すると、そのファイルの CA を信頼し、クライアント証明書を必須とする。空の CA ストアや読み込み失敗は待受開始前にエラーになる。CA を省略するとサーバー認証のみ。失効確認と利用者ごとの認可は行わない。
   - 生の TCP 操作を使う場合は最初の I/O で TLS ハンドシェイクを行い、読み書きを接続単位で直列化する。HTTP/2 を使う場合は最初に `http-negotiate` を呼ぶ。
-  - `(tcp-accept listener)` は接続を待ち、通信用の整数ハンドルを返す。ソケットの読み書きには各システムコールごとに 5 秒のタイムアウトを設定する。接続全体の時間制限はない。
+  - `(tcp-accept listener)` は接続を待ち、通信用の整数ハンドルを返す。ソケットの読み書きには各システムコールごとに既定で 5 秒のタイムアウトを設定する。接続全体の時間制限はない。
   - `(tcp-read-line client)` は LF または CRLF を除く 1 行を返す。空行は空文字列、EOF 直前の未終端行はその内容、EOF は `nil`。改行込みで 8192 バイトを超える行、NUL、不正な UTF-8 はエラー。読み取りエラー後は接続を閉じること。
   - `(tcp-read-bytes client length)` は 0〜65536 バイトを指定数だけ読み、0〜255 の整数ベクターを返す。0 なら空ベクター、途中で EOF に達するとエラー。行読み取りとバッファを共有する。
   - `(tcp-write-bytes client bytes)` は 0〜255 の整数だけからなるベクターを検査してから改行を加えずに全バイトを送信し、成功時は `true` を返す。
@@ -183,7 +183,7 @@
 
 ## HTTP
 
-`(require "http")` は HTTP/1.1 と HTTP/2 の GET と POST を扱う。HTTP/1.1 では同じ接続で最大 100 件を受信順に処理し、Connection のトークンに close があればその応答後に接続を閉じる。リクエスト間のアイドルタイムアウトや EOF では応答せず終了する。完全な HTTP 構文検証には対応しない。
+`(require "http")` は HTTP/1.1、HTTP/2、HTTP/3 の GET と POST を扱う。HTTP/1.1 では同じ接続で最大 100 件を受信順に処理し、Connection のトークンに close があればその応答後に接続を閉じる。リクエスト間のアイドルタイムアウトや EOF では応答せず終了する。完全な HTTP 構文検証には対応しない。
 
 - `(http-serve listener handler)` は接続用の 4 個の `spawn` タスクで最大 4 接続を同時に処理する。待受を閉じると処理中の接続が終了してから戻る。接続受付が中断された場合や接続が確立前に破棄された場合は再試行し、その他の受付エラーでは待受を閉じて全ワーカー終了後にエラーを送出する。`(http-serve-one listener handler)` はワーカーを生成せず、1 接続だけを HTTP/2 でも逐次処理する。待受ハンドルは呼び出し元で管理する。
 - `(http-read-request client)` の戻り値を handler に渡す。リクエスト開始前の EOF とアイドルタイムアウトでは `nil` を返す。`:method` は文字列、`:target` はクエリを含む未加工のリクエストターゲット、`:headers` は小文字の名前から文字列へのマップ、`:body` はバイトの整数ベクター。
@@ -192,10 +192,30 @@
 - `(http-chunked-response status chunks)` は文字列またはバイトベクターを要素とするベクターを受け取り、空要素を飛ばして順に送信する。文字列だけなら text/plain、それ以外は application/octet-stream。Content-Length は併用しない。`(http-write-chunk client data)` は 1 チャンクを送信し、空データなら終端を送る。
 - handler は `(http-response status body)` で応答を作る。ステータスは 200、201、400、404、411、413、417、500 に対応する。`(http-write-response client response)` は文字列を UTF-8 の text/plain、バイトベクターを application/octet-stream として送る。handler の例外には 500 を返す。
 
+### サーバー設定と終了処理
+
+`(http-serve-with listener handler options)` は起動時に設定マップを検証してからワーカーを開始する。省略した項目は既定値を使う。未知のキー、型違い、範囲外の値はエラー。接続数とワーカー数は各 1〜128 の整数、時間は 1〜86400000 ミリ秒の整数。
+
+| キー | 既定値 | 対象 |
+|---|---:|---|
+| :connections | 4 | 同時に処理する接続数。超過分は受付待ちになる |
+| :workers | 8 | HTTP/2・HTTP/3 で全接続が共有するストリーム用ワーカー数。HTTP/1.1 は接続タスクで処理する |
+| :stream-path | 空文字列 | POST 本文を分割受信する対象文字列。http-serve-stream の target と同じ |
+| :io-timeout-ms | 5000 | TCP の各読み書き。HTTP/1.1 の次の要求待ちと WebSocket も含む |
+| :handshake-timeout-ms | 5000 | TLS、QUIC、HTTP/2・HTTP/3 の接続確立の各段階 |
+| :idle-timeout-ms | 10000 | HTTP/2・HTTP/3 に処理中のストリームがない時間 |
+| :stream-timeout-ms | 10000 | HTTP/2・HTTP/3 のストリームごとの転送進捗がない時間 |
+| :shutdown-timeout-ms | 10000 | 終了要求から通信を打ち切るまでの猶予 |
+
+- `(http-shutdown listener)` は待受ハンドルを消費し、終了を要求して true を返す。ハンドラー内からも呼べる。HTTP/1.1 は次の要求待ちを解除し、進行中の応答を送ったら接続を閉じる。HTTP/2・HTTP/3 は GOAWAY を送り、新しいストリームを処理しない。受け付け済みの処理と WebSocket には猶予を与える。通常のタイムアウトも引き続き有効。
+- 猶予期限で残った通信を切断する。接続の終了と全ワーカーの復帰を待ってサーバー関数が戻る。実行中の Lisp コードや独自のチャネル待ちを強制停止しないため、関数が戻るまでの上限時間ではない。
+- Unix では `(http-shutdown listener "signals")` で SIGINT・SIGTERM による終了を登録できる。Tokio のシグナル処理はプロセス全体に作用し、受付終了後も OS の既定動作に戻らない。専用プロセスでのみ登録する。Unix 以外ではこの登録呼び出しは nil を返し、待ち受けを継続する。
+- 低水準の `(http-timeouts listener io handshake idle stream grace)` は上表の 5 種類の期限を一度だけ設定する。標準ライブラリが内部で呼び出す。`(http-read-line client "request")` は HTTP/1.1 要求行の待機を終了時に解除する。`(http-draining client)` は接続元のサーバーが終了処理中なら true、それ以外なら nil を返す。
+
 ### HTTP/2
 
-- `(http-serve-one listener handler)` は最初に `(http-negotiate client)` を呼ぶ。TLS の ALPN で h2 を優先し、HTTP/1.1 または ALPN なしなら `http/1.1` を選ぶ。平文は HTTP/1.1 のみ。TLS ハンドシェイクの期限は 5 秒。
-- HTTP/2 は接続ごとに同時 16 ストリーム、合計 100 件まで。常駐サーバー全体で HTTP/2 用の Lisp ワーカー 8 個を共有し、同じ接続のハンドラーも並列に実行する。応答順序はリクエスト順に依存しない。ストリームの入出力処理には 10 秒の期限があり、分割受信のデータをワーカーへ渡したときと DATA 送信が進んだときに更新する。処理中のストリームがない状態が 10 秒続くと接続を閉じる。実行中の Lisp ハンドラーは中断しない。
+- `(http-serve-one listener handler)` は最初に `(http-negotiate client)` を呼ぶ。TLS の ALPN で h2 を優先し、HTTP/1.1 または ALPN なしなら `http/1.1` を選ぶ。平文は HTTP/1.1 のみ。TLS ハンドシェイクの期限は既定で 5 秒。
+- HTTP/2 は接続ごとに同時 16 ストリーム、合計 100 件まで。既定では常駐サーバー全体でストリーム用の Lisp ワーカー 8 個を共有し、同じ接続のハンドラーも並列に実行する。応答順序はリクエスト順に依存しない。ストリームの入出力処理には既定で 10 秒の期限があり、分割受信のデータをワーカーへ渡したときと DATA 送信が進んだときに更新する。処理中のストリームがない状態が既定で 10 秒続くと接続を閉じる。実行中の Lisp ハンドラーは中断しない。
 - `(http2-next client)` は `[method target headers body]`、接続終了時は `nil` を返す。標準ライブラリは HTTP/1.1 と同じキーを持つリクエストマップを作る。`:authority` は `"host"` に対応する。ヘッダーリストの上限は 32768 バイト、通常のヘッダーは最大 64 行。複数の Cookie は受信順にセミコロンと空白で連結する。POST は Content-Length なしでも受信し、通常の本文は最大 65536 バイト。
 - `(http2-reply client status parts)` は直前に受け取ったストリームに応答する。第 3 引数は文字列やバイトベクターを並べたベクター。`(http-chunked-response status chunks)` の各要素も連結して DATA フレームで送る。Connection と Transfer-Encoding は送らない。
 - `(http2-next client "stream")` はストリーム専用ハンドルを返す。これを引数に `(http2-next stream)` で一度だけリクエストを取得し、`(http2-reply stream status parts)` で応答したら `(tcp-close stream)` で解放する。キャンセル済みならリクエストは nil。標準ライブラリがこの手順を管理する。
@@ -203,8 +223,8 @@
 ### HTTP/3
 
 - `(http3-listen address cert-file key-file)` は IP アドレスとポートを指定して UDP で待ち受ける。QUIC と TLS 1.3 を使い、ALPN は h3。PEM と任意の第 4 引数のクライアント CA は tls-listen と同じ形式。TCP の待ち受けと Alt-Svc の広告は行わない。
-- `(http-serve listener handler)` と `(http-serve-stream listener target handler)` で HTTPS の GET と POST を扱う。HTTP/2 と同じ要求マップ、ストリーム専用ハンドル、本文上限、並列ワーカーを使う。接続ごとに同時 16 ストリームまで。10 秒間転送が進まない応答はリセットする。WebSocket の拡張 CONNECT も受け付ける。
-- `(https-listen address cert-file key-file)` は TCP と UDP を同じ IP アドレス・ポートで待ち受ける。ポート 0 の場合は TCP が取得した番号を UDP でも使用する。一方の確保に失敗した場合は両方を解放してエラーにする。証明書・秘密鍵・任意の第 4 引数のクライアント CA は共通。待ち受けハンドルを閉じると両方の受付が停止する。常駐時の接続枠 4 個とストリーム用ワーカー 8 個は共有する。
+- `(http-serve listener handler)` と `(http-serve-stream listener target handler)` で HTTPS の GET と POST を扱う。HTTP/2 と同じ要求マップ、ストリーム専用ハンドル、本文上限、並列ワーカーを使う。接続ごとに同時 16 ストリームまで。既定で 10 秒間転送が進まない応答はリセットする。WebSocket の拡張 CONNECT も受け付ける。
+- `(https-listen address cert-file key-file)` は TCP と UDP を同じ IP アドレス・ポートで待ち受ける。ポート 0 の場合は TCP が取得した番号を UDP でも使用する。一方の確保に失敗した場合は両方を解放してエラーにする。証明書・秘密鍵・任意の第 4 引数のクライアント CA は共通。待ち受けハンドルを閉じると両方の受付が停止する。常駐時は既定で接続枠 4 個とストリーム用ワーカー 8 個は共有する。
 - 同時待ち受けの HTTP/1.1・HTTP/2 応答には Alt-Svc で同じホストの h3 と実際の UDP ポートを広告する。例えばポート 8443 の値は h3=":8443"。`(http-alt-svc client)` は受け付けた TCP 側の TLS 接続でこの値を返す。単独待ち受け、QUIC 接続、待ち受け終了後は nil。
 
 ### 本文のストリーミング
@@ -221,7 +241,7 @@
 - `(websocket-deflate response)` は通常・分割の両モードで permessage-deflate の交渉を有効にする。送信窓は 15 ビット固定で双方ともメッセージごとに圧縮履歴を破棄する。引用符付きの拡張一覧や対応できない提案では圧縮しない。受信上限は展開後にも適用する。機密情報と外部入力が混在するメッセージでは圧縮を避ける。
 - 低水準の `(websocket-open client key mode selected offered extensions)` はモード "messages" または "parts"、選択名、候補一覧、拡張一覧を受け取る。未選択や圧縮無効の場合は対応する引数を空文字列にする。提示されていない名前は選択できない。
 - HTTP/1.1 GET のハンドラーから `(websocket-response callback)` を返すと、サーバーは Upgrade、Connection、バージョン 13 とキーを検証し、101 応答後に callback を WebSocket ハンドル付きで呼ぶ。無効な要求には 400 を返す。Origin の許可判定や認可はハンドラー側で行う。
-- `(websocket-open client key)` が接続を切り替える。`(websocket-read ws)` は文字列またはバイトベクターを返し、Close なら nil。`(websocket-write ws data)` は同じ型を送る。Ping に自動応答し、分割フレームは再構成する。通常モードのメッセージは最大 1 MiB。NUL を含むデータにはバイナリを使う。読み書きは逐次処理で HTTP/1.1 では TCP の 5 秒タイムアウトが適用される。callback 終了時に接続を閉じる。TLS とクライアント証明書認証も利用できる。
+- `(websocket-open client key)` が接続を切り替える。`(websocket-read ws)` は文字列またはバイトベクターを返し、Close なら nil。`(websocket-write ws data)` は同じ型を送る。Ping に自動応答し、分割フレームは再構成する。通常モードのメッセージは最大 1 MiB。NUL を含むデータにはバイナリを使う。読み書きは逐次処理で HTTP/1.1 では TCP の既定 5 秒のタイムアウトが適用される。callback 終了時に接続を閉じる。TLS とクライアント証明書認証も利用できる。
 - HTTP/2 は RFC 8441、HTTP/3 は RFC 9220 の拡張 CONNECT を有効にする。HTTP/3 で認識できる未対応の拡張プロトコルには 501 を返す。メソッドは CONNECT、プロトコルは websocket、スキームは https、バージョンは 13。ハンドラーには `:method` が "CONNECT" の要求を渡す。許可時は 200 を返し、該当ストリームの DATA で WebSocket フレームを転送する。HTTP/1.1 用のキーは使わない。専用ハンドルを使わない従来の `(http2-next client)` は拡張 CONNECT だけに 400 を返し、次の要求を待つ。接続中はストリーム用ワーカーを 1 個使用する。
 - `(websocket-stream-response callback)` は分割モードを選ぶ。`(websocket-read-part ws)` は `[kind bytes boundary]` を返す。種別は "text" または "binary"、本文は最大 16384 バイトの整数ベクター、境界は "more" または "final"。Close は nil。単一フレームも分割し、1 メッセージの上限は 1 GiB。UTF-8 の文字境界をまたぐことがある。テキストは逐次検証するので、最後まで正常に受信したことは "final" で確認する。
 - `(websocket-write-part ws kind bytes boundary)` も同じ形式で、最終部分まで同じ種別を指定する。通常モードと分割モードは混在できない。低水準の `(websocket-open client key "parts")` は分割モード用で、HTTP/2 と HTTP/3 では専用ハンドルと空文字列を渡す。

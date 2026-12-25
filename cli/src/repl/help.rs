@@ -179,7 +179,10 @@ fn usage(name: &str) -> &'static str {
         }
         "tcp-local-addr" | "tcp-accept" => "listener",
         "tcp-read-line" => "client",
-        "http-read-line" | "http-read-chunks" => "client",
+        "http-read-line" => "client [mode]",
+        "http-draining" | "http-read-chunks" => "client",
+        "http-timeouts" => "listener io-ms handshake-ms idle-ms stream-ms shutdown-ms",
+        "http-shutdown" => "listener [signals]",
         "http-negotiate" => "client [stream-target]",
         "http2-next" => "client [mode]",
         "http-body-open" => "client framing",

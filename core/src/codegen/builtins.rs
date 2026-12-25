@@ -58,6 +58,9 @@ pub struct BuiltinDefinitions {
     pub dlisp_http_negotiate: FuncId,
     pub dlisp_http2_next: FuncId,
     pub dlisp_http3_listen: FuncId,
+    pub dlisp_http_timeouts: FuncId,
+    pub dlisp_http_draining: FuncId,
+    pub dlisp_http_shutdown: FuncId,
     pub dlisp_http_alt_svc: FuncId,
     pub dlisp_https_listen: FuncId,
     pub dlisp_http_stream_open: FuncId,
@@ -622,6 +625,15 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
     let http3_listen_id = module
         .declare_function("dlisp_http3_listen", Linkage::Import, &read_file_sig)
         .map_err(|e| e.to_string())?;
+    let http_timeouts_id = module
+        .declare_function("dlisp_http_timeouts", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
+    let http_draining_id = module
+        .declare_function("dlisp_http_draining", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
+    let http_shutdown_id = module
+        .declare_function("dlisp_http_shutdown", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
     let http_alt_svc_id = module
         .declare_function("dlisp_http_alt_svc", Linkage::Import, &read_file_sig)
         .map_err(|e| e.to_string())?;
@@ -1033,6 +1045,9 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_http_negotiate: http_negotiate_id,
         dlisp_http2_next: http2_next_id,
         dlisp_http3_listen: http3_listen_id,
+        dlisp_http_timeouts: http_timeouts_id,
+        dlisp_http_draining: http_draining_id,
+        dlisp_http_shutdown: http_shutdown_id,
         dlisp_http_alt_svc: http_alt_svc_id,
         dlisp_https_listen: https_listen_id,
         dlisp_http_stream_open: http_stream_open_id,

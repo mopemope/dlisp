@@ -45,6 +45,15 @@ pub fn compile_builtin<M: Module>(
         "http3-listen" => {
             compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_http3_listen)
         }
+        "http-timeouts" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_http_timeouts)
+        }
+        "http-draining" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_http_draining)
+        }
+        "http-shutdown" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_http_shutdown)
+        }
         "http-alt-svc" => {
             compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_http_alt_svc)
         }

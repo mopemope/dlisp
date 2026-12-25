@@ -80,7 +80,7 @@
         (tcp-read-bytes client size))))
 
 (defun http-request (client path)
-  (let ((line (http-read-line client)))
+  (let ((line (http-read-line client "request")))
     (unless (nil? line)
       (let ((parts (string-split line " ")))
         (unless (= (count parts) 3) (throw 400))
@@ -246,7 +246,7 @@
 (defun http-exchange (client handler remaining path)
   (let ((response (http-dispatch client handler path)))
     (when response
-      (let ((persistent (and (> remaining 1) (get response :persistent false))))
+      (let ((persistent (and (> remaining 1) (get response :persistent false) (not (http-draining client)))))
         (let ((input (get response :input))
               (result (try (progn (http-send client response persistent) persistent)
                            (catch err
@@ -298,16 +298,16 @@
             (recur 0))
           (send stopped true)))))
 
-(defun http2-pool (handler path)
+(defun http2-pool (handler path workers)
   (let ((jobs (chan)) (permits (chan)) (stopped (chan)))
-    (dotimes (i 8)
+    (dotimes (i workers)
       (send permits true)
       (spawn http2-worker handler jobs permits stopped))
-    (vector jobs permits stopped path)))
+    (vector jobs permits stopped path workers)))
 
 (defun http2-stop (pool)
   (close (nth pool 0))
-  (dotimes (i 8) (recv (nth pool 2))))
+  (dotimes (i (nth pool 4)) (recv (nth pool 2))))
 
 (defun http2-serve (client handler pool)
   (loop [n 0]
@@ -345,15 +345,36 @@
       (let ((failed (try (tcp-close listener) (catch closed false))))
         (send done (if failed (error-value err) nil))))))
 
-(defun http-serve-stream (listener path handler)
-  (unless (string? path) (throw "expected streaming path"))
-  (tcp-local-addr listener)
-  (let ((done (chan)) (pool (http2-pool handler path)))
-    (dotimes (i 4) (spawn http-worker listener handler done pool))
-    (loop [remaining 4 failure nil]
-      (if (= remaining 0)
-          (progn (http2-stop pool) (when failure (throw failure)))
-          (let ((result (recv done)))
-            (recur (- remaining 1) (if (nil? result) failure result)))))))
+(defun http-pool-size (size)
+  (unless (and (= (type-of size) "integer") (>= size 1) (<= size 128))
+    (throw "expected a pool size from 1 to 128"))
+  size)
 
-(defun http-serve (listener handler) (http-serve-stream listener "" handler))
+(defun http-serve-with (listener handler options)
+  (unless (map? options) (throw "expected HTTP options map"))
+  (let ((defaults (hash-map :connections 4 :workers 8 :stream-path ""
+                            :io-timeout-ms 5000 :handshake-timeout-ms 5000
+                            :idle-timeout-ms 10000 :stream-timeout-ms 10000
+                            :shutdown-timeout-ms 10000)))
+    (unless (every (lambda (key) (contains? defaults key)) (keys options))
+      (throw "unknown HTTP option"))
+    (let ((settings (merge defaults options)))
+      (let ((path (get settings :stream-path))
+            (connections (http-pool-size (get settings :connections)))
+            (workers (http-pool-size (get settings :workers))))
+        (unless (string? path) (throw "expected streaming path"))
+        (http-timeouts listener (get settings :io-timeout-ms) (get settings :handshake-timeout-ms)
+                       (get settings :idle-timeout-ms) (get settings :stream-timeout-ms)
+                       (get settings :shutdown-timeout-ms))
+        (let ((done (chan)) (pool (http2-pool handler path workers)))
+          (dotimes (i connections) (spawn http-worker listener handler done pool))
+          (loop [remaining connections failure nil]
+            (if (= remaining 0)
+                (progn (http2-stop pool) (when failure (throw failure)))
+                (let ((result (recv done)))
+                  (recur (- remaining 1) (if (nil? result) failure result))))))))))
+
+(defun http-serve-stream (listener path handler)
+  (http-serve-with listener handler (hash-map :stream-path path)))
+
+(defun http-serve (listener handler) (http-serve-with listener handler (hash-map)))

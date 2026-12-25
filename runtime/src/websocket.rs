@@ -27,7 +27,7 @@ impl Read for Transport {
         };
         match socket.as_ref() {
             Socket::Stream { reader, .. } => reader.lock().unwrap().read(buf),
-            Socket::Tls(state, _) => state
+            Socket::Tls(state, ..) => state
                 .lock()
                 .unwrap()
                 .raw()

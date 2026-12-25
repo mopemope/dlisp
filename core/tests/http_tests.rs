@@ -34,6 +34,8 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
             "http2-worker",
             "http2-stop",
             "http-accept",
+            "http-pool-size",
+            "http-serve-with",
             "http-serve-stream",
             "http-parse-length",
             "http-request",
