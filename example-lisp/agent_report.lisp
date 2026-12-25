@@ -1,0 +1,20 @@
+;; Read a JSON array of records or use the sample. Keep the first score per ID.
+(require "core")
+
+(defun main ()
+  (let* ((path (first (script-args)))
+         (rows (if-let (file (not-empty path))
+                      (json-parse (read-file file))
+                      [{"id" "a" "score" 0} {"id" "b" "score" 4}
+                       {"id" "a" "score" 5} {"id" "c"}]))
+         (id (lambda (row) (get row "id")))
+         (score (lambda (row) (get row "score")))
+         (unique (distinct-by id rows))
+         (counts (frequencies-by id rows))
+         (by-id (index-by id unique)))
+    (print (some->> unique (map id) (string-join ", ")))
+    (print (sum-by (lambda (row) (if-some (n (score row)) n 0)) unique))
+    (print (get counts "a" 0))
+    (print (get-in-or by-id ["a" "score"] :missing))
+    (when-some (i (find-index (lambda (row) (nil? (score row))) rows))
+      (print (format "missing score at row {}" i)))))

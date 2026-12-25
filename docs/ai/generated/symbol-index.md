@@ -238,7 +238,7 @@ Registered into the default environment.
 - `dlisp_delete_file` — runtime/src/io.rs:108
 - `dlisp_dissoc` — runtime/src/maps.rs:280
 - `dlisp_div` — runtime/src/arith.rs:108
-- `dlisp_drop` — runtime/src/lists.rs:373
+- `dlisp_drop` — runtime/src/lists.rs:371
 - `dlisp_eq` — runtime/src/cmp.rs:162
 - `dlisp_error_p` — runtime/src/errors.rs:131
 - `dlisp_error_value` — runtime/src/errors.rs:143
@@ -358,7 +358,7 @@ Registered into the default environment.
 - `dlisp_sub` — runtime/src/arith.rs:94
 - `dlisp_substring` — runtime/src/strings.rs:32
 - `dlisp_symbol_p` — runtime/src/predicates.rs:44
-- `dlisp_take` — runtime/src/lists.rs:333
+- `dlisp_take` — runtime/src/lists.rs:330
 - `dlisp_take_thrown` — runtime/src/errors.rs:96
 - `dlisp_tcp_accept` — runtime/src/net.rs:843
 - `dlisp_tcp_close` — runtime/src/net.rs:1033
@@ -388,7 +388,7 @@ Registered into the default environment.
 - `dlisp_websocket_write` — runtime/src/net.rs:886
 - `dlisp_websocket_write_part` — runtime/src/net.rs:904
 - `dlisp_write_file` — runtime/src/io.rs:391
-- `dlisp_zip` — runtime/src/lists.rs:415
+- `dlisp_zip` — runtime/src/lists.rs:414
 
 ## Bundled stdlib
 
@@ -397,48 +397,64 @@ Lisp-level definitions loaded by `(require "core")`.
 - `->` — stdlib/src/core.lisp:47 (defmacro)
 - `->>` — stdlib/src/core.lisp:53 (defmacro)
 - `as->` — stdlib/src/core.lisp:59 (defmacro)
-- `assoc-in` — stdlib/src/core.lisp:228 (defun)
-- `assoc-in-at` — stdlib/src/core.lisp:221 (defun)
+- `assoc-in` — stdlib/src/core.lisp:329 (defun)
+- `assoc-in-at` — stdlib/src/core.lisp:322 (defun)
 - `constantly` — stdlib/src/core.lisp:10 (defun)
-- `count-while` — stdlib/src/core.lisp:146 (defun)
+- `count-while` — stdlib/src/core.lisp:181 (defun)
 - `dec` — stdlib/src/core.lisp:4 (defun)
-- `distinct` — stdlib/src/core.lisp:176 (defun)
-- `drop-while` — stdlib/src/core.lisp:158 (defun)
+- `distinct` — stdlib/src/core.lisp:266 (defun)
+- `distinct-by` — stdlib/src/core.lisp:246 (defun)
+- `drop-while` — stdlib/src/core.lisp:193 (defun)
 - `empty-list?` — stdlib/src/core.lisp:28 (defun)
-- `error-data` — stdlib/src/core.lisp:121 (defun)
-- `frequencies` — stdlib/src/core.lisp:184 (defun)
-- `get-in` — stdlib/src/core.lisp:217 (defun)
-- `get-in-at` — stdlib/src/core.lisp:208 (defun)
-- `group-by` — stdlib/src/core.lisp:191 (defun)
+- `error-data` — stdlib/src/core.lisp:156 (defun)
+- `expand-if-binding` — stdlib/src/core.lisp:77 (defun)
+- `find-index` — stdlib/src/core.lisp:207 (defun)
+- `frequencies` — stdlib/src/core.lisp:274 (defun)
+- `frequencies-by` — stdlib/src/core.lisp:240 (defun)
+- `get-in` — stdlib/src/core.lisp:318 (defun)
+- `get-in-at` — stdlib/src/core.lisp:309 (defun)
+- `get-in-or` — stdlib/src/core.lisp:298 (defun)
+- `group-by` — stdlib/src/core.lisp:281 (defun)
 - `identity` — stdlib/src/core.lisp:7 (defun)
+- `if-let` — stdlib/src/core.lisp:91 (defmacro)
+- `if-some` — stdlib/src/core.lisp:94 (defmacro)
 - `inc` — stdlib/src/core.lisp:1 (defun)
-- `interleave` — stdlib/src/core.lisp:252 (defun)
-- `keep` — stdlib/src/core.lisp:136 (defun)
-- `keep-indexed` — stdlib/src/core.lisp:139 (defun)
-- `mapcat` — stdlib/src/core.lisp:109 (defun)
-- `match` — stdlib/src/core.lisp:306 (defmacro)
-- `match-guard-split` — stdlib/src/core.lisp:278 (defun)
-- `match-literal-pattern?` — stdlib/src/core.lisp:264 (defun)
-- `match-rest-index` — stdlib/src/core.lisp:272 (defun)
-- `member?` — stdlib/src/core.lisp:172 (defun)
-- `merge-with` — stdlib/src/core.lisp:199 (defun)
+- `index-by` — stdlib/src/core.lisp:237 (defun)
+- `interleave` — stdlib/src/core.lisp:353 (defun)
+- `keep` — stdlib/src/core.lisp:171 (defun)
+- `keep-indexed` — stdlib/src/core.lisp:174 (defun)
+- `mapcat` — stdlib/src/core.lisp:144 (defun)
+- `match` — stdlib/src/core.lisp:407 (defmacro)
+- `match-guard-split` — stdlib/src/core.lisp:379 (defun)
+- `match-literal-pattern?` — stdlib/src/core.lisp:365 (defun)
+- `match-rest-index` — stdlib/src/core.lisp:373 (defun)
+- `member?` — stdlib/src/core.lisp:262 (defun)
+- `merge-with` — stdlib/src/core.lisp:289 (defun)
 - `negative?` — stdlib/src/core.lisp:25 (defun)
-- `partition` — stdlib/src/core.lisp:243 (defun)
+- `not-empty` — stdlib/src/core.lisp:203 (defun)
+- `partition` — stdlib/src/core.lisp:344 (defun)
 - `positive?` — stdlib/src/core.lisp:22 (defun)
-- `range` — stdlib/src/core.lisp:97 (defun)
-- `range-build` — stdlib/src/core.lisp:85 (defun)
-- `range-iter` — stdlib/src/core.lisp:76 (defun)
-- `reduce-kv` — stdlib/src/core.lisp:112 (defun)
-- `remove` — stdlib/src/core.lisp:142 (defun)
+- `range` — stdlib/src/core.lisp:132 (defun)
+- `range-build` — stdlib/src/core.lisp:120 (defun)
+- `range-iter` — stdlib/src/core.lisp:111 (defun)
+- `reduce-kv` — stdlib/src/core.lisp:147 (defun)
+- `remove` — stdlib/src/core.lisp:177 (defun)
 - `second` — stdlib/src/core.lisp:13 (defun)
 - `some->` — stdlib/src/core.lisp:65 (defmacro)
-- `split-with` — stdlib/src/core.lisp:161 (defun)
-- `take-while` — stdlib/src/core.lisp:155 (defun)
+- `some->>` — stdlib/src/core.lisp:101 (defmacro)
+- `split-at` — stdlib/src/core.lisp:200 (defun)
+- `split-with` — stdlib/src/core.lisp:196 (defun)
+- `string-blank?` — stdlib/src/core.lisp:217 (defun)
+- `string-join` — stdlib/src/core.lisp:221 (defun)
+- `sum` — stdlib/src/core.lisp:231 (defun)
+- `sum-by` — stdlib/src/core.lisp:234 (defun)
+- `take-while` — stdlib/src/core.lisp:190 (defun)
 - `third` — stdlib/src/core.lisp:16 (defun)
 - `thread-first-step` — stdlib/src/core.lisp:37 (defun)
 - `thread-last-step` — stdlib/src/core.lisp:42 (defun)
-- `update-in` — stdlib/src/core.lisp:239 (defun)
-- `update-in-at` — stdlib/src/core.lisp:232 (defun)
+- `update-in` — stdlib/src/core.lisp:340 (defun)
+- `update-in-at` — stdlib/src/core.lisp:333 (defun)
 - `when-let` — stdlib/src/core.lisp:31 (defmacro)
+- `when-some` — stdlib/src/core.lisp:97 (defmacro)
 - `zero?` — stdlib/src/core.lisp:19 (defun)
-- `zipmap` — stdlib/src/core.lisp:166 (defun)
+- `zipmap` — stdlib/src/core.lisp:256 (defun)

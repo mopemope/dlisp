@@ -71,6 +71,41 @@
                nil
                (some-> ,(thread-first-step (car forms) g) ,@(cdr forms)))))))
 
+;; Splice the predicate itself from the definition scope. A symbol in
+;; this position would pick up a caller-local binding at the expansion site.
+;; The initializer runs once. The fallback stays outside the user's binding.
+(defun expand-if-binding (binding yes no nil-only)
+  (if (and (or (list? binding) (vector? binding))
+           (= (count binding) 2)
+           (symbol? (nth binding 0)))
+      (let ((g (gensym "#binding-"))
+            (name (nth binding 0))
+            (expr (nth binding 1)))
+        (let ((success `(let ((,name ,g)) ,yes)))
+          `(let ((,g ,expr))
+             ,(if nil-only
+                  `(if (,nil? ,g) ,no ,success)
+                  `(if ,g ,success ,no)))))
+      (throw "expected a binding (name expression)")))
+
+(defmacro if-let (binding yes no)
+  (expand-if-binding binding yes no false))
+
+(defmacro if-some (binding yes no)
+  (expand-if-binding binding yes no true))
+
+(defmacro when-some (binding body)
+  (expand-if-binding binding body nil true))
+
+;; Thread into the final argument while preserving false and zero.
+(defmacro some->> (x &rest forms)
+  (if (empty-list? forms)
+      x
+      (let ((g (gensym "#thread-")))
+        (expand-if-binding (list g x)
+                           `(some->> ,(thread-last-step (car forms) g) ,@(cdr forms))
+                           nil true))))
+
 ;; Iterative range builder: collects [start,end) stepping by step,
 ;; prepending to acc and reversing once at the end.
 (defun range-iter (start end step)
@@ -162,6 +197,61 @@
   (let ((n (count-while pred xs)))
     [(take n xs) (drop n xs)]))
 
+(defun split-at (n xs)
+  [(take n xs) (drop n xs)])
+
+(defun not-empty (xs)
+  (if (empty? xs) nil xs))
+
+;; Stop immediately, including when the matching index is zero.
+(defun find-index (pred xs)
+  (let ((i 0))
+    (if (every (lambda (x)
+                 (if (pred x)
+                     false
+                     (do (setq i (+ i 1)) true)))
+               xs)
+        nil
+        i)))
+
+(defun string-blank? (s)
+  (or (nil? s) (empty? (string-trim s))))
+
+;; Assemble the parts first to avoid repeatedly copying the accumulated text.
+(defun string-join (sep xs)
+  (if (string? sep)
+      (apply str
+             (reverse (reduce (lambda (parts x)
+                                (if (nil? parts)
+                                    (list x)
+                                    (cons x (cons sep parts))))
+                              nil xs)))
+      (throw "string-join requires a string separator")))
+
+(defun sum (xs)
+  (reduce + 0 xs))
+
+(defun sum-by (f xs)
+  (reduce (lambda (total x) (+ total (f x))) 0 xs))
+
+(defun index-by (f xs)
+  (reduce (lambda (m x) (assoc m (f x) x)) {} xs))
+
+(defun frequencies-by (f xs)
+  (reduce (lambda (m x)
+            (let ((k (f x)))
+              (assoc m k (+ 1 (get m k 0)))))
+          {} xs))
+
+(defun distinct-by (f xs)
+  (let ((seen {}))
+    (filter (lambda (x)
+              (let ((k (f x)))
+                (if (contains? seen k)
+                    false
+                    (do (setq seen (assoc seen k true)) true))))
+            xs)))
+
 ;; Pair up to the shorter input. The last occurrence of a key wins.
 (defun zipmap (ks vs)
   (reduce (lambda (m pair) (assoc m (first pair) (second pair)))
@@ -203,6 +293,17 @@
                 (assoc acc k (get b k))))
           a
           (keys b)))
+
+;; Missing paths and stored nil are distinct, even through a vector.
+(defun get-in-or (m ks fallback)
+  (let ((n (count ks)))
+    (loop [value m i 0]
+      (if (= i n)
+          value
+          (let ((key (nth ks i)))
+            (if (contains? value key)
+                (recur (get value key) (+ i 1))
+                fallback))))))
 
 ;; Internal: walk the path positionally instead of slicing it.
 (defun get-in-at (m ks i)

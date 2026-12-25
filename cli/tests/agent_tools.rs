@@ -342,3 +342,83 @@ fn catalog_builtin_values_compile_together() {
     assert!(output.status.success());
     assert_eq!(output.stdout, b"true\n");
 }
+
+#[test]
+fn core_data_examples_are_executable_in_jit_and_aot() {
+    let dir = TempDir::new().unwrap();
+    let catalog = cargo_bin_cmd!("dlisp").arg("--api").output().unwrap();
+    let entries: Value = serde_json::from_slice(&catalog.stdout).unwrap();
+    let mut program = String::from("(require \"core\")\n(defun main ()\n");
+    let mut expected = String::new();
+    let mut compiled = vec!["main"];
+    for (name, result) in [
+        ("if-let", "1"),
+        ("if-some", "false"),
+        ("when-some", "1"),
+        ("some->>", "5"),
+        ("get-in-or", "0"),
+        ("index-by", "bb"),
+        ("frequencies-by", "2"),
+        ("distinct-by", "[-1 2]"),
+        ("sum", "6"),
+        ("sum-by", "3"),
+        ("find-index", "1"),
+        ("split-at", "[[1 2] [3]]"),
+        ("not-empty", "nil"),
+        ("string-blank?", "true"),
+        ("string-join", "a, b"),
+    ] {
+        let item = entries["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == name)
+            .unwrap();
+        assert_eq!(item["module"], "core");
+        assert_eq!(item["jit"], true);
+        assert_eq!(item["aot"], true);
+        if item["kind"] == "function" {
+            compiled.push(name);
+        }
+        let example = item["example"].as_str().unwrap();
+        let expression = match name {
+            "index-by" => format!("(get {example} 2)"),
+            "frequencies-by" => format!("(get {example} 1)"),
+            _ => example.to_string(),
+        };
+        program.push_str(&format!("  (println {expression})\n"));
+        expected.push_str(result);
+        expected.push('\n');
+    }
+    program.push_str(")\n");
+    let file = dir.path().join("examples.lisp");
+    fs::write(&file, program).unwrap();
+    let run = cargo_bin_cmd!("dlisp")
+        .arg("--explain-jit")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(run.stdout, expected.as_bytes());
+    let log = String::from_utf8(run.stderr).unwrap();
+    for name in compiled {
+        assert!(
+            log.lines()
+                .any(|line| line == format!("JIT {name}: compiled")),
+            "{name}: {log}"
+        );
+    }
+    for release in [false, true] {
+        let out = dir.path().join("examples");
+        let mut cmd = cargo_bin_cmd!("dlisp");
+        cmd.arg("compile");
+        if release {
+            cmd.arg("--release");
+        }
+        cmd.arg(&file).arg("-o").arg(&out).assert().success();
+        let run = std::process::Command::new(out).output().unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(run.stdout, expected.as_bytes());
+        assert!(run.stderr.is_empty());
+    }
+}

@@ -18,6 +18,7 @@ use tempfile::TempDir;
 const GOLDEN_EXAMPLES: &[&str] = &[
     "closure_indirect_test.lisp",
     "agent_tools.lisp",
+    "agent_report.lisp",
     "collection_pipeline.lisp",
     "concurrency.lisp",
     "error_handling.lisp",
@@ -266,6 +267,13 @@ fn examples_match_interpreter_and_aot_output() {
         let tempdir = tempfile::tempdir().expect("failed to create tempdir");
         let compiled = run_compiled(&source, &tempdir, name);
         assert_parity(name, &interpreted, &compiled);
+        if name == "agent_report.lisp" {
+            assert_eq!(compiled.code, 0);
+            assert_eq!(
+                compiled.stdout,
+                "a, b, c\n4\n2\n0\nmissing score at row 3\n"
+            );
+        }
         if name == "agent_tools.lisp" {
             assert_eq!(compiled.code, 0);
             assert_eq!(compiled.stdout, "(:b :a :c)\n7\n8\n:missing\n");

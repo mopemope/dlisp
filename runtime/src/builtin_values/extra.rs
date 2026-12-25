@@ -294,26 +294,8 @@ pub(super) unsafe fn dispatch(name: &str, args: &[Ptr]) -> Ptr {
                     crate::dlisp_butlast(*v)
                 }
             }
-            ("take" | "drop", [n, v]) => {
-                if (**n).type_ != Int {
-                    return raise_message(&format!("{name} first argument must be an integer"));
-                }
-                if (**n).payload.int_val < 0 {
-                    return raise_message(&format!(
-                        "{name} first argument must be a non-negative integer"
-                    ));
-                }
-                if !matches!((**v).type_, List | Nil | Vector) {
-                    return raise_message(&format!(
-                        "{name} second argument must be a list or vector"
-                    ));
-                }
-                if name == "take" {
-                    crate::dlisp_take(*n, *v)
-                } else {
-                    crate::dlisp_drop(*n, *v)
-                }
-            }
+            ("take", [n, v]) => crate::dlisp_take(*n, *v),
+            ("drop", [n, v]) => crate::dlisp_drop(*n, *v),
             ("take" | "drop", _) => raise_message(&format!("{name} requires exactly 2 arguments")),
             ("type-of", [v]) => match (**v).type_ {
                 List => gc_string("list"),

@@ -618,3 +618,25 @@ fn jit_receive_callback_from_a_mutable_handle_does_not_block_local_peers() {
         assert!(log.contains("JIT wait-via: compiled (interpreter boundary: mutable callback source with local tasks)"),"{log}");
     }
 }
+
+#[test]
+fn spliced_nil_predicate_preserves_argument_effects() {
+    for body in [
+        "(let ((f nil)) (probe (setq f (lambda (x) x))) f)",
+        "(try (probe (throw (lambda (x) x))) (catch e (error-value e)))",
+    ] {
+        let dir = TempDir::new().unwrap();
+        let program = format!(
+            "(defmacro probe (x) (list nil? x))
+           (defun make () {body})
+           (let ((g (make))) (print (g 42)))"
+        );
+        let run = run(&dir, &program, &["--explain-jit"], &[]);
+        assert!(run.status.success(), "{body}: {run:?}");
+        assert_eq!(run.stdout, b"42\n");
+        assert_eq!(
+            run.stderr,
+            b"JIT make: compiled (interpreter boundary: closure-bearing return)\n"
+        );
+    }
+}
