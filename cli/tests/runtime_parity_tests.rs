@@ -1521,6 +1521,27 @@ fn http_server_handles_successive_connections() {
         let mut response = String::new();
         slow.read_to_string(&mut response).unwrap();
         assert!(response.starts_with("HTTP/1.1 200 OK"), "{mode}");
+        // A client may send the final empty line in a separate packet.
+        // Responding early can reset the connection while it is still writing.
+        let mut split = TcpStream::connect(addr).unwrap();
+        split
+            .set_read_timeout(Some(Duration::from_millis(150)))
+            .unwrap();
+        split
+            .write_all(b"POST /echo HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\n")
+            .unwrap();
+        let mut byte = [0];
+        assert!(
+            matches!(split.peek(&mut byte), Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)),
+            "{mode} replied before end of headers"
+        );
+        split.write_all(b"\r\n").unwrap();
+        split
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reply = String::new();
+        split.read_to_string(&mut reply).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 417 "), "{mode} {reply:?}");
         for (headers, status) in [
             ("", 411),
             ("Expect: 100-continue\r\n", 417),
@@ -1543,7 +1564,9 @@ fn http_server_handles_successive_connections() {
             .unwrap();
             stream.shutdown(std::net::Shutdown::Write).unwrap();
             let mut response = String::new();
-            stream.read_to_string(&mut response).unwrap();
+            stream
+                .read_to_string(&mut response)
+                .unwrap_or_else(|err| panic!("{mode} {headers:?} {err} {response:?}"));
             assert!(
                 response.starts_with(&format!("HTTP/1.1 {status} ")),
                 "{mode} {headers:?} {response:?}"

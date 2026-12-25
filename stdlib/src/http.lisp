@@ -20,22 +20,34 @@
                  (recur (+ i 1))
                  false))))))
 
+;; An invalid field can arrive before the final CRLF. Consume the rest
+;; of the bounded header section before closing, without reading the body.
+(defun http-reject-headers (client remaining)
+  (loop [left remaining]
+    (when (= left 0) (throw 400))
+    (let ((line (http-read-line client)))
+      (if (or (nil? line) (= line ""))
+          (throw 400)
+          (recur (- left 1))))))
+
 (defun http-read-headers (client)
   (loop [headers (hash-map) remaining 64]
     (let ((line (http-read-line client)))
       (when (nil? line) (throw 400))
       (if (= line "")
-          (if (= (get headers "host" "") "") (throw 400) headers)
+          (cond
+            ((= (get headers "host" "") "") (throw 400))
+            ((contains? headers "expect") (throw 417))
+            (true headers))
           (let ((colon (string-index-of line ":")))
             ;; string-index-of returns a byte offset. Accept ASCII headers only.
             (when (or (= remaining 0) (nil? colon) (= colon 0)
                       (/= (string-byte-length line) (string-length line)))
-              (throw 400))
+              (http-reject-headers client remaining))
             (let ((key (string-lower (substring line 0 colon)))
                   (value (string-trim (substring line (+ colon 1) (string-length line)))))
               (when (or (contains? headers key) (not (http-header-name? key)))
-                (throw 400))
-              (when (= key "expect") (throw 417))
+                (http-reject-headers client remaining))
               (recur (assoc headers key value) (- remaining 1))))))))
 
 (defun http-read-body (client method headers)

@@ -19,6 +19,7 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
             "http-read-body",
             "http-length",
             "http-header-name?",
+            "http-reject-headers",
             "http-read-headers",
             "http-read-request",
             "http-response",
