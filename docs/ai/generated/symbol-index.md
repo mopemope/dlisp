@@ -56,93 +56,93 @@ Registered in the evaluator registry.
 
 Registered into the default environment.
 
-- `% [compiled]` — core/src/builtins/mod.rs:96
-- `* [compiled]` — core/src/builtins/mod.rs:94
-- `+ [compiled]` — core/src/builtins/mod.rs:92
-- `- [compiled]` — core/src/builtins/mod.rs:93
-- `/ [compiled]` — core/src/builtins/mod.rs:95
-- `/= [compiled]` — core/src/builtins/mod.rs:105
-- `< [compiled]` — core/src/builtins/mod.rs:101
-- `<= [compiled]` — core/src/builtins/mod.rs:104
-- `= [compiled]` — core/src/builtins/mod.rs:102
-- `> [compiled]` — core/src/builtins/mod.rs:100
-- `>= [compiled]` — core/src/builtins/mod.rs:103
-- `abs` — core/src/builtins/mod.rs:108
-- `append [compiled]` — core/src/builtins/mod.rs:290
-- `args [compiled]` — core/src/builtins/mod.rs:272
-- `assoc [compiled]` — core/src/builtins/mod.rs:309
-- `atom [compiled]` — core/src/builtins/mod.rs:441
-- `atom? [compiled]` — core/src/builtins/mod.rs:444
-- `butlast [compiled]` — core/src/builtins/mod.rs:294
-- `car [compiled]` — core/src/builtins/mod.rs:285
-- `cdr [compiled]` — core/src/builtins/mod.rs:287
-- `chan [compiled]` — core/src/builtins/mod.rs:429
-- `close [compiled]` — core/src/builtins/mod.rs:436
-- `conj [compiled]` — core/src/builtins/mod.rs:304
-- `cons [compiled]` — core/src/builtins/mod.rs:289
-- `contains? [compiled]` — core/src/builtins/mod.rs:313
-- `count [compiled]` — core/src/builtins/mod.rs:303
-- `cwd [compiled]` — core/src/builtins/mod.rs:269
-- `deref [compiled]` — core/src/builtins/mod.rs:442
-- `dissoc [compiled]` — core/src/builtins/mod.rs:310
-- `drop [compiled]` — core/src/builtins/mod.rs:297
-- `empty? [compiled]` — core/src/builtins/mod.rs:397
-- `error? [compiled]` — core/src/builtins/mod.rs:396
-- `exec` — core/src/builtins/mod.rs:280
-- `exit [compiled]` — core/src/builtins/mod.rs:271
-- `first [compiled]` — core/src/builtins/mod.rs:286
-- `flatten [compiled]` — core/src/builtins/mod.rs:295
-- `format` — core/src/builtins/mod.rs:122
-- `gensym` — core/src/builtins/mod.rs:321
-- `get [compiled]` — core/src/builtins/mod.rs:308
-- `getenv [compiled]` — core/src/builtins/mod.rs:267
-- `hash-map [compiled]` — core/src/builtins/mod.rs:307
-- `http-pool [compiled]` — core/src/builtins/mod.rs:150
-- `http2-next [compiled]` — core/src/builtins/mod.rs:141
-- `is-dir? [compiled]` — core/src/builtins/mod.rs:251
-- `is-file? [compiled]` — core/src/builtins/mod.rs:252
-- `json-parse [compiled]` — core/src/builtins/mod.rs:260
-- `keys [compiled]` — core/src/builtins/mod.rs:311
-- `last [compiled]` — core/src/builtins/mod.rs:293
-- `list [compiled]` — core/src/builtins/mod.rs:283
-- `list-dir [compiled]` — core/src/builtins/mod.rs:257
-- `list? [compiled]` — core/src/builtins/mod.rs:398
-- `map? [compiled]` — core/src/builtins/mod.rs:419
-- `max` — core/src/builtins/mod.rs:106
-- `merge [compiled]` — core/src/builtins/mod.rs:314
-- `min` — core/src/builtins/mod.rs:107
-- `mod [compiled]` — core/src/builtins/mod.rs:97
-- `nil? [compiled]` — core/src/builtins/mod.rs:395
-- `not [compiled]` — core/src/builtins/mod.rs:284
-- `nth [compiled]` — core/src/builtins/mod.rs:302
-- `pow` — core/src/builtins/mod.rs:109
-- `print [compiled]` — core/src/builtins/mod.rs:112
-- `println` — core/src/builtins/mod.rs:113
-- `read-file [compiled]` — core/src/builtins/mod.rs:126
-- `read-line [compiled]` — core/src/builtins/mod.rs:124
-- `read-stdin [compiled]` — core/src/builtins/mod.rs:125
-- `recv [compiled]` — core/src/builtins/mod.rs:431
-- `reset! [compiled]` — core/src/builtins/mod.rs:443
-- `rest [compiled]` — core/src/builtins/mod.rs:288
-- `reverse [compiled]` — core/src/builtins/mod.rs:291
-- `send [compiled]` — core/src/builtins/mod.rs:430
-- `set-cwd [compiled]` — core/src/builtins/mod.rs:270
-- `setenv [compiled]` — core/src/builtins/mod.rs:268
-- `sh [compiled]` — core/src/builtins/mod.rs:279
-- `sleep [compiled]` — core/src/builtins/mod.rs:123
-- `sort` — core/src/builtins/mod.rs:292
-- `str [compiled]` — core/src/builtins/mod.rs:324
-- `take [compiled]` — core/src/builtins/mod.rs:296
-- `tcp-accept [compiled]` — core/src/builtins/mod.rs:132
-- `tcp-close [compiled]` — core/src/builtins/mod.rs:241
-- `tcp-listen [compiled]` — core/src/builtins/mod.rs:127
-- `tcp-write [compiled]` — core/src/builtins/mod.rs:236
-- `tls-listen [compiled]` — core/src/builtins/mod.rs:215
-- `type-of [compiled]` — core/src/builtins/mod.rs:420
-- `vals [compiled]` — core/src/builtins/mod.rs:312
-- `vector [compiled]` — core/src/builtins/mod.rs:301
-- `write-file [compiled]` — core/src/builtins/mod.rs:246
-- `zip` — core/src/builtins/mod.rs:298
+- `% [compiled]` — core/src/builtins/mod.rs:108
+- `* [compiled]` — core/src/builtins/mod.rs:106
+- `+ [compiled]` — core/src/builtins/mod.rs:104
+- `- [compiled]` — core/src/builtins/mod.rs:105
+- `/ [compiled]` — core/src/builtins/mod.rs:107
+- `/= [compiled]` — core/src/builtins/mod.rs:117
+- `< [compiled]` — core/src/builtins/mod.rs:113
+- `<= [compiled]` — core/src/builtins/mod.rs:116
+- `= [compiled]` — core/src/builtins/mod.rs:114
+- `> [compiled]` — core/src/builtins/mod.rs:112
+- `>= [compiled]` — core/src/builtins/mod.rs:115
+- `abs` — core/src/builtins/mod.rs:120
+- `append [compiled]` — core/src/builtins/mod.rs:302
+- `args [compiled]` — core/src/builtins/mod.rs:284
+- `assoc [compiled]` — core/src/builtins/mod.rs:321
+- `atom [compiled]` — core/src/builtins/mod.rs:453
+- `atom? [compiled]` — core/src/builtins/mod.rs:456
+- `butlast [compiled]` — core/src/builtins/mod.rs:306
+- `car [compiled]` — core/src/builtins/mod.rs:297
+- `cdr [compiled]` — core/src/builtins/mod.rs:299
+- `chan [compiled]` — core/src/builtins/mod.rs:441
+- `close [compiled]` — core/src/builtins/mod.rs:448
+- `conj [compiled]` — core/src/builtins/mod.rs:316
+- `cons [compiled]` — core/src/builtins/mod.rs:301
+- `contains? [compiled]` — core/src/builtins/mod.rs:325
+- `count [compiled]` — core/src/builtins/mod.rs:315
+- `cwd [compiled]` — core/src/builtins/mod.rs:281
+- `deref [compiled]` — core/src/builtins/mod.rs:454
+- `dissoc [compiled]` — core/src/builtins/mod.rs:322
+- `drop [compiled]` — core/src/builtins/mod.rs:309
+- `empty? [compiled]` — core/src/builtins/mod.rs:409
+- `error? [compiled]` — core/src/builtins/mod.rs:408
+- `exec` — core/src/builtins/mod.rs:292
+- `exit [compiled]` — core/src/builtins/mod.rs:283
+- `first [compiled]` — core/src/builtins/mod.rs:298
+- `flatten [compiled]` — core/src/builtins/mod.rs:307
+- `format` — core/src/builtins/mod.rs:134
+- `gensym` — core/src/builtins/mod.rs:333
+- `get [compiled]` — core/src/builtins/mod.rs:320
+- `getenv [compiled]` — core/src/builtins/mod.rs:279
+- `hash-map [compiled]` — core/src/builtins/mod.rs:319
+- `http-pool [compiled]` — core/src/builtins/mod.rs:162
+- `http2-next [compiled]` — core/src/builtins/mod.rs:153
+- `is-dir? [compiled]` — core/src/builtins/mod.rs:263
+- `is-file? [compiled]` — core/src/builtins/mod.rs:264
+- `json-parse [compiled]` — core/src/builtins/mod.rs:272
+- `keys [compiled]` — core/src/builtins/mod.rs:323
+- `last [compiled]` — core/src/builtins/mod.rs:305
+- `list [compiled]` — core/src/builtins/mod.rs:295
+- `list-dir [compiled]` — core/src/builtins/mod.rs:269
+- `list? [compiled]` — core/src/builtins/mod.rs:410
+- `map? [compiled]` — core/src/builtins/mod.rs:431
+- `max` — core/src/builtins/mod.rs:118
+- `merge [compiled]` — core/src/builtins/mod.rs:326
+- `min` — core/src/builtins/mod.rs:119
+- `mod [compiled]` — core/src/builtins/mod.rs:109
+- `nil? [compiled]` — core/src/builtins/mod.rs:407
+- `not [compiled]` — core/src/builtins/mod.rs:296
+- `nth [compiled]` — core/src/builtins/mod.rs:314
+- `pow` — core/src/builtins/mod.rs:121
+- `print [compiled]` — core/src/builtins/mod.rs:124
+- `println` — core/src/builtins/mod.rs:125
+- `read-file [compiled]` — core/src/builtins/mod.rs:138
+- `read-line [compiled]` — core/src/builtins/mod.rs:136
+- `read-stdin [compiled]` — core/src/builtins/mod.rs:137
+- `recv [compiled]` — core/src/builtins/mod.rs:443
+- `reset! [compiled]` — core/src/builtins/mod.rs:455
+- `rest [compiled]` — core/src/builtins/mod.rs:300
+- `reverse [compiled]` — core/src/builtins/mod.rs:303
+- `send [compiled]` — core/src/builtins/mod.rs:442
+- `set-cwd [compiled]` — core/src/builtins/mod.rs:282
+- `setenv [compiled]` — core/src/builtins/mod.rs:280
+- `sh [compiled]` — core/src/builtins/mod.rs:291
+- `sleep [compiled]` — core/src/builtins/mod.rs:135
+- `sort` — core/src/builtins/mod.rs:304
+- `str [compiled]` — core/src/builtins/mod.rs:336
+- `take [compiled]` — core/src/builtins/mod.rs:308
+- `tcp-accept [compiled]` — core/src/builtins/mod.rs:144
+- `tcp-close [compiled]` — core/src/builtins/mod.rs:253
+- `tcp-listen [compiled]` — core/src/builtins/mod.rs:139
+- `tcp-write [compiled]` — core/src/builtins/mod.rs:248
+- `tls-listen [compiled]` — core/src/builtins/mod.rs:227
+- `type-of [compiled]` — core/src/builtins/mod.rs:432
+- `vals [compiled]` — core/src/builtins/mod.rs:324
+- `vector [compiled]` — core/src/builtins/mod.rs:313
+- `write-file [compiled]` — core/src/builtins/mod.rs:258
+- `zip [compiled]` — core/src/builtins/mod.rs:310
 
 ## Runtime FFI exports
 
@@ -155,9 +155,10 @@ Registered into the default environment.
 - `dlisp_atom_new` — runtime/src/concurrency.rs:373
 - `dlisp_atom_p` — runtime/src/concurrency.rs:428
 - `dlisp_atom_reset` — runtime/src/concurrency.rs:403
+- `dlisp_builtin_function` — runtime/src/builtin_values.rs:66
 - `dlisp_butlast` — runtime/src/lists.rs:180
 - `dlisp_call_closure` — runtime/src/constructors.rs:119
-- `dlisp_call_user_main` — runtime/src/task.rs:196
+- `dlisp_call_user_main` — runtime/src/task.rs:195
 - `dlisp_car` — runtime/src/lists.rs:8
 - `dlisp_cdr` — runtime/src/lists.rs:16
 - `dlisp_chan_close` — runtime/src/concurrency.rs:356
@@ -175,23 +176,23 @@ Registered into the default environment.
 - `dlisp_delete_file` — runtime/src/io.rs:98
 - `dlisp_dissoc` — runtime/src/maps.rs:279
 - `dlisp_div` — runtime/src/arith.rs:108
-- `dlisp_drop` — runtime/src/lists.rs:327
-- `dlisp_eq` — runtime/src/cmp.rs:177
+- `dlisp_drop` — runtime/src/lists.rs:330
+- `dlisp_eq` — runtime/src/cmp.rs:162
 - `dlisp_error_p` — runtime/src/errors.rs:87
 - `dlisp_error_value` — runtime/src/errors.rs:99
-- `dlisp_every` — runtime/src/higher_order.rs:269
+- `dlisp_every` — runtime/src/higher_order.rs:287
 - `dlisp_exit` — runtime/src/sys.rs:200
 - `dlisp_file_exists` — runtime/src/io.rs:23
-- `dlisp_filter` — runtime/src/higher_order.rs:145
-- `dlisp_find` — runtime/src/higher_order.rs:308
+- `dlisp_filter` — runtime/src/higher_order.rs:192
+- `dlisp_find` — runtime/src/higher_order.rs:319
 - `dlisp_flatten` — runtime/src/lists.rs:263
-- `dlisp_for_each` — runtime/src/higher_order.rs:345
+- `dlisp_for_each` — runtime/src/higher_order.rs:349
 - `dlisp_gc_init` — runtime/src/gc.rs:30
 - `dlisp_gc_malloc` — runtime/src/gc.rs:40
 - `dlisp_get` — runtime/src/collections.rs:10
 - `dlisp_getenv` — runtime/src/sys.rs:88
-- `dlisp_gt` — runtime/src/cmp.rs:119
-- `dlisp_gte` — runtime/src/cmp.rs:185
+- `dlisp_gt` — runtime/src/cmp.rs:120
+- `dlisp_gte` — runtime/src/cmp.rs:170
 - `dlisp_http2_next` — runtime/src/net.rs:961
 - `dlisp_http2_reply` — runtime/src/net.rs:967
 - `dlisp_http3_listen` — runtime/src/net.rs:907
@@ -214,7 +215,7 @@ Registered into the default environment.
 - `dlisp_is_dir` — runtime/src/io.rs:54
 - `dlisp_is_empty` — runtime/src/predicates.rs:72
 - `dlisp_is_file` — runtime/src/io.rs:61
-- `dlisp_is_truthy` — runtime/src/cmp.rs:259
+- `dlisp_is_truthy` — runtime/src/cmp.rs:228
 - `dlisp_json_parse` — runtime/src/json.rs:126
 - `dlisp_json_parse_function` — runtime/src/json.rs:225
 - `dlisp_json_stringify` — runtime/src/json.rs:137
@@ -225,8 +226,8 @@ Registered into the default environment.
 - `dlisp_list_dir` — runtime/src/io.rs:68
 - `dlisp_list_p` — runtime/src/predicates.rs:15
 - `dlisp_loop_checkpoint` — runtime/src/http_cancel.rs:186
-- `dlisp_lt` — runtime/src/cmp.rs:148
-- `dlisp_lte` — runtime/src/cmp.rs:216
+- `dlisp_lt` — runtime/src/cmp.rs:141
+- `dlisp_lte` — runtime/src/cmp.rs:193
 - `dlisp_main` — runtime/src/task.rs:78
 - `dlisp_make_bool` — runtime/src/constructors.rs:215
 - `dlisp_make_closure` — runtime/src/constructors.rs:54
@@ -242,14 +243,17 @@ Registered into the default environment.
 - `dlisp_make_string` — runtime/src/constructors.rs:19
 - `dlisp_make_symbol` — runtime/src/constructors.rs:43
 - `dlisp_make_vector` — runtime/src/vectors.rs:7
-- `dlisp_map` — runtime/src/higher_order.rs:84
+- `dlisp_map` — runtime/src/higher_order.rs:118
 - `dlisp_map_assoc` — runtime/src/maps.rs:166
 - `dlisp_map_get` — runtime/src/maps.rs:197
+- `dlisp_map_indexed` — runtime/src/higher_order.rs:129
+- `dlisp_map_keys` — runtime/src/maps.rs:385
 - `dlisp_map_p` — runtime/src/predicates.rs:65
+- `dlisp_map_vals` — runtime/src/maps.rs:396
 - `dlisp_merge` — runtime/src/maps.rs:311
 - `dlisp_mod` — runtime/src/arith.rs:115
 - `dlisp_mul` — runtime/src/arith.rs:101
-- `dlisp_neq` — runtime/src/cmp.rs:247
+- `dlisp_neq` — runtime/src/cmp.rs:216
 - `dlisp_nil_p` — runtime/src/predicates.rs:8
 - `dlisp_number_p` — runtime/src/predicates.rs:26
 - `dlisp_number_to_string` — runtime/src/strings.rs:305
@@ -257,7 +261,7 @@ Registered into the default environment.
 - `dlisp_read_file` — runtime/src/io.rs:122
 - `dlisp_read_line` — runtime/src/io.rs:165
 - `dlisp_read_stdin` — runtime/src/io.rs:179
-- `dlisp_reduce` — runtime/src/higher_order.rs:188
+- `dlisp_reduce` — runtime/src/higher_order.rs:228
 - `dlisp_require_dotimes_count` — runtime/src/arith.rs:74
 - `dlisp_require_number` — runtime/src/arith.rs:61
 - `dlisp_reverse` — runtime/src/lists.rs:118
@@ -266,8 +270,8 @@ Registered into the default environment.
 - `dlisp_set_cwd` — runtime/src/sys.rs:145
 - `dlisp_setenv` — runtime/src/sys.rs:107
 - `dlisp_sh` — runtime/src/os.rs:24
-- `dlisp_sleep` — runtime/src/task.rs:172
-- `dlisp_some` — runtime/src/higher_order.rs:232
+- `dlisp_sleep` — runtime/src/task.rs:171
+- `dlisp_some` — runtime/src/higher_order.rs:257
 - `dlisp_spawn` — runtime/src/task.rs:107
 - `dlisp_str` — runtime/src/strings.rs:10
 - `dlisp_string_append` — runtime/src/strings.rs:70
@@ -305,8 +309,9 @@ Registered into the default environment.
 - `dlisp_thrown_pending` — runtime/src/errors.rs:48
 - `dlisp_tls_listen` — runtime/src/net.rs:973
 - `dlisp_type_of` — runtime/src/predicates.rs:100
+- `dlisp_update_get` — runtime/src/maps.rs:369
 - `dlisp_vals` — runtime/src/maps.rs:246
-- `dlisp_vector_copy` — runtime/src/vectors.rs:191
+- `dlisp_vector_copy` — runtime/src/vectors.rs:197
 - `dlisp_vector_count` — runtime/src/vectors.rs:154
 - `dlisp_vector_get` — runtime/src/vectors.rs:92
 - `dlisp_vector_p` — runtime/src/predicates.rs:58
@@ -318,6 +323,7 @@ Registered into the default environment.
 - `dlisp_websocket_write` — runtime/src/net.rs:877
 - `dlisp_websocket_write_part` — runtime/src/net.rs:895
 - `dlisp_write_file` — runtime/src/io.rs:192
+- `dlisp_zip` — runtime/src/lists.rs:370
 
 ## Bundled stdlib
 
@@ -326,37 +332,45 @@ Lisp-level definitions loaded by `(require "core")`.
 - `->` — stdlib/src/core.lisp:47 (defmacro)
 - `->>` — stdlib/src/core.lisp:53 (defmacro)
 - `as->` — stdlib/src/core.lisp:59 (defmacro)
-- `assoc-in` — stdlib/src/core.lisp:165 (defun)
-- `assoc-in-at` — stdlib/src/core.lisp:158 (defun)
+- `assoc-in` — stdlib/src/core.lisp:201 (defun)
+- `assoc-in-at` — stdlib/src/core.lisp:194 (defun)
 - `constantly` — stdlib/src/core.lisp:10 (defun)
+- `count-while` — stdlib/src/core.lisp:119 (defun)
 - `dec` — stdlib/src/core.lisp:4 (defun)
-- `distinct` — stdlib/src/core.lisp:113 (defun)
+- `distinct` — stdlib/src/core.lisp:149 (defun)
+- `drop-while` — stdlib/src/core.lisp:131 (defun)
 - `empty-list?` — stdlib/src/core.lisp:28 (defun)
-- `frequencies` — stdlib/src/core.lisp:121 (defun)
-- `get-in` — stdlib/src/core.lisp:154 (defun)
-- `get-in-at` — stdlib/src/core.lisp:145 (defun)
-- `group-by` — stdlib/src/core.lisp:128 (defun)
+- `frequencies` — stdlib/src/core.lisp:157 (defun)
+- `get-in` — stdlib/src/core.lisp:190 (defun)
+- `get-in-at` — stdlib/src/core.lisp:181 (defun)
+- `group-by` — stdlib/src/core.lisp:164 (defun)
 - `identity` — stdlib/src/core.lisp:7 (defun)
 - `inc` — stdlib/src/core.lisp:1 (defun)
-- `interleave` — stdlib/src/core.lisp:189 (defun)
-- `match` — stdlib/src/core.lisp:243 (defmacro)
-- `match-guard-split` — stdlib/src/core.lisp:215 (defun)
-- `match-literal-pattern?` — stdlib/src/core.lisp:201 (defun)
-- `match-rest-index` — stdlib/src/core.lisp:209 (defun)
-- `member?` — stdlib/src/core.lisp:109 (defun)
-- `merge-with` — stdlib/src/core.lisp:136 (defun)
+- `interleave` — stdlib/src/core.lisp:225 (defun)
+- `keep` — stdlib/src/core.lisp:109 (defun)
+- `keep-indexed` — stdlib/src/core.lisp:112 (defun)
+- `match` — stdlib/src/core.lisp:279 (defmacro)
+- `match-guard-split` — stdlib/src/core.lisp:251 (defun)
+- `match-literal-pattern?` — stdlib/src/core.lisp:237 (defun)
+- `match-rest-index` — stdlib/src/core.lisp:245 (defun)
+- `member?` — stdlib/src/core.lisp:145 (defun)
+- `merge-with` — stdlib/src/core.lisp:172 (defun)
 - `negative?` — stdlib/src/core.lisp:25 (defun)
-- `partition` — stdlib/src/core.lisp:180 (defun)
+- `partition` — stdlib/src/core.lisp:216 (defun)
 - `positive?` — stdlib/src/core.lisp:22 (defun)
 - `range` — stdlib/src/core.lisp:97 (defun)
 - `range-build` — stdlib/src/core.lisp:85 (defun)
 - `range-iter` — stdlib/src/core.lisp:76 (defun)
+- `remove` — stdlib/src/core.lisp:115 (defun)
 - `second` — stdlib/src/core.lisp:13 (defun)
 - `some->` — stdlib/src/core.lisp:65 (defmacro)
+- `split-with` — stdlib/src/core.lisp:134 (defun)
+- `take-while` — stdlib/src/core.lisp:128 (defun)
 - `third` — stdlib/src/core.lisp:16 (defun)
 - `thread-first-step` — stdlib/src/core.lisp:37 (defun)
 - `thread-last-step` — stdlib/src/core.lisp:42 (defun)
-- `update-in` — stdlib/src/core.lisp:176 (defun)
-- `update-in-at` — stdlib/src/core.lisp:169 (defun)
+- `update-in` — stdlib/src/core.lisp:212 (defun)
+- `update-in-at` — stdlib/src/core.lisp:205 (defun)
 - `when-let` — stdlib/src/core.lisp:31 (defmacro)
 - `zero?` — stdlib/src/core.lisp:19 (defun)
+- `zipmap` — stdlib/src/core.lisp:139 (defun)

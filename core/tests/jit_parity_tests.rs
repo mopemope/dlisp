@@ -1412,3 +1412,111 @@ async fn jit_retry_preserves_locations_when_a_dependency_is_rebound() {
             .starts_with("retry:2:3: Error:")
     );
 }
+
+#[tokio::test]
+async fn collection_callback_closures_cross_the_interpreter_boundary_once() {
+    for body in [
+        "(nth (map-indexed (lambda (i x) (lambda () x)) [7]) 0)",
+        "(get (map-vals (lambda (v) (lambda () v)) {:k 7}) :k)",
+        "(first (keys (map-keys (lambda (k) (lambda () k)) {7 1})))",
+        "(get (update {} :x (lambda (old f) f) (lambda () 7)) :x)",
+        "(let ((f nil)) (map-vals (lambda (v) (setq f (lambda () v))) {:x 7}) f)",
+        "(try (map-indexed (lambda (i x) (throw (lambda () x))) [7]) (catch e (error-value e)))",
+        "(first (first (zip [(lambda () 7)] [1])))",
+        "(let ((f nil)) (map-indexed (cond (true (lambda (i x) (setq f (lambda () x))))) [7]) f)",
+        "(let* ((f nil) (g (lambda (i x) (setq f (lambda () x))))) (map-indexed (nth [g] 0) [7]) f)",
+        "(try (map-indexed (cond (true (lambda (i x) (throw (lambda () x))))) [7]) (catch e (error-value e)))",
+        "(let ((f nil)) (map-indexed (let ((v 7)) (lambda (i x) (setq f (lambda () v)))) [1]) f)",
+        "(let ((f nil)) (map-indexed (progn (lambda (i x) (setq f (lambda () x)))) [7]) f)",
+        "(let ((f nil)) (map-indexed (if true (lambda (i x) (setq f (lambda () x))) (lambda (i x) nil)) [7]) f)",
+    ] {
+        let code = format!(
+            "(defun make-callback (counter)
+               (reset! counter (+ 1 (deref counter)))
+               {body})
+             (let* ((counter (atom 0)) (f (make-callback counter)))
+               [(deref counter) (f)])"
+        );
+        assert_eq!(
+            eval_code(&code).await,
+            parse("[1 7]").unwrap().remove(0),
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn collection_helpers_preserve_callback_throws_and_captured_writes() {
+    let value = eval_code(
+        r#"(require "core")
+           (defun each-index (f) (map-indexed f [7]))
+           (defun maker ()
+             (try (each-index (lambda (i x) (throw (lambda () x))))
+                  (catch e (error-value e))))
+           (defun from-keep ()
+             (try (keep (lambda (x) (throw (lambda () x))) [8])
+                  (catch e (error-value e))))
+           (defun stored ()
+             (let ((f nil))
+               (keep-indexed (lambda (i x) (setq f (lambda () (+ i x)))) [9])
+               f))
+           (let ((f (maker)) (g (from-keep)) (h (stored))) [(f) (g) (h)])"#,
+    )
+    .await;
+    assert_eq!(value, parse("[7 8 9]").unwrap().remove(0));
+}
+
+#[tokio::test]
+async fn collection_callback_can_throw_a_function_from_its_arguments() {
+    let value = eval_code(
+        r#"(require "core")
+           (defun relay (f x) (f x) nil)
+           (defun from-index () (keep-indexed (lambda (i x) (throw x)) [(lambda () 7)]) nil)
+           (defun from-relay () (relay (lambda (x) (throw x)) (lambda () 8)) nil)
+           (let ((f (try (from-index) (catch e (error-value e))))
+                 (g (try (from-relay) (catch e (error-value e)))))
+             [(f) (g)])"#,
+    )
+    .await;
+    assert_eq!(value, parse("[7 8]").unwrap().remove(0));
+}
+
+#[tokio::test]
+async fn collection_callbacks_check_builtins_in_the_callee_environment() {
+    let mut env = default_env();
+    let mut interpreter = Interpreter::new();
+    for form in parse(
+        "(defun middle () (reduce + 2 [3]))
+         (defvar saved +)
+         (setq + *)",
+    )
+    .unwrap()
+    {
+        interpreter.eval(form, &mut env).await.unwrap();
+    }
+    let Some(Value::UserFunc { jit_code, .. }) = env.borrow().get("middle") else {
+        panic!("missing middle");
+    };
+    assert!(jit_code.is_some());
+    let expr = parse("(let ((+ saved)) (defun outer () (middle)) [(middle) (outer)])")
+        .unwrap()
+        .remove(0);
+    let result = interpreter.eval(expr, &mut env).await.unwrap();
+    assert_eq!(result, parse("[6 6]").unwrap().remove(0));
+}
+
+#[tokio::test]
+async fn collection_callback_factories_preserve_thrown_functions() {
+    let value = eval_code(
+        r#"(defun choose (x) x)
+           (defun factory () (lambda (i x) (throw (lambda () x))))
+           (defun from-arg ()
+             (map-indexed (choose (lambda (i x) (throw (lambda () x)))) [7]) nil)
+           (defun from-factory () (map-indexed (factory) [8]) nil)
+           (let ((f (try (from-arg) (catch e (error-value e))))
+                 (g (try (from-factory) (catch e (error-value e)))))
+             [(f) (g)])"#,
+    )
+    .await;
+    assert_eq!(value, parse("[7 8]").unwrap().remove(0));
+}

@@ -8,6 +8,7 @@ pub struct BuiltinDefinitions {
     pub dlisp_sleep: FuncId,
     pub gc_malloc: FuncId,
     pub dlisp_make_int: FuncId,
+    pub dlisp_builtin_function: FuncId,
     pub dlisp_make_string: FuncId,
     pub dlisp_make_symbol: FuncId,
     pub dlisp_make_keyword: FuncId,
@@ -98,6 +99,11 @@ pub struct BuiltinDefinitions {
     pub dlisp_vector_copy: FuncId,
     pub dlisp_conj: FuncId,
     pub dlisp_map: FuncId,
+    pub dlisp_map_indexed: FuncId,
+    pub dlisp_map_keys: FuncId,
+    pub dlisp_map_vals: FuncId,
+    pub dlisp_update_get: FuncId,
+    pub dlisp_zip: FuncId,
     pub dlisp_filter: FuncId,
     pub dlisp_reduce: FuncId,
     // Phase 2 additions
@@ -216,6 +222,9 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
     let mut make_int_sig = module.make_signature();
     make_int_sig.params.push(AbiParam::new(types::I64));
     make_int_sig.returns.push(AbiParam::new(int));
+    let builtin_function_id = module
+        .declare_function("dlisp_builtin_function", Linkage::Import, &make_int_sig)
+        .map_err(|e| e.to_string())?;
     let make_int_id = module
         .declare_function("dlisp_make_int", Linkage::Import, &make_int_sig)
         .map_err(|e| e.to_string())?;
@@ -343,7 +352,7 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         .declare_function("dlisp_vector_get", Linkage::Import, &vector_get_sig)
         .map_err(|e| e.to_string())?;
 
-    // dlisp_vector_count(vec: DlispValue*) -> usize
+    // dlisp_vector_count(vec: DlispValue*) -> DlispValue*
     let mut vector_count_sig = module.make_signature();
     vector_count_sig.params.push(AbiParam::new(int));
     vector_count_sig.returns.push(AbiParam::new(int));
@@ -488,6 +497,22 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
 
     let map_id = module
         .declare_function("dlisp_map", Linkage::Import, &hof_binary_sig)
+        .map_err(|e| e.to_string())?;
+
+    let map_indexed_id = module
+        .declare_function("dlisp_map_indexed", Linkage::Import, &hof_binary_sig)
+        .map_err(|e| e.to_string())?;
+    let map_keys_id = module
+        .declare_function("dlisp_map_keys", Linkage::Import, &hof_binary_sig)
+        .map_err(|e| e.to_string())?;
+    let map_vals_id = module
+        .declare_function("dlisp_map_vals", Linkage::Import, &hof_binary_sig)
+        .map_err(|e| e.to_string())?;
+    let update_get_id = module
+        .declare_function("dlisp_update_get", Linkage::Import, &hof_binary_sig)
+        .map_err(|e| e.to_string())?;
+    let zip_id = module
+        .declare_function("dlisp_zip", Linkage::Import, &car_sig)
         .map_err(|e| e.to_string())?;
 
     let filter_id = module
@@ -1011,6 +1036,7 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_sleep: sleep_id,
         gc_malloc: malloc_id,
         dlisp_make_int: make_int_id,
+        dlisp_builtin_function: builtin_function_id,
         dlisp_make_string: make_string_id,
         dlisp_make_symbol: make_symbol_id,
         dlisp_make_keyword: make_keyword_id,
@@ -1132,6 +1158,11 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_exit: exit_id,
         dlisp_sh: sh_id,
         dlisp_map: map_id,
+        dlisp_map_indexed: map_indexed_id,
+        dlisp_map_keys: map_keys_id,
+        dlisp_map_vals: map_vals_id,
+        dlisp_update_get: update_get_id,
+        dlisp_zip: zip_id,
         dlisp_filter: filter_id,
         dlisp_reduce: reduce_id,
         // Compiled list helpers (unary reuse car_sig, binary reuse mul_sig)

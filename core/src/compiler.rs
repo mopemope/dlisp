@@ -319,6 +319,13 @@ impl AOTCompiler {
             }
             ("defun", [Value::Symbol(name), ..]) => {
                 self.defined_functions.insert(name.clone());
+                // Keep calls before a redefinition bound to the original builtin.
+                if dlisp_runtime::builtin_values::id(name).is_some()
+                    || matches!(name.as_str(), "json-parse" | "json-stringify")
+                {
+                    self.codegen
+                        .declare_global_variable(&mut self.module, name)?;
+                }
             }
             ("setq", args) if args.len().is_multiple_of(2) => {
                 for [target, value] in args.as_chunks::<2>().0 {

@@ -383,6 +383,39 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             .atomic_store(MemFlagsData::new(), value, slot);
     }
 
+    // Global slots exist for the whole program, including before the first
+    // assignment or redefinition. Seed existing bindings before running init.
+    pub(super) fn initialize_builtin_globals(&mut self) -> Result<(), String> {
+        for name in self.global_variables.keys() {
+            if let Some(value) = self.builtin_function(name) {
+                self.assign_symbol(name, value)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn builtin_function(&mut self, name: &str) -> Option<IrValue> {
+        let call = if let Some(id) = dlisp_runtime::builtin_values::id(name) {
+            let id = self.builder.ins().iconst(types::I64, id);
+            let constructor = self.module.declare_func_in_func(
+                self.builtins.funcs.dlisp_builtin_function,
+                self.builder.func,
+            );
+            self.builder.ins().call(constructor, &[id])
+        } else {
+            let constructor = match name {
+                "json-parse" => self.builtins.funcs.dlisp_json_parse_function,
+                "json-stringify" => self.builtins.funcs.dlisp_json_stringify_function,
+                _ => return None,
+            };
+            let func = self
+                .module
+                .declare_func_in_func(constructor, self.builder.func);
+            self.builder.ins().call(func, &[])
+        };
+        Some(self.builder.inst_results(call)[0])
+    }
+
     fn resolve_global_function(&mut self, name: &str) -> Result<IrValue, String> {
         let (sig, linkage, fixed, has_rest) = if let Some(meta) = self.global_functions.get(name) {
             (
@@ -392,17 +425,8 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 meta.rest_param.is_some(),
             )
         } else {
-            let constructor = match name {
-                "json-parse" => Some(self.builtins.funcs.dlisp_json_parse_function),
-                "json-stringify" => Some(self.builtins.funcs.dlisp_json_stringify_function),
-                _ => None,
-            };
-            if let Some(constructor) = constructor {
-                let func = self
-                    .module
-                    .declare_func_in_func(constructor, self.builder.func);
-                let call = self.builder.ins().call(func, &[]);
-                return Ok(self.builder.inst_results(call)[0]);
+            if let Some(value) = self.builtin_function(name) {
+                return Ok(value);
             }
             let mut sig = self.module.make_signature();
             sig.params.push(AbiParam::new(self.ptr_type));
@@ -596,10 +620,16 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
     ) -> Result<IrValue, String> {
         let closure = self.resolve_variable(func_var_name)?;
         let args = self.compile_list_from_exprs(&list[1..])?;
-        let count = self
-            .builder
-            .ins()
-            .iconst(types::I64, (list.len() - 1) as i64);
+        self.call_closure(closure, args, list.len() - 1)
+    }
+
+    pub(super) fn call_closure(
+        &mut self,
+        closure: IrValue,
+        args: IrValue,
+        arity: usize,
+    ) -> Result<IrValue, String> {
+        let count = self.builder.ins().iconst(types::I64, arity as i64);
         let func = self
             .module
             .declare_func_in_func(self.builtins.funcs.dlisp_call_closure, self.builder.func);
@@ -794,7 +824,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         Ok(compiled)
     }
 
-    fn compile_list_from_exprs(&mut self, exprs: &[Value]) -> Result<IrValue, String> {
+    pub(super) fn compile_list_from_exprs(&mut self, exprs: &[Value]) -> Result<IrValue, String> {
         let mut values = Vec::with_capacity(exprs.len());
         for expr in exprs {
             values.push(self.compile_expr(expr)?);

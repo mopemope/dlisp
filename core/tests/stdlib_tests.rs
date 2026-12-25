@@ -550,3 +550,61 @@ stdlib_test!(test_module_assertions_match_in_interpreter_and_jit, async {
         );
     }
 });
+
+stdlib_test!(
+    sequence_transforms_compile_and_match_the_interpreter,
+    async {
+        let source = r#"
+      (defun transform-sample ()
+        (let ((positive (lambda (x) (> x 0)))
+              (seen 0))
+          [(keep (lambda (x) x) [nil false 0 (list) 2])
+           (keep-indexed (lambda (i x) (if x i nil)) '(true false true))
+           (remove positive '(1 0 -2 3))
+           (take-while positive [2 3 0 4])
+           (drop-while positive '(2 3 0 4))
+           (split-with (lambda (x) (setq seen (+ seen 1)) (> x 0)) [2 3 0 4])
+           seen
+           (count-while positive nil)
+           (get (zipmap [:a :b :a :c] '(1 nil 3)) :a)
+           (contains? (zipmap [:a :b] [1 nil]) :b)
+           (count (zipmap nil []))]))"#;
+        let expected =
+            parse("[[false 0 () 2] (0 2) (0 -2) [2 3] (0 4) [[2 3] [0 4]] 3 0 3 true 0]")
+                .unwrap()
+                .remove(0);
+        for compiled in [false, true] {
+            let (mut i, mut e) = setup();
+            eval_str(source, &mut i, &mut e).await;
+            for name in [
+                "keep",
+                "keep-indexed",
+                "remove",
+                "count-while",
+                "take-while",
+                "drop-while",
+                "split-with",
+                "zipmap",
+                "transform-sample",
+            ] {
+                let mut function = e
+                    .borrow()
+                    .get(name)
+                    .unwrap_or_else(|| panic!("missing {name}"));
+                let Value::UserFunc { jit_code, .. } = &mut function else {
+                    panic!("expected function {name}");
+                };
+                assert!(jit_code.is_some(), "{name} must compile");
+                if !compiled {
+                    *jit_code = None;
+                    e.borrow_mut().set(name.into(), function);
+                }
+            }
+            assert_eq!(
+                eval_str("(transform-sample)", &mut i, &mut e).await,
+                expected,
+                "compiled={compiled}"
+            );
+        }
+    }
+);

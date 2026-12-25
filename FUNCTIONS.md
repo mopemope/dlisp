@@ -26,15 +26,16 @@
 - `import`, `export`（実験的な[ローカルモジュール](spec.md#ローカルモジュール実験機能)）
 - `quote` の糖衣構文と改行の扱いは [言語仕様](spec.md#評価補助とメタプログラミング) を参照
 
-高階操作:
+高階操作（インタプリタ、JIT、AOT 共通）
 - `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`, `map-indexed`, `update`, `map-keys`, `map-vals`
+- 組み込み関数を直接渡せる。対応する関数名と例は[高階操作の仕様](spec.md#コレクションと高階操作)を参照
 
 非同期と例外:
 - `spawn`, `try`, `throw` — `try`/`throw` は interpreter / JIT / AOT 全経路で compile 対応(sentinel 伝播)。詳細は spec.md 制御の節
 
 補足:
 - `defmacro` は registry ではなく evaluator 側で特別扱いされる
-- `defun` の JIT は、ヘルパーの引数を経由して関数値を返すと判定した呼び出しを本体の実行前に interpreter へ切り替える。詳細は spec.md の `defun` の節。
+- `defun` の JIT は、ヘルパーの引数を経由して変換できない関数値を返すと判定した呼び出しを本体の実行前に interpreter へ切り替える。詳細は spec.md の `defun` の節。
 
 ## Builtins
 
@@ -76,9 +77,11 @@
 
 List:
 - `list`, `not`, `car`, `first`, `cdr`, `rest`, `cons`, `append`, `reverse`, `sort`, `last`, `butlast`, `flatten`, `take`, `drop`, `zip`
+- `zip` は複数の List / Vector を短い方に合わせて組み合わせ、List の List を返す
 
 Vector:
-- `vector`, `count`, `conj`
+- `vector`, `conj`
+- `count` は List / Vector の要素数、Map のキー数、文字列の文字数を返す。nil なら 0
 - `nth` — List / Vector / nil の位置参照。無効な引数は全経路で捕捉可能なエラー。空リストをインデックスに渡した場合はエラー中に nil と表示
 
 Map:
@@ -139,6 +142,9 @@ Concurrency:
 - `match` — パターンマッチングマクロ。`(match expr (pattern body...)+)`。リテラル / 束縛 / `_` / `[p...]` (+ `&rest`、先頭に置くと列全体を束縛) / `{:k p}` (キー式を一度評価し、キーの存在と値のパターンを検査) / `(pat :when guard)` をサポートし、一致する節がなければ `nil`。詳細は `spec.md` の制御セクション
 - `range` — `(range end)` / `(range start end)` / `(range start end step)`。非整数引数や step 0 は `nil`。内部 helper として `range-build`, `range-iter` も定義される
 - コレクション: `member?`, `distinct`, `frequencies`, `group-by`, `merge-with`(2 map), `get-in`, `assoc-in`, `update-in`(unary f、パスは vector), `partition`, `interleave`（リスト・ベクターを混在可能、短い方で終了） — 全経路 compile 対応
+- `keep`, `keep-indexed`, `remove` は変換結果や条件で要素を選ぶ。`keep` 系は `nil` だけを除く
+- `count-while`, `take-while`, `drop-while`, `split-with` は先頭から条件を満たす範囲を扱う
+- `zipmap` はキーと値の列から Map を作る。[JSON の集計例](example-lisp/collection_pipeline.lisp)を参照
 - `partition` の幅は正の整数に限る。0、負数、整数以外を渡すと、空のコレクションでも `try` で捕捉できるエラーになる
 - `assoc-in` と `update-in` は空でないキーパスを必要とする。空パスでは再帰や更新関数の呼び出しを行わず、`try` で捕捉できるエラーになる
 - `thread-first-step`, `thread-last-step`

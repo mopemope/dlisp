@@ -26,7 +26,7 @@
 小数リテラルは小数部の先頭のゼロを保持する（`0.001` は単一の Float）。整数部・小数部に整数型の範囲制限は適用しない。
 `nil` / `true` / `false` は完全一致した場合だけリテラルとなり、`nilあ` など Unicode 文字が続く名前は単一の Symbol として扱う。
 
-条件式では `nil` と整数 `0` を偽として扱い、それ以外は真として扱う。
+条件式では `nil`、`false`、整数 `0` を偽として扱い、それ以外は真として扱う。
 
 比較 builtins(`>`, `<`, `=`, `>=`, `<=`, `/=`)はすべて `Bool` を返す。interpreter / JIT / AOT の全経路で同一である。 `/=` は同じ引数に対する `=` の結果を反転する。
 
@@ -55,7 +55,7 @@
 - 関数本体は最後の式の値を返す。
 - 固定引数、`&rest`、自己再帰、後続定義で解決される相互再帰、`spawn` を含む関数は JIT compile path に乗り得る。
 - `spawn f arg...` は呼び出し元で引数を順に一度ずつ評価し、その値を新しいタスクに渡す。JIT 時点で未解決の呼び出しを含む関数は interpreter path にフォールバックする。
-- JIT と interpreter の境界では、関数値が戻り値に含まれると判定した呼び出しを interpreter で実行する。判定は本体の実行前に行い、ヘルパーに渡した引数から戻り値への伝播も調べる。
+- JIT と interpreter の境界では、変換できない関数値が戻り値に含まれると判定した呼び出しを interpreter で実行する。判定は本体の実行前に行い、ヘルパーに渡した引数から戻り値への伝播も調べる。
 
 ### `lambda`
 - 現在の environment をキャプチャした関数値を作る。
@@ -141,7 +141,17 @@
 - `(dissoc m &rest keys)` は指定したキーを取り除いた Map を返す。第一引数が Map 以外の場合は第一引数を返す。`(merge &rest maps)` は後の Map の値を優先し、`nil` を空 Map として扱う。`(merge)` は空 Map を返す
 - `(select-keys m keys)` は List または Vector に指定された存在するキーだけを残す。第一引数が `nil` の場合は `nil` を返し、キーの指定が `nil` の場合は空 Map を返す。これらの Map 操作は入力を変更せず、引数を左から右へ評価する。不正な引数は全経路で捕捉可能なエラーになる
 - `(nth collection index)` は List または Vector を 0 始まりの整数インデックスで参照し、範囲外や `nil` のコレクションには `nil` を返す。負数や整数以外のインデックス、対応外のコレクション型は `try` で捕捉できる。空リストをインデックスに渡した場合はエラーメッセージに `nil` と表示する。これらの規則は interpreter / JIT / AOT で共通
-- `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`, `map-indexed`, `update`, `map-keys`, `map-vals` は current evaluator の評価規則に乗る special form として登録されている
+- `(count xs)` は List / Vector の要素数、Map のキー数、文字列の文字数（`string-length` と同じ Unicode スカラー値の数）を返す。`nil` は 0。それ以外の型は `try` で捕捉できるエラーになる
+- `(zip xs ...)` は各列の同じ位置の要素を引数順にまとめた List の List を返す。List / Vector / `nil` を混在でき、最短の列で終わる。引数なし、空の列、`nil` を含む場合は空 List。型はすべての列について検査する
+- `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`, `map-indexed`, `update`, `map-keys`, `map-vals` は全経路で利用できる特殊形式。コールバックを実際に呼び出すときに引数の数を検査し、`&rest` に残りを渡す。コールバックの引数個数の不一致、数値比較の型エラー、`throw` は処理を直ちに中断し、`try` で捕捉できる
+- `(map-indexed f xs)` は 0 始まりの位置と要素を順にコールバックに渡す。List / Vector の種類を保ち、`nil` には `nil` を返す
+- `(map-keys f m)` と `(map-vals f m)` はキーまたは値をそれぞれ一度変換し、新しい Map を返す。`nil` には `nil` を返す。列挙順は未規定で、変換後のキーが衝突すると最後に処理した値が残る。どの値が残るかに依存しないこと
+- `(update m key f args...)` は元の Map を変えず、指定キーの値を `(f old args...)` の結果で置き換える。キーがなければ元の値は `nil`。第 1 引数が `nil` なら空 Map から始める。先頭 3 引数を左から一度ずつ評価して Map の型を検査し、成功した場合のみ追加引数を左から評価する
+- 組み込みの `+`, `-`, `*`, `str`, `zip`, `count`, `nil?`, `number?`, `string?`, `string-upper`, `string-lower`, `string-trim`, `json-parse`, `json-stringify` は JIT / AOT でも関数値として参照できる。例は `(reduce + 0 [1 2 3])` と `(let ((f string-trim)) (f " hello "))`。それ以外の組み込みを渡すには、コンパイルに対応した呼び出しを `lambda` で包む
+- `(require "core")` で以下の関数も使える。列の処理は即時評価で、List / Vector / `nil` の種類を保つ
+  - `(keep f xs)` は各要素を変換し、結果が `nil` のものだけを除く。`(keep-indexed f xs)` では元の列の 0 始まりの位置も第 1 引数に渡す。どちらも `false` と 0 を残す。`(remove pred xs)` は判定が真となった要素を除く
+  - `(count-while pred xs)` は先頭から判定が真の間の要素数を返す。`(take-while pred xs)` はその範囲、`(drop-while pred xs)` は残り、`(split-with pred xs)` は両方を順に並べた Vector を返す。判定は最初に偽になる要素まで各一度。`nil` に対する分割結果は `[nil nil]`
+  - `(zipmap ks vs)` は `zip` と同じ規則でキーと値を組み合わせて Map を作る。同じキーには後の値を使い、対がなければ空 Map を返す
 - `(require "core")` の stdlib は Clojure 風のヘルパーを提供する: `member?`, `distinct`, `frequencies`, `group-by`, `merge-with`(2 map), `get-in`, `assoc-in`, `update-in`(unary f、パスは vector), `partition`, `interleave`。`interleave` はリストとベクターを混在させても、短い方が尽きるまで交互に要素を取り出してリストにする。片方が空なら `nil` を返す。これらは Lisp 実装で、interpreter / JIT / AOT 全経路で compile される。`merge-with` は値が `nil` のキーも衝突として扱い、`get-in` はパスが存在すれば格納値をそのまま返す
 - `partition` の幅は正の整数に限る。0、負数、整数以外を渡すと、空のコレクションでも `try` で捕捉できるエラーになる
 - `assoc-in` と `update-in` は空でないキーパスを必要とする。空パスでは再帰や更新関数の呼び出しを行わず、`try` で捕捉できるエラーになる

@@ -12,11 +12,12 @@ pub fn count(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     }
     let arg = args[0].clone();
     Box::pin(async move {
-        match arg {
-            Value::List(l) => Ok(Value::Integer(l.len() as i64)),
-            Value::Vector(v) => Ok(Value::Integer(v.len() as i64)),
+        match arg.into_map_view() {
+            Value::List(l) | Value::Vector(l) => Ok(Value::Integer(l.len() as i64)),
+            Value::Map(m) => Ok(Value::Integer(m.len() as i64)),
+            Value::String(s) => Ok(Value::Integer(s.chars().count() as i64)),
             Value::Nil => Ok(Value::Integer(0)),
-            _ => Err(format!("count: expected collection, got {}", arg)),
+            other => Err(format!("count: expected collection, got {}", other)),
         }
     })
 }

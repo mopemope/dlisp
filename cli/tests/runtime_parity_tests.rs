@@ -3143,3 +3143,220 @@ fn https_dual_shutdown_wakes_workers_and_stops_advertising() {
 
 #[path = "runtime_parity_tests/http_lifecycle.rs"]
 mod http_lifecycle;
+
+#[test]
+fn collection_transforms_preserve_shape_order_and_errors() {
+    run_case_in_modes(
+        r#"(let ((xs [2 4]) (m {:a 5}) (base 7))
+             (print (map-indexed (lambda (i x) (+ base i x)) xs))
+             (print (map-indexed (lambda (i x) [i x]) '(3 4)))
+             (print [(map-indexed nil nil) (map-indexed nil (list)) (map-indexed nil [])])
+             (print [(map-keys nil nil) (map-vals nil nil) (map-keys nil {}) (map-vals nil {})])
+             (print (count (map-keys (lambda (k) :same) {:a 1 :b 2})))
+             (print (get (map-vals (lambda (x &rest rest) [x rest]) m) :a))
+             (print (get (update m :a + 1 2) :a) (get m :a))
+             (print (get (update nil :a (lambda (old &rest xs) [old xs]) 1 2) :a))
+             (print (get (map-keys string-upper {"name" 42}) "NAME"))
+             (print (reduce + 0 (map-indexed + xs)))
+             (let ((+ (lambda (a b) (- a b)))) (print (get (update m :a + 3) :a))))
+           (try (update (progn (print 1) 42) (progn (print 2) :key)
+                        (progn (print 3) (lambda (x y) (print :never))) (print :never))
+                (catch e (print (error-value e))))
+           (try (update nil :x (lambda (x a b) (print :never)) (throw :stop) (print :never))
+                (catch e (print (error-value e))))
+           (try (map-indexed (lambda (i x) (print i) (throw x)) [10 20])
+                (catch e (print (error-value e))))
+           (try (map-indexed (lambda (x) x) [1]) (catch e (print (error-value e))))
+           (try (map-vals 1 {:a 2}) (catch e (print (error-value e))))
+           (try (map-keys (lambda (x) x) 3) (catch e (print (error-value e))))
+           (try (map-vals (lambda (x) x) false) (catch e (print (error-value e))))
+           (try (map-indexed (lambda (i x) x) 4) (catch e (print (error-value e))))
+           (try (update {} :n (lambda () 1)) (catch e (print (error-value e))))"#,
+        concat!(
+            "[9 12]\n([0 3] [1 4])\n[nil () []]\n[nil nil {} {}]\n1\n[5 nil]\n8 5\n[nil (1 2)]\n42\n7\n2\n",
+            "1\n2\n3\nupdate first argument must be a map or nil\n:stop\n0\n10\n",
+            "Function expects 1 arguments, got 2\nValue is not a function\n",
+            "map-keys expects a map as the second argument, got: 3\n",
+            "map-vals expects a map as the second argument, got: false\n",
+            "map-indexed expects a list or vector as the second argument, got: 4\n",
+            "Function expects 0 arguments, got 1\n"
+        ),
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn collection_sizes_and_zip() {
+    run_case_in_modes(
+        r#"(print [(count {}) (count {:k 1 :k 2 :z nil}) (count "a猫🌙") (count nil)])
+           (print (try (count 42) (catch e (error-value e))))
+           (print (zip [1 2 3] '(4 5) [6 nil 8]))
+           (print [(zip) (zip [1]) (zip [] [1]) (zip nil [1])])
+           (print (try (zip nil 2) (catch e (error-value e))))"#,
+        "[0 2 3 0]\ncount: expected collection, got 42\n((1 4 6) (2 5 nil))\n[() ((1)) () ()]\nzip requires all arguments to be lists or vectors\n",
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn stdlib_collection_pipelines_stop_once_and_preserve_nil_and_false() {
+    run_stdlib_case(
+        r#"(defun transform ()
+             (print (keep (lambda (x) x) [nil 0 false (list) 2]))
+             (print (keep-indexed (lambda (i x) (if x i nil)) '(true false true)))
+             (print (remove (lambda (x) (> x 2)) [1 3 2]))
+             (print (remove nil? [nil 0 false]))
+             (print (keep string-trim ["  a " " b"]))
+             (print (take-while number? [1 2 :stop 3]))
+             (print (split-with (lambda (x) (print x) (> x 0)) [1 2 0 3]))
+             (print (take-while positive? '(2 1 0 4)))
+             (print (drop-while positive? [2 1 0 4]))
+             (print (count-while positive? [1 2 3]))
+             (print [(keep nil nil) (remove nil []) (keep-indexed nil (list)) (split-with nil nil)])
+             (let ((m (zipmap [:x :y :x :z] [1 nil 3])))
+               (print [(get m :x) (contains? m :y) (contains? m :z)]))
+             (print (try (keep-indexed (lambda (i x) (throw i)) [1 2]) (catch e (error-value e))))
+             (print (try (drop-while (lambda (x) (throw x)) [7 8]) (catch e (error-value e))))
+             (print (try (take-while positive? 2) (catch e (error? e))))
+             (print (try (zipmap [:a] 2) (catch e (error? e)))))
+           (transform)"#,
+        concat!(
+            "[0 false () 2]\n(0 2)\n[1 2]\n[0 false]\n[a b]\n[1 2]\n1\n2\n0\n[[1 2] [0 3]]\n(2 1)\n[0 4]\n3\n",
+            "[nil [] () [nil nil]]\n[3 true false]\n0\n7\ntrue\ntrue\n"
+        ),
+    );
+}
+
+#[test]
+fn collection_callbacks_check_arity_and_skip_empty_inputs() {
+    run_case_in_modes(
+        r#"(print [(filter nil []) (reduce nil 8 []) (every nil []) (some nil []) (find nil []) (for-each nil [])])
+           (print [(try (filter 0 [1]) (catch e (error? e)))
+                   (try (reduce 0 1 [1]) (catch e (error? e)))
+                   (try (every 0 [1]) (catch e (error? e)))
+                   (try (some 0 [1]) (catch e (error? e)))
+                   (try (find 0 [1]) (catch e (error? e)))
+                   (try (for-each 0 [1]) (catch e (error? e)))])
+           (print (try (filter (lambda () true) [1]) (catch e (error-value e))))
+           (print (try (reduce (lambda (x) x) 1 [1]) (catch e (error-value e))))
+           (print (map (lambda (x &rest more) [x more]) [1 2]))
+           (print (reduce (lambda (x &rest more) (+ x (first more))) 0 [3 4]))"#,
+        concat!(
+            "[[] 8 true nil nil nil]\n[true true true true true true]\n",
+            "Function expects 0 arguments, got 1\nFunction expects 1 arguments, got 2\n",
+            "[[1 nil] [2 nil]]\n7\n"
+        ),
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn collection_builtin_values_are_callable_and_respect_bindings() {
+    run_case_in_modes(
+        r#"(let ((add +) (sub -) (prod *) (join str) (pair zip) (size count))
+             (print [(add) (prod) (sub 4) (sub 10 2 3) (prod 3 4 5) (add 1 2 3.5)])
+             (print (join "row-" 2))
+             (print (type-of size) size (size {:x 1}) (pair [1] [2]))
+             (print (map count ["猫" [1 2] nil]))
+             (print (map string-lower ["A" "B"]))
+             (print (filter string? [1 "ok" nil]))
+             (print (get (hash-map + 1 - 2) add))
+             (print (try (add 9223372036854775807 1) (catch e (error-value e))))
+             (print (try (sub) (catch e (error-value e))))
+             (print (try (map-indexed string-upper [1]) (catch e (error-value e))))
+             (print (try (update {:n 1} :n + false) (catch e (error-value e)))))"#,
+        concat!(
+            "[0 1 -4 5 60 6.5]\nrow-2\nfunction <native-func> 1 ((1 2))\n",
+            "[1 2 0]\n[a b]\n[ok]\n1\nInteger overflow\nExpected at least one argument\n",
+            "string-upper requires exactly 1 argument\nArguments must be numbers\n"
+        ),
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn collection_callback_forward_definitions_override_builtins() {
+    let body = r#"(defun main ()
+                    (print (reduce + 2 [3 4]))
+                    (print (get (map-keys string-upper {"x" 42}) :key)))
+                  (defun + (x y) (* x y))
+                  (defun string-upper (s) :key)"#;
+    for mode in ["jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("callbacks.lisp");
+        fs::write(&source, body).unwrap();
+        source_command(&source, mode, &dir)
+            .timeout(Duration::from_secs(10))
+            .assert()
+            .success()
+            .stdout("24\n42\n")
+            .stderr("");
+    }
+}
+
+#[test]
+fn collection_builtin_values_survive_global_rebinding() {
+    let body = r#"(defvar original +)
+                  (defvar + (progn (print :never) (lambda (a b) 99)))
+                  (print (reduce + 2 [3]))
+                  (setq + *)
+                  (print [(original 2 3) (+ 2 3) (reduce + 2 [3])])"#;
+    for mode in ["jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("bindings.lisp");
+        fs::write(&source, body).unwrap();
+        source_command(&source, mode, &dir)
+            .timeout(Duration::from_secs(10))
+            .assert()
+            .success()
+            .stdout("5\n[5 6 6]\n")
+            .stderr("");
+    }
+}
+
+#[test]
+fn collection_builtin_redefinition_takes_effect_at_definition() {
+    let body = r#"(defun before () (print [(+ 2 3) (reduce + 2 [3])]))
+                  (before)
+                  (defun + (a b) (* a b))
+                  (before)"#;
+    for mode in ["jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("before.lisp");
+        fs::write(&source, body).unwrap();
+        source_command(&source, mode, &dir)
+            .timeout(Duration::from_secs(10))
+            .assert()
+            .success()
+            .stdout("[5 5]\n[6 6]\n")
+            .stderr("");
+    }
+}
+
+#[test]
+fn collection_callback_comparisons_raise_catchable_errors() {
+    run_case_in_modes(
+        r#"(print (try (map-indexed (lambda (i x) (> x 0)) [nil]) (catch e (error-value e))))
+           (print (try (map-vals (lambda (x) (if (< 0 x) 1 0)) {:x false}) (catch e (error-value e))))
+           (print (try (filter (lambda (x) (>= x 1)) ["x"]) (catch e (error-value e))))
+           (print (try (map (lambda (x) (<= 0 x)) [[]]) (catch e (error-value e))))"#,
+        &"Arguments must be numbers\n".repeat(4),
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn collection_comparisons_stop_at_thrown_arguments() {
+    run_case_in_modes(
+        r#"(print (try (> (throw :a) (print :never)) (catch e (error-value e))))
+           (print (try (map-indexed (lambda (i x) (<= i (throw x))) [7]) (catch e (error-value e))))"#,
+        ":a\n7\n",
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}

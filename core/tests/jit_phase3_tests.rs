@@ -36,6 +36,8 @@ fn create_jit_module() -> JITModule {
     // Register all required symbols as dummies
     let unary_symbols = [
         "dlisp_keys",
+        "dlisp_zip",
+        "dlisp_builtin_function",
         "dlisp_make_string",
         "dlisp_make_symbol",
         "dlisp_make_nil",
@@ -112,6 +114,10 @@ fn create_jit_module() -> JITModule {
         "dlisp_string_index_of",
         "dlisp_char_at",
         "dlisp_vector_to_list",
+        "dlisp_map_indexed",
+        "dlisp_map_keys",
+        "dlisp_map_vals",
+        "dlisp_update_get",
         "dlisp_some",
         "dlisp_every",
         "dlisp_find",
@@ -168,6 +174,14 @@ fn create_jit_module() -> JITModule {
     builder.symbol(
         "dlisp_make_compiled_closure",
         dlisp_runtime::dlisp_make_compiled_closure as *const u8,
+    );
+    builder.symbol(
+        "dlisp_map_assoc",
+        dlisp_runtime::dlisp_map_assoc as *const u8,
+    );
+    builder.symbol(
+        "dlisp_call_closure",
+        dlisp_runtime::dlisp_call_closure as *const u8,
     );
     JITModule::new(builder)
 }
@@ -717,4 +731,22 @@ fn test_codegen_try_throw() {
     let mut module = create_jit_module();
     let ast = Value::List(vec![Value::Symbol("error?".to_string()), Value::Nil]);
     compile_expr_in_function(&mut module, &ast, "test_error_p");
+}
+
+#[test]
+fn test_codegen_collection_transforms() {
+    let mut module = create_jit_module();
+    for (index, expr) in [
+        "(map-indexed + nil)",
+        "(map-keys nil nil)",
+        "(map-vals nil nil)",
+        "(update nil 1 nil 2)",
+        "(zip nil nil)",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let ast = dlisp_core::parser::parse(expr).unwrap().remove(0);
+        compile_expr_in_function(&mut module, &ast, &format!("transform_{index}"));
+    }
 }

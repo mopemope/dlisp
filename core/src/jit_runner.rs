@@ -1,7 +1,7 @@
 use crate::ast::Value;
+use crate::builtins::TRACKED_COMPILED_BUILTINS;
 use crate::builtins::json;
 use dlisp_runtime::gc::gc_c_string;
-use dlisp_runtime::json::JsonFunction;
 use dlisp_runtime::value::{DlispValue, MapData, ValueType, VectorData};
 use std::ffi::{CStr, c_void};
 
@@ -86,6 +86,11 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut SyntaxMaps<'a>) -> Option<*m
         Value::NativeFunc(_) if *value == Value::NativeFunc(json::stringify) => {
             Some(dlisp_runtime::dlisp_json_stringify_function())
         }
+        Value::NativeFunc(_) => TRACKED_COMPILED_BUILTINS
+            .iter()
+            .find(|(_, original)| value == original)
+            .and_then(|(name, _)| dlisp_runtime::builtin_values::id(name))
+            .map(dlisp_runtime::dlisp_builtin_function),
         _ => None,
     }
 }
@@ -127,10 +132,11 @@ unsafe fn decode(ptr: *mut DlispValue, syntax: &SyntaxMaps) -> Option<Value> {
         ValueType::Atom => Some(Value::Atom(ptr as u64)),
         ValueType::Closure => {
             let closure = unsafe { value.payload.closure_val.as_ref() }?;
-            JsonFunction::from_closure(closure).map(|kind| match kind {
-                JsonFunction::Parse => Value::NativeFunc(json::parse),
-                JsonFunction::Stringify => Value::NativeFunc(json::stringify),
-            })
+            let name = dlisp_runtime::builtin_values::name(closure)?;
+            TRACKED_COMPILED_BUILTINS
+                .iter()
+                .find(|(builtin, _)| *builtin == name)
+                .map(|(_, value)| value.clone())
         }
         ValueType::Error => {
             let inner = unsafe { value.payload.ptr_val as *mut DlispValue };

@@ -29,6 +29,40 @@ type ClosureFunc2 = unsafe extern "C" fn(
     arg2: *mut DlispValue,
 ) -> *mut DlispValue;
 
+/// Validate a callback only when an element is actually visited. The fast
+/// typed entry is valid for an exact fixed arity. Otherwise the list entry
+/// checks the argument count and assembles any rest parameter.
+///
+/// # Safety
+/// Values must be valid runtime pointers. Legacy closures without an apply
+/// entry must use the unary or binary ABI expected by their caller.
+pub(crate) unsafe fn call_callback(
+    func: *mut DlispValue,
+    args: &[*mut DlispValue],
+) -> *mut DlispValue {
+    unsafe {
+        let Some(function) = func.as_ref().filter(|f| f.type_ == ValueType::Closure) else {
+            return raise_message("Value is not a function");
+        };
+        let closure = &*function.payload.closure_val;
+        let count = args.len() as i64;
+        if !closure.apply_ptr.is_null() && (closure.has_rest || closure.fixed_arity != count) {
+            return crate::dlisp_call_closure(func, build_list(args), count);
+        }
+        match *args {
+            [item] => {
+                let callback: ClosureFunc1 = std::mem::transmute(closure.func_ptr);
+                callback(closure.env, item)
+            }
+            [a, b] => {
+                let callback: ClosureFunc2 = std::mem::transmute(closure.func_ptr);
+                callback(closure.env, a, b)
+            }
+            _ => unreachable!("collection callback arity"),
+        }
+    }
+}
+
 /// Collects the elements of a list, vector, or nil into a Vec.
 /// Returns `None` when `val` is not a collection.
 ///
@@ -85,13 +119,32 @@ pub unsafe extern "C" fn dlisp_map(
     func: *mut DlispValue,
     coll: *mut DlispValue,
 ) -> *mut DlispValue {
+    unsafe { map_items(func, coll, false) }
+}
+
+/// # Safety
+/// Both arguments must be null or valid runtime values. Legacy callbacks
+/// must use the binary ABI.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_map_indexed(
+    func: *mut DlispValue,
+    coll: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe { map_items(func, coll, true) }
+}
+
+unsafe fn map_items(
+    func: *mut DlispValue,
+    coll: *mut DlispValue,
+    indexed: bool,
+) -> *mut DlispValue {
     unsafe {
         if coll.is_null() || (*coll).type_ == ValueType::Nil {
             return dlisp_make_nil();
         }
 
         let Some(elems) = collection_to_elems(coll) else {
-            return invalid_collection("map", coll);
+            return invalid_collection(if indexed { "map-indexed" } else { "map" }, coll);
         };
 
         let is_vector = (*coll).type_ == ValueType::Vector;
@@ -103,20 +156,14 @@ pub unsafe extern "C" fn dlisp_map(
             };
         }
 
-        let Some(function) = func
-            .as_ref()
-            .filter(|func| func.type_ == ValueType::Closure)
-        else {
-            return raise_message("Value is not a function");
-        };
-        let closure = &*function.payload.closure_val;
-        let func_ptr: ClosureFunc1 = std::mem::transmute(closure.func_ptr);
-        let env_ptr = closure.env;
-
         // A callback can trigger collection, so store each result in a GC-owned vector.
         let mapped = dlisp_make_vector(elems.len());
-        for item in elems {
-            let out = func_ptr(env_ptr, item);
+        for (index, item) in elems.into_iter().enumerate() {
+            let out = if indexed {
+                call_callback(func, &[crate::dlisp_make_int(index as i64), item])
+            } else {
+                call_callback(func, &[item])
+            };
             if is_throw_sentinel(out) {
                 return out; // propagate the callback's throw
             }
@@ -139,8 +186,8 @@ pub unsafe extern "C" fn dlisp_map(
 
 /// # Safety
 /// This function is unsafe because it dereferences raw pointers.
-/// The caller must ensure that `func` is a valid `DlispValue` pointing to a closure,
-/// and `coll` is null or points to a valid `DlispValue`.
+/// Both arguments must be null or valid runtime values. Legacy callbacks
+/// must use the unary ABI.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_filter(
     func: *mut DlispValue,
@@ -151,23 +198,15 @@ pub unsafe extern "C" fn dlisp_filter(
             return invalid_collection("filter", coll);
         };
 
-        if func.is_null() || (*func).type_ != ValueType::Closure {
-            return dlisp_make_nil();
-        }
-
         if coll.is_null() || (*coll).type_ == ValueType::Nil {
             return dlisp_make_nil();
         }
-
-        let closure = (*func).payload.closure_val;
-        let func_ptr: ClosureFunc1 = std::mem::transmute((*closure).func_ptr);
-        let env_ptr = (*closure).env;
 
         let is_vector = (*coll).type_ == ValueType::Vector;
 
         let mut kept: Vec<*mut DlispValue> = Vec::with_capacity(elems.len());
         for item in elems {
-            let condition = func_ptr(env_ptr, item);
+            let condition = call_callback(func, &[item]);
             if is_throw_sentinel(condition) {
                 return condition; // propagate the callback's throw
             }
@@ -176,14 +215,15 @@ pub unsafe extern "C" fn dlisp_filter(
             }
         }
 
-        build_collection(is_vector, &kept)
+        let result = build_collection(is_vector, &kept);
+        std::hint::black_box(coll);
+        result
     }
 }
 
 /// # Safety
 /// This function is unsafe because it dereferences raw pointers.
-/// The caller must ensure that `func` is a valid `DlispValue` pointing to a closure,
-/// `init` is a valid `DlispValue`, and `coll` is null or points to a valid `DlispValue`.
+/// Arguments must be null or valid runtime values. Legacy callbacks must use the binary ABI.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_reduce(
     func: *mut DlispValue,
@@ -195,30 +235,15 @@ pub unsafe extern "C" fn dlisp_reduce(
             return invalid_collection("reduce", coll);
         };
 
-        if func.is_null() || (*func).type_ != ValueType::Closure {
-            return init; // Better than nil if func is invalid
-        }
-
-        let closure = &*(*func).payload.closure_val;
-        // JSON's callback entry accepts one argument. Use its checked list
-        // entry for the binary application, if the collection has an item.
-        if crate::json::JsonFunction::from_closure(closure).is_some() {
-            return match elems.first() {
-                Some(&item) => crate::dlisp_call_closure(func, build_list(&[init, item]), 2),
-                None => init,
-            };
-        }
-        let func_ptr: ClosureFunc2 = std::mem::transmute(closure.func_ptr);
-        let env_ptr = closure.env;
-
         let mut acc = init;
         for item in elems {
-            acc = func_ptr(env_ptr, acc, item);
+            acc = call_callback(func, &[acc, item]);
             if is_throw_sentinel(acc) {
                 return acc; // propagate; stop feeding the sentinel onward
             }
         }
 
+        std::hint::black_box(coll);
         acc
     }
 }
@@ -238,16 +263,8 @@ pub unsafe extern "C" fn dlisp_some(
             return invalid_collection("some", coll);
         };
 
-        if func.is_null() || (*func).type_ != ValueType::Closure {
-            return dlisp_make_nil();
-        }
-
-        let closure = (*func).payload.closure_val;
-        let func_ptr: ClosureFunc1 = std::mem::transmute((*closure).func_ptr);
-        let env_ptr = (*closure).env;
-
         for item in elems {
-            let val = func_ptr(env_ptr, item);
+            let val = call_callback(func, &[item]);
             if is_throw_sentinel(val) {
                 return val; // propagate before any truthiness test
             }
@@ -256,6 +273,7 @@ pub unsafe extern "C" fn dlisp_some(
             }
         }
 
+        std::hint::black_box(coll);
         dlisp_make_nil()
     }
 }
@@ -277,16 +295,8 @@ pub unsafe extern "C" fn dlisp_every(
             return invalid_collection("every", coll);
         };
 
-        if func.is_null() || (*func).type_ != ValueType::Closure {
-            return dlisp_make_bool(true);
-        }
-
-        let closure = (*func).payload.closure_val;
-        let func_ptr: ClosureFunc1 = std::mem::transmute((*closure).func_ptr);
-        let env_ptr = (*closure).env;
-
         for item in elems {
-            let val = func_ptr(env_ptr, item);
+            let val = call_callback(func, &[item]);
             if is_throw_sentinel(val) {
                 return val; // propagate before any truthiness test
             }
@@ -295,6 +305,7 @@ pub unsafe extern "C" fn dlisp_every(
             }
         }
 
+        std::hint::black_box(coll);
         dlisp_make_bool(true)
     }
 }
@@ -314,16 +325,8 @@ pub unsafe extern "C" fn dlisp_find(
             return invalid_collection("find", coll);
         };
 
-        if func.is_null() || (*func).type_ != ValueType::Closure {
-            return dlisp_make_nil();
-        }
-
-        let closure = (*func).payload.closure_val;
-        let func_ptr: ClosureFunc1 = std::mem::transmute((*closure).func_ptr);
-        let env_ptr = (*closure).env;
-
         for item in elems {
-            let val = func_ptr(env_ptr, item);
+            let val = call_callback(func, &[item]);
             if is_throw_sentinel(val) {
                 return val; // propagate before any truthiness test
             }
@@ -332,6 +335,7 @@ pub unsafe extern "C" fn dlisp_find(
             }
         }
 
+        std::hint::black_box(coll);
         dlisp_make_nil()
     }
 }
@@ -351,21 +355,14 @@ pub unsafe extern "C" fn dlisp_for_each(
             return invalid_collection("for-each", coll);
         };
 
-        if func.is_null() || (*func).type_ != ValueType::Closure {
-            return dlisp_make_nil();
-        }
-
-        let closure = (*func).payload.closure_val;
-        let func_ptr: ClosureFunc1 = std::mem::transmute((*closure).func_ptr);
-        let env_ptr = (*closure).env;
-
         for item in elems {
-            let out = func_ptr(env_ptr, item);
+            let out = call_callback(func, &[item]);
             if is_throw_sentinel(out) {
                 return out; // propagate the callback's throw
             }
         }
 
+        std::hint::black_box(coll);
         dlisp_make_nil()
     }
 }

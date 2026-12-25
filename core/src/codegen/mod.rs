@@ -72,6 +72,10 @@ pub const COMPILED_BUILTINS: &[&str] = &[
     "error-value",
     // higher-order
     "map",
+    "map-indexed",
+    "map-keys",
+    "map-vals",
+    "update",
     "filter",
     "reduce",
     "some",
@@ -80,6 +84,7 @@ pub const COMPILED_BUILTINS: &[&str] = &[
     "for-each",
     // list helpers
     "append",
+    "zip",
     "reverse",
     "last",
     "butlast",
@@ -487,6 +492,7 @@ impl CodeGen {
         };
 
         trans_ctx.push_scope(HashMap::new());
+        trans_ctx.initialize_builtin_globals()?;
         let mut result_val = trans_ctx.make_nil()?;
         for expr in body {
             result_val = trans_ctx.compile_top_level_expr(expr)?;
