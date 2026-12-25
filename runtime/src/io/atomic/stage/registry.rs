@@ -13,17 +13,22 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn registry(create: bool) -> io::Result<File> {
-    let base = env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| {
-            env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .map(|p| p.join(".local/state"))
-        })
-        .ok_or_else(|| io::Error::other("no state directory"))?;
+// Keep an independent recovery record across XDG state migrations.
+fn bases() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for (name, suffix) in [("XDG_STATE_HOME", ""), ("HOME", ".local/state")] {
+        if let Some(base) = env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            paths.push(base.join(suffix));
+        }
+    }
+    paths.dedup();
+    paths
+}
+
+fn registry(base: &Path, create: bool) -> io::Result<File> {
     let path = base.join("dlisp/pending-writes");
     if create {
         fs::DirBuilder::new()
@@ -43,18 +48,19 @@ fn registry(create: bool) -> io::Result<File> {
 }
 
 pub(super) struct Record {
-    dir: File,
+    dirs: Vec<File>,
     key: String,
 }
 
 impl Record {
     pub(super) fn remove(self) {
-        let _ = unlinkat(&self.dir, self.key.as_str(), AtFlags::empty());
+        for dir in self.dirs {
+            let _ = unlinkat(&dir, self.key.as_str(), AtFlags::empty());
+        }
     }
 }
 
 pub(super) fn record(slot: &Slot, path: &Path) -> io::Result<Record> {
-    let dir = registry(true)?;
     let parent = fs::canonicalize(path)?;
     let current = parent.metadata()?;
     let pinned = slot.parent.metadata()?;
@@ -63,8 +69,15 @@ pub(super) fn record(slot: &Slot, path: &Path) -> io::Result<Record> {
     }
     let info = slot.lock.metadata()?;
     let key = format!("{}-{}-{}", info.dev(), info.ino(), slot.directory);
-    symlinkat(&parent, &dir, key.as_str())?;
-    Ok(Record { dir, key })
+    let dirs = bases()
+        .into_iter()
+        .filter_map(|base| {
+            let dir = registry(&base, true).ok()?;
+            symlinkat(&parent, &dir, key.as_str()).ok()?;
+            Some(dir)
+        })
+        .collect();
+    Ok(Record { dirs, key })
 }
 
 fn recover(dir: &File, key: &str) -> io::Result<()> {
@@ -98,7 +111,7 @@ fn recover(dir: &File, key: &str) -> io::Result<()> {
     match Slot::lock(&parent, name, Some((dev, ino))) {
         Ok(mut slot) => {
             slot.record = Some(Record {
-                dir: dir.try_clone()?,
+                dirs: vec![dir.try_clone()?],
                 key: key.into(),
             })
         }
@@ -109,7 +122,19 @@ fn recover(dir: &File, key: &str) -> io::Result<()> {
 }
 
 pub(crate) fn startup() {
-    let Ok(dir) = registry(false) else { return };
+    let mut paths = bases();
+    if let Some(previous) = env::var_os("DLISP_RECOVERY_STATE_DIRS") {
+        paths.extend(env::split_paths(&previous).filter(|p| p.is_absolute()));
+    }
+    for base in paths {
+        scan(&base);
+    }
+}
+
+fn scan(base: &Path) {
+    let Ok(dir) = registry(base, false) else {
+        return;
+    };
     let Ok(entries) = rustix::fs::Dir::read_from(&dir) else {
         return;
     };

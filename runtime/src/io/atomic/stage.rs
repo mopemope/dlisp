@@ -391,7 +391,8 @@ mod tests {
             "io::atomic::stage::tests::startup_after_both_processes_are_killed",
         ])
         .env(CHILD, root.path())
-        .env("XDG_STATE_HOME", root.path());
+        .env("HOME", root.path())
+        .env("XDG_STATE_HOME", root.path().join("old"));
         let mut writer = cmd.spawn().unwrap();
         let start = Instant::now();
         while !root.path().join("ready").exists() {
@@ -406,8 +407,27 @@ mod tests {
         writer.kill().unwrap();
         writer.wait().unwrap();
         assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+        let records = |base: &str| {
+            fs::read_dir(root.path().join(base).join("dlisp/pending-writes"))
+                .unwrap()
+                .map(|entry| {
+                    let entry = entry.unwrap();
+                    (entry.file_name(), fs::read_link(entry.path()).unwrap())
+                })
+                .collect::<Vec<_>>()
+        };
+        let original = records("old");
+        assert_eq!(original.len(), 1);
+        assert_eq!(original[0].1, path.canonicalize().unwrap());
+        assert_eq!(records(".local/state"), original);
+        fs::rename(root.path().join("old"), root.path().join("moved")).unwrap();
+        cmd.env("XDG_STATE_HOME", root.path().join("new"));
         assert!(cmd.status().unwrap().success());
         assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+        assert!(records(".local/state").is_empty());
+        cmd.env("DLISP_RECOVERY_STATE_DIRS", root.path().join("moved"));
+        assert!(cmd.status().unwrap().success());
+        assert!(records("moved").is_empty());
     }
 
     #[test]
@@ -443,6 +463,7 @@ mod tests {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "io::atomic::stage::tests::killed_writer_cleanup"])
             .env(CHILD, root.path())
+            .env("HOME", root.path())
             .env("XDG_STATE_HOME", root.path())
             .spawn()
             .unwrap();

@@ -845,7 +845,9 @@ fn startup_recovers_only_recorded_unlocked_slots_before_user_code() {
                 &dir,
             );
             cmd.current_dir(dir.path())
-                .env("XDG_STATE_HOME", &state)
+                .env("HOME", dir.path())
+                .env("XDG_STATE_HOME", dir.path().join("new"))
+                .env("DLISP_RECOVERY_STATE_DIRS", &state)
                 .timeout(Duration::from_secs(10));
             cmd
         };
