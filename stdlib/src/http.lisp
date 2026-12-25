@@ -1,4 +1,4 @@
-;; HTTP/1.1 and HTTP/2 share the same application handler.
+;; HTTP/1.1, HTTP/2 and HTTP/3 share the same application handler.
 (defun http-parse-length (text limit)
   (let ((size (string-length text)))
     (when (= size 0) (throw 400))
@@ -112,6 +112,11 @@
       (and (vector? data)
            (every (lambda (b) (and (= (type-of b) "integer") (>= b 0) (<= b 255))) data))))
 
+(defun http-status-line (client status)
+  (tcp-write-line client (str "HTTP/1.1 " status " " (http-reason status)))
+  (let ((alternative (http-alt-svc client)))
+    (when alternative (tcp-write-line client (str "Alt-Svc: " alternative)))))
+
 (defun http-send-buffered (client response persistent)
   (unless (map? response) (throw 500))
   (let ((status (get response :status)) (body (get response :body))
@@ -119,7 +124,7 @@
     (unless (and (http-reason status)
                  (if chunked (and (vector? body) (every http-body? body)) (http-body? body)))
       (throw 500))
-    (tcp-write-line client (str "HTTP/1.1 " status " " (http-reason status)))
+    (http-status-line client status)
     (tcp-write-line client
       (if (if chunked (some (lambda (part) (vector? part)) body) (vector? body))
           "Content-Type: application/octet-stream"
@@ -148,7 +153,7 @@
     (if producer
         (progn
           (unless (http-reason status) (throw 500))
-          (tcp-write-line client (str "HTTP/1.1 " status " " (http-reason status)))
+          (http-status-line client status)
           (tcp-write-line client "Content-Type: application/octet-stream")
           (tcp-write-line client "Transfer-Encoding: chunked")
           (tcp-write-line client (if persistent "Connection: keep-alive" "Connection: close"))

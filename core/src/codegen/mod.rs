@@ -113,6 +113,8 @@ pub const COMPILED_BUILTINS: &[&str] = &[
     "http-negotiate",
     "http2-next",
     "http3-listen",
+    "http-alt-svc",
+    "https-listen",
     "http-stream-open",
     "websocket-write-part",
     "websocket-read-part",

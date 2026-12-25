@@ -52,12 +52,14 @@
 ファイルと OS:
 - `tls-listen`, `tcp-listen`, `tcp-local-addr`, `tcp-accept`, `tcp-read-line`, `tcp-read-bytes`, `tcp-write-bytes`, `tcp-write`, `tcp-write-line`, `tcp-close` は全経路で利用できる
 - `http3-listen` は QUIC で HTTP/3 を待ち受ける
-- `tls-listen` と `http3-listen` の第 4 引数にクライアント CA ファイルを渡すと証明書認証が必須になる
+- `https-listen` は同一ポートで TCP の HTTPS と UDP の HTTP/3 を待ち受ける
+- `http-alt-svc` は同時待ち受けの TLS 接続で広告するヘッダー値を返す。広告しない場合は nil
+- `tls-listen`、`http3-listen`、`https-listen` の第 4 引数にクライアント CA ファイルを渡すと証明書認証が必須になる
 - `http-negotiate`, `http2-next`, `http2-reply` は接続のプロトコル選択と HTTP/2 の受信・応答を扱う
 - `http-body-open`, `http-body-next` は本文を分割して読み取る
 - `http-stream-open`, `http-stream-write` はストリーミング応答に文字列やバイト列を追加する
 - `websocket-read-part`, `websocket-write-part` はメッセージを分割して送受信する
-- `websocket-open`, `websocket-read`, `websocket-write` は HTTP/1.1 Upgrade と HTTP/2 拡張 CONNECT でメッセージを送受信する
+- `websocket-open`, `websocket-read`, `websocket-write` は HTTP/1.1 Upgrade と HTTP/2・HTTP/3 の拡張 CONNECT でメッセージを送受信する
 - `http-read-line`, `http-read-chunks`, `http-write-chunk` は HTTP の行とチャンクを扱う
 - `string-byte-length` は文字列の UTF-8 バイト数を返す
 - `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh`, `exec`

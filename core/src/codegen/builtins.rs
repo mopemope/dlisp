@@ -58,6 +58,8 @@ pub struct BuiltinDefinitions {
     pub dlisp_http_negotiate: FuncId,
     pub dlisp_http2_next: FuncId,
     pub dlisp_http3_listen: FuncId,
+    pub dlisp_http_alt_svc: FuncId,
+    pub dlisp_https_listen: FuncId,
     pub dlisp_http_stream_open: FuncId,
     pub dlisp_websocket_write_part: FuncId,
     pub dlisp_websocket_read_part: FuncId,
@@ -620,6 +622,12 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
     let http3_listen_id = module
         .declare_function("dlisp_http3_listen", Linkage::Import, &read_file_sig)
         .map_err(|e| e.to_string())?;
+    let http_alt_svc_id = module
+        .declare_function("dlisp_http_alt_svc", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
+    let https_listen_id = module
+        .declare_function("dlisp_https_listen", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
     let http2_next_id = module
         .declare_function("dlisp_http2_next", Linkage::Import, &read_file_sig)
         .map_err(|e| e.to_string())?;
@@ -1025,6 +1033,8 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_http_negotiate: http_negotiate_id,
         dlisp_http2_next: http2_next_id,
         dlisp_http3_listen: http3_listen_id,
+        dlisp_http_alt_svc: http_alt_svc_id,
+        dlisp_https_listen: https_listen_id,
         dlisp_http_stream_open: http_stream_open_id,
         dlisp_websocket_write_part: websocket_write_part_id,
         dlisp_websocket_read_part: websocket_read_part_id,

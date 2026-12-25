@@ -38,6 +38,7 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
             "http-parse-length",
             "http-request",
             "http-framing",
+            "http-status-line",
             "http-send-buffered",
             "http-produce",
             "http-stream-response",

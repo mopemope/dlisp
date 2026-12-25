@@ -2670,6 +2670,94 @@ fn http3_serves_parallel_requests_and_streams() {
                     .await
                     .unwrap();
                 let task = tokio::spawn(async move { driver.wait_idle().await });
+                use h3::ConnectionState;
+                while !client.settings().enable_extended_connect() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let connect = |path: &str, version: &str| {
+                    http::Request::builder()
+                        .method("CONNECT")
+                        .uri(format!("https://localhost{path}"))
+                        .extension(h3::ext::Protocol::WEBSOCKET)
+                        .header("sec-websocket-version", version)
+                        .header("sec-websocket-protocol", "echo.v1, echo.v2")
+                        .header("sec-websocket-extensions", "permessage-deflate")
+                        .body(())
+                        .unwrap()
+                };
+                let mut other = connect("/ws", "13");
+                other
+                    .extensions_mut()
+                    .insert(h3::ext::Protocol::CONNECT_UDP);
+                let mut unsupported = client.send_request(other).await.unwrap();
+                unsupported.finish().await.unwrap();
+                assert_eq!(unsupported.recv_response().await.unwrap().status(), 501);
+                let mut bad = client.send_request(connect("/ws", "12")).await.unwrap();
+                bad.finish().await.unwrap();
+                assert_eq!(bad.recv_response().await.unwrap().status(), 400);
+                // The peer must receive data before it finishes its send side.
+                let mut plain = connect("/ws", "13");
+                plain.headers_mut().remove("sec-websocket-extensions");
+                let mut ws = client.send_request(plain).await.unwrap();
+                assert_eq!(ws.recv_response().await.unwrap().status(), 200);
+                ws.send_data(bytes::Bytes::from_static(&[
+                    137,
+                    129,
+                    1,
+                    2,
+                    3,
+                    4,
+                    b'p' ^ 1,
+                    129,
+                    130,
+                    5,
+                    6,
+                    7,
+                    8,
+                    b'h' ^ 5,
+                    b'i' ^ 6,
+                ]))
+                .await
+                .unwrap();
+                let mut got = Vec::new();
+                while got.len() < 7 {
+                    use bytes::Buf;
+                    let mut data = ws.recv_data().await.unwrap().unwrap();
+                    got.extend_from_slice(&data.copy_to_bytes(data.remaining()));
+                }
+                assert_eq!(got, b"\x8a\x01p\x81\x02hi");
+                ws.send_data(bytes::Bytes::from_static(&[136, 128, 1, 2, 3, 4]))
+                    .await
+                    .unwrap();
+                ws.finish().await.unwrap();
+                while ws.recv_data().await.unwrap().is_some() {}
+                for path in ["/ws", "/ws-stream"] {
+                    let mut ws = client.send_request(connect(path, "13")).await.unwrap();
+                    let response = ws.recv_response().await.unwrap();
+                    assert_eq!(response.status(), 200);
+                    assert_eq!(response.headers()["sec-websocket-protocol"], "echo.v2");
+                    assert!(response.headers()["sec-websocket-extensions"]
+                        .to_str()
+                        .unwrap()
+                        .starts_with("permessage-deflate"));
+                    assert!(!response.headers().contains_key("content-type"));
+                    let get = http::Request::get("https://localhost/").body(()).unwrap();
+                    let mut parallel = client.send_request(get).await.unwrap();
+                    parallel.finish().await.unwrap();
+                    assert_eq!(parallel.recv_response().await.unwrap().status(), 200);
+                    let payload = vec![42; if path == "/ws" { 60000 } else { 1048999 }];
+                    for part in compressed_packet(&payload).chunks(191) {
+                        ws.send_data(bytes::Bytes::copy_from_slice(part))
+                            .await
+                            .unwrap();
+                    }
+                    let mut wire = Vec::new();
+                    while let Some(mut data) = ws.recv_data().await.unwrap() {
+                        use bytes::Buf;
+                        wire.extend_from_slice(&data.copy_to_bytes(data.remaining()));
+                    }
+                    assert_compressed_reply(&wire, &payload);
+                }
                 for (name, value, size) in [
                     ("te", "gzip", 0),
                     ("content-length", "1", 0),
@@ -2904,6 +2992,144 @@ fn http_websocket_negotiates_protocol_and_deflate() {
                 assert!(!headers.contains("sec-websocket-protocol:"));
                 assert!(!headers.contains("sec-websocket-extensions:"));
             }
+        }
+    });
+}
+
+#[test]
+fn https_dual_listener_advertises_only_bound_quic_port() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = TempDir::new().unwrap();
+    let (cert, key) = localhost_identity(&dir);
+    let occupied = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = occupied.local_addr().unwrap();
+    // A failed second bind must release the first one before the caller retries.
+    run_case_in_modes(
+        &format!(
+            r#"
+        (try (https-listen "{addr}" "{}" "{}") (catch e (print (error? e))))
+        (print (tcp-close (tcp-listen "{addr}")))"#,
+            cert.display(),
+            key.display()
+        ),
+        "true\ntrue\n",
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../example-lisp/http_server.lisp");
+    with_server_args(&source, &[&cert, &key], &["--dual"], |mode, addr, _| {
+        let expected = format!("h3=\":{}\"", addr.port());
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(12), async {
+                    let tls = |protocol: &'static [u8]| async {
+                        let mut config = h2_client_config(&cert).with_no_client_auth();
+                        config.alpn_protocols = vec![protocol.to_vec()];
+                        let connector =
+                            tokio_rustls::TlsConnector::from(std::sync::Arc::new(config));
+                        let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+                        connector
+                            .connect("localhost".try_into().unwrap(), stream)
+                            .await
+                            .unwrap()
+                    };
+                    let mut one = tls(b"http/1.1").await;
+                    let requests = concat!(
+                        "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                        "GET /stream HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+                    );
+                    one.write_all(requests.as_bytes()).await.unwrap();
+                    let mut data = vec![];
+                    one.read_to_end(&mut data).await.unwrap();
+                    let responses = String::from_utf8_lossy(&data);
+                    assert_eq!(
+                        responses
+                            .matches(&format!("Alt-Svc: {expected}\r\n"))
+                            .count(),
+                        2,
+                        "{mode}"
+                    );
+                    let (mut two, driver) = h2::client::handshake(tls(b"h2").await).await.unwrap();
+                    let h2_task = tokio::spawn(driver);
+                    let req = http::Request::post("https://localhost/echo")
+                        .body(())
+                        .unwrap();
+                    let (resp, mut post) = two.send_request(req, false).unwrap();
+                    let endpoint = http3_endpoint(h2_client_config(&cert).with_no_client_auth());
+                    let conn = endpoint.connect(addr, "localhost").unwrap().await.unwrap();
+                    let (mut driver, mut three) = h3::client::new(h3_quinn::Connection::new(conn))
+                        .await
+                        .unwrap();
+                    let h3_task = tokio::spawn(async move { driver.wait_idle().await });
+                    let get = http::Request::get("https://localhost/").body(()).unwrap();
+                    let mut get = three.send_request(get).await.unwrap();
+                    get.finish().await.unwrap();
+                    let result = get.recv_response().await.unwrap();
+                    assert_eq!(result.status(), 200);
+                    assert!(!result.headers().contains_key("alt-svc"));
+                    post.send_data(bytes::Bytes::from_static(b"live"), true)
+                        .unwrap();
+                    let result = resp.await.unwrap();
+                    assert_eq!(result.headers()["alt-svc"], expected);
+                    assert_eq!(h2_body(result).await, b"live");
+                    h2_task.abort();
+                    h3_task.abort();
+                })
+                .await
+                .unwrap();
+            });
+    });
+}
+
+#[test]
+fn https_dual_shutdown_wakes_workers_and_stops_advertising() {
+    let dir = TempDir::new().unwrap();
+    let (cert, key) = localhost_identity(&dir);
+    let source = dir.path().join("shutdown.lisp");
+    fs::write(
+        &source,
+        r#"
+        (require "http")
+        (defun main ()
+          (let ((args (script-args)))
+            (let ((listener (https-listen (nth args 0) (nth args 1) (nth args 2))))
+              (print (tcp-local-addr listener))
+              (http-serve listener (lambda (request)
+                (tcp-close listener)
+                (http-response 200 "bye"))))))"#,
+    )
+    .unwrap();
+    with_http_server(&source, &[&cert, &key], |mode, addr, child| {
+        let config = h2_client_config(&cert).with_no_client_auth();
+        let conn = tokio_rustls::rustls::ClientConnection::new(
+            std::sync::Arc::new(config),
+            "localhost".try_into().unwrap(),
+        )
+        .unwrap();
+        let mut tls = tokio_rustls::rustls::StreamOwned::new(conn, http_socket(addr));
+        tls.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut response = String::new();
+        tls.read_to_string(&mut response).unwrap();
+        assert!(response.ends_with("bye"), "{mode} {response}");
+        assert!(
+            !response.to_lowercase().contains("alt-svc:"),
+            "{mode} {response}"
+        );
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success(), "{mode} {status}");
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(4),
+                "{mode} failed to stop"
+            );
+            thread::sleep(Duration::from_millis(10));
         }
     });
 }

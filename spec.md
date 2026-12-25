@@ -203,7 +203,9 @@
 ### HTTP/3
 
 - `(http3-listen address cert-file key-file)` は IP アドレスとポートを指定して UDP で待ち受ける。QUIC と TLS 1.3 を使い、ALPN は h3。PEM と任意の第 4 引数のクライアント CA は tls-listen と同じ形式。TCP の待ち受けと Alt-Svc の広告は行わない。
-- `(http-serve listener handler)` と `(http-serve-stream listener target handler)` で HTTPS の GET と POST を扱う。HTTP/2 と同じ要求マップ、ストリーム専用ハンドル、本文上限、並列ワーカーを使う。接続ごとに同時 16 ストリームまで。10 秒間転送が進まない応答はリセットする。WebSocket は HTTP/1.1 と HTTP/2 に限定する。
+- `(http-serve listener handler)` と `(http-serve-stream listener target handler)` で HTTPS の GET と POST を扱う。HTTP/2 と同じ要求マップ、ストリーム専用ハンドル、本文上限、並列ワーカーを使う。接続ごとに同時 16 ストリームまで。10 秒間転送が進まない応答はリセットする。WebSocket の拡張 CONNECT も受け付ける。
+- `(https-listen address cert-file key-file)` は TCP と UDP を同じ IP アドレス・ポートで待ち受ける。ポート 0 の場合は TCP が取得した番号を UDP でも使用する。一方の確保に失敗した場合は両方を解放してエラーにする。証明書・秘密鍵・任意の第 4 引数のクライアント CA は共通。待ち受けハンドルを閉じると両方の受付が停止する。常駐時の接続枠 4 個とストリーム用ワーカー 8 個は共有する。
+- 同時待ち受けの HTTP/1.1・HTTP/2 応答には Alt-Svc で同じホストの h3 と実際の UDP ポートを広告する。例えばポート 8443 の値は h3=":8443"。`(http-alt-svc client)` は受け付けた TCP 側の TLS 接続でこの値を返す。単独待ち受け、QUIC 接続、待ち受け終了後は nil。
 
 ### 本文のストリーミング
 
@@ -220,9 +222,9 @@
 - 低水準の `(websocket-open client key mode selected offered extensions)` はモード "messages" または "parts"、選択名、候補一覧、拡張一覧を受け取る。未選択や圧縮無効の場合は対応する引数を空文字列にする。提示されていない名前は選択できない。
 - HTTP/1.1 GET のハンドラーから `(websocket-response callback)` を返すと、サーバーは Upgrade、Connection、バージョン 13 とキーを検証し、101 応答後に callback を WebSocket ハンドル付きで呼ぶ。無効な要求には 400 を返す。Origin の許可判定や認可はハンドラー側で行う。
 - `(websocket-open client key)` が接続を切り替える。`(websocket-read ws)` は文字列またはバイトベクターを返し、Close なら nil。`(websocket-write ws data)` は同じ型を送る。Ping に自動応答し、分割フレームは再構成する。通常モードのメッセージは最大 1 MiB。NUL を含むデータにはバイナリを使う。読み書きは逐次処理で HTTP/1.1 では TCP の 5 秒タイムアウトが適用される。callback 終了時に接続を閉じる。TLS とクライアント証明書認証も利用できる。
-- HTTP/2 では RFC 8441 の拡張 CONNECT を有効にする。メソッドは CONNECT、プロトコルは websocket、スキームは https、バージョンは 13。ハンドラーには `:method` が "CONNECT" の要求を渡す。許可時は 200 を返し、該当ストリームの DATA で WebSocket フレームを転送する。HTTP/1.1 用のキーは使わない。専用ハンドルを使わない従来の `(http2-next client)` は拡張 CONNECT だけに 400 を返し、次の要求を待つ。接続中は HTTP/2 ワーカーを 1 個使用する。
+- HTTP/2 は RFC 8441、HTTP/3 は RFC 9220 の拡張 CONNECT を有効にする。HTTP/3 で認識できる未対応の拡張プロトコルには 501 を返す。メソッドは CONNECT、プロトコルは websocket、スキームは https、バージョンは 13。ハンドラーには `:method` が "CONNECT" の要求を渡す。許可時は 200 を返し、該当ストリームの DATA で WebSocket フレームを転送する。HTTP/1.1 用のキーは使わない。専用ハンドルを使わない従来の `(http2-next client)` は拡張 CONNECT だけに 400 を返し、次の要求を待つ。接続中はストリーム用ワーカーを 1 個使用する。
 - `(websocket-stream-response callback)` は分割モードを選ぶ。`(websocket-read-part ws)` は `[kind bytes boundary]` を返す。種別は "text" または "binary"、本文は最大 16384 バイトの整数ベクター、境界は "more" または "final"。Close は nil。単一フレームも分割し、1 メッセージの上限は 1 GiB。UTF-8 の文字境界をまたぐことがある。テキストは逐次検証するので、最後まで正常に受信したことは "final" で確認する。
-- `(websocket-write-part ws kind bytes boundary)` も同じ形式で、最終部分まで同じ種別を指定する。通常モードと分割モードは混在できない。低水準の `(websocket-open client key "parts")` は分割モード用で、HTTP/2 では専用ハンドルと空文字列を渡す。
+- `(websocket-write-part ws kind bytes boundary)` も同じ形式で、最終部分まで同じ種別を指定する。通常モードと分割モードは混在できない。低水準の `(websocket-open client key "parts")` は分割モード用で、HTTP/2 と HTTP/3 では専用ハンドルと空文字列を渡す。
 
 ## JSON
 

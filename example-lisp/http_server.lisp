@@ -43,13 +43,17 @@
   (cond
     ((empty? args) (tcp-listen "127.0.0.1:8080"))
     ((= (count args) 1) (tcp-listen (car args)))
+    ((and (= (count args) 4) (= (car args) "--dual"))
+      (https-listen (nth args 1) (nth args 2) (nth args 3)))
+    ((and (= (count args) 5) (= (car args) "--dual"))
+      (https-listen (nth args 1) (nth args 2) (nth args 3) (nth args 4)))
     ((and (= (count args) 4) (= (car args) "--http3"))
       (http3-listen (nth args 1) (nth args 2) (nth args 3)))
     ((and (= (count args) 5) (= (car args) "--http3"))
       (http3-listen (nth args 1) (nth args 2) (nth args 3) (nth args 4)))
     ((= (count args) 3) (tls-listen (nth args 0) (nth args 1) (nth args 2)))
     ((= (count args) 4) (tls-listen (nth args 0) (nth args 1) (nth args 2) (nth args 3)))
-    (true (throw "usage: http_server [--http3] [address [cert.pem key.pem [client-ca.pem]]]"))))
+    (true (throw "usage: http_server [--http3|--dual] [address [cert.pem key.pem [client-ca.pem]]]"))))
 
 (defun main ()
   (let ((listener (open-listener (script-args))))

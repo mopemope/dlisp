@@ -43,6 +43,8 @@ fn invoke(name: &'static str, args: &[Value]) -> LocalBoxFuture<'static, Result<
                 | "http-negotiate"
                 | "http2-next"
                 | "http3-listen"
+                | "http-alt-svc"
+                | "https-listen"
                 | "http-stream-open"
                 | "websocket-write-part"
                 | "websocket-read-part"
@@ -144,6 +146,12 @@ pub fn http_stream_open(args: &[Value]) -> LocalBoxFuture<'static, Result<Value,
 }
 pub fn http3_listen(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     invoke("http3-listen", args)
+}
+pub fn http_alt_svc(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("http-alt-svc", args)
+}
+pub fn https_listen(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("https-listen", args)
 }
 pub fn http2_next(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     invoke("http2-next", args)

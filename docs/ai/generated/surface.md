@@ -94,6 +94,7 @@
 - `get`
 - `getenv`
 - `hash-map`
+- `http-alt-svc`
 - `http-body-next`
 - `http-body-open`
 - `http-negotiate`
@@ -105,6 +106,7 @@
 - `http2-next`
 - `http2-reply`
 - `http3-listen`
+- `https-listen`
 - `is-dir?`
 - `is-file?`
 - `json-parse`

@@ -173,7 +173,10 @@ fn usage(name: &str) -> &'static str {
         "format" => "template values...",
         "write-file" => "path text",
         "tcp-listen" => "address",
-        "tls-listen" | "http3-listen" => "address cert-file key-file [client-ca-file]",
+        "http-alt-svc" => "client",
+        "tls-listen" | "http3-listen" | "https-listen" => {
+            "address cert-file key-file [client-ca-file]"
+        }
         "tcp-local-addr" | "tcp-accept" => "listener",
         "tcp-read-line" => "client",
         "http-read-line" | "http-read-chunks" => "client",

@@ -18,7 +18,7 @@ pub(crate) enum Socket {
     Ws(Mutex<crate::websocket::Session>),
     Quic(crate::http3::Listener),
     Listener(TcpListener, Option<Arc<rustls::ServerConfig>>),
-    Tls(Mutex<State>),
+    Tls(Mutex<State>, Option<crate::http3::Advertisement>),
     Body(Arc<Socket>, Mutex<crate::http::Body>),
     Exchange(Mutex<crate::http2::Exchange>),
     Stream {
@@ -27,14 +27,28 @@ pub(crate) enum Socket {
     },
 }
 
+pub(crate) fn transient_accept(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::Interrupted | std::io::ErrorKind::ConnectionAborted
+    )
+}
+
 impl Socket {
+    pub(crate) fn advertisement(&self) -> Option<String> {
+        match self {
+            Self::Tls(_, Some(advertisement)) => advertisement.value(),
+            _ => None,
+        }
+    }
+
     fn read(
         &self,
         f: impl FnOnce(&mut dyn BufRead) -> Result<Output, String>,
     ) -> Result<Output, String> {
         match self {
             Self::Stream { reader, .. } => f(&mut *reader.lock().unwrap()),
-            Self::Tls(stream) => f(stream.lock().unwrap().raw()?),
+            Self::Tls(stream, _) => f(stream.lock().unwrap().raw()?),
             _ => Err("expected stream".into()),
         }
     }
@@ -45,7 +59,7 @@ impl Socket {
     ) -> Result<Output, String> {
         match self {
             Self::Stream { writer, .. } => f(&mut *writer.lock().unwrap()),
-            Self::Tls(stream) => {
+            Self::Tls(stream, _) => {
                 let mut tls = stream.lock().unwrap();
                 let out = tls.raw()?;
                 f(out).and_then(|()| out.flush())
@@ -151,14 +165,18 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
     let io_error = |e: std::io::Error| e.to_string();
     match (name, args) {
         ("string-byte-length", [Text(s)]) => Ok(Output::Int(s.len() as i64)),
-        ("http3-listen", [Text(addr), Text(cert), Text(key), rest @ ..]) => {
+        ("http3-listen" | "https-listen", [Text(addr), Text(cert), Text(key), rest @ ..]) => {
             let ca = match rest {
                 [] => None,
                 [Text(path)] => Some(path.as_str()),
-                _ => return Err("invalid HTTP/3 arguments".into()),
+                _ => return Err("expected address, cert, key and optional client CA".into()),
             };
             let config = crate::tls::config(cert, key, ca)?;
-            insert(Socket::Quic(crate::http3::Listener::new(addr, config)?))
+            insert(Socket::Quic(crate::http3::Listener::new(
+                addr,
+                config,
+                name == "https-listen",
+            )?))
         }
         ("tcp-listen", [Text(addr)])
         | ("tls-listen", [Text(addr), Text(_), Text(_)])
@@ -190,29 +208,29 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
         ("tcp-accept", [Int(id)]) => {
             // Reacquire the handle on every attempt so close can release the
             // listener even when no peer ever connects. IDs are never reused.
-            let (stream, config) = loop {
+            let (stream, config, advertisement) = loop {
                 let socket = lookup(*id)?;
                 if let Socket::Quic(listener) = socket.as_ref() {
-                    let incoming = listener.accept()?;
-                    return insert(Socket::Tls(Mutex::new(State::Quic(Box::new(incoming)))));
+                    use crate::http3::Accepted;
+                    match listener.accept()? {
+                        Accepted::Quic(incoming) => {
+                            return insert(Socket::Tls(Mutex::new(State::Quic(incoming)), None));
+                        }
+                        Accepted::Tcp(stream, config, advertisement) => {
+                            break (stream, Some(config), Some(advertisement));
+                        }
+                    }
                 }
                 let Socket::Listener(listener, config) = socket.as_ref() else {
                     return Err("expected listener".into());
                 };
                 match listener.accept() {
-                    Ok((stream, _)) => break (stream, config.clone()),
+                    Ok((stream, _)) => break (stream, config.clone(), None),
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         drop(socket);
                         std::thread::sleep(Duration::from_millis(5));
                     }
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            std::io::ErrorKind::Interrupted | std::io::ErrorKind::ConnectionAborted
-                        ) =>
-                    {
-                        continue;
-                    }
+                    Err(e) if transient_accept(&e) => continue,
                     Err(e) => return Err(e.to_string()),
                 }
             };
@@ -221,13 +239,19 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
             stream.set_read_timeout(timeout).map_err(io_error)?;
             stream.set_write_timeout(timeout).map_err(io_error)?;
             if let Some(config) = config {
-                return insert(Socket::Tls(Mutex::new(State::Fresh(stream, config))));
+                return insert(Socket::Tls(
+                    Mutex::new(State::Fresh(stream, config)),
+                    advertisement,
+                ));
             }
             insert(Socket::Stream {
                 reader: Mutex::new(BufReader::new(stream.try_clone().map_err(io_error)?)),
                 writer: Mutex::new(stream),
             })
         }
+        ("http-alt-svc", [Int(id)]) => Ok(lookup(*id)?
+            .advertisement()
+            .map_or(Output::Eof, Output::Text)),
         ("http-negotiate", [Int(id), rest @ ..]) => {
             let path = match rest {
                 [] => "",
@@ -236,9 +260,13 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
             };
             match lookup(*id)?.as_ref() {
                 Socket::Stream { .. } => Ok(Output::Text("http/1.1".into())),
-                Socket::Tls(state) => {
-                    Ok(Output::Text(state.lock().unwrap().negotiate(path)?.into()))
-                }
+                Socket::Tls(state, advertisement) => Ok(Output::Text(
+                    state
+                        .lock()
+                        .unwrap()
+                        .negotiate(path, advertisement.clone())?
+                        .into(),
+                )),
                 _ => Err("expected stream".into()),
             }
         }
@@ -261,7 +289,7 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
             let socket = lookup(*id)?;
             if !matches!(
                 &*socket,
-                Socket::Stream { .. } | Socket::Tls(_) | Socket::Exchange(_)
+                Socket::Stream { .. } | Socket::Tls(..) | Socket::Exchange(_)
             ) {
                 return Err("expected stream".into());
             }
@@ -305,7 +333,7 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
         }
         ("http-body-open", [Int(id), size]) => {
             let socket = lookup(*id)?;
-            if !matches!(&*socket, Socket::Stream { .. } | Socket::Tls(_)) {
+            if !matches!(&*socket, Socket::Stream { .. } | Socket::Tls(..)) {
                 return Err("expected stream".into());
             }
             let length = match size {
@@ -351,7 +379,7 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                     _ => Err("invalid stream arguments".into()),
                 };
             }
-            let Socket::Tls(state) = socket.as_ref() else {
+            let Socket::Tls(state, _) = socket.as_ref() else {
                 return Err("expected TLS stream".into());
             };
             let mut state = state.lock().unwrap();
@@ -370,7 +398,7 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
         ("http-read-chunks", [Int(id)]) => lookup(*id)?.read(crate::http::chunks),
         ("http-stream-open", [Int(id)]) => {
             let socket = lookup(*id)?;
-            if !matches!(&*socket, Socket::Stream { .. } | Socket::Tls(_)) {
+            if !matches!(&*socket, Socket::Stream { .. } | Socket::Tls(..)) {
                 return Err("expected HTTP/1.1 stream".into());
             }
             insert(Socket::ChunkWriter(Mutex::new(Some(socket))))
@@ -633,6 +661,18 @@ pub unsafe extern "C" fn dlisp_http_stream_open(args: *mut DlispValue) -> *mut D
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_http3_listen(args: *mut DlispValue) -> *mut DlispValue {
     unsafe { compiled("http3-listen", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_http_alt_svc(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("http-alt-svc", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_https_listen(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("https-listen", args) }
 }
 /// # Safety
 /// `args` must be null or a valid runtime argument list.
