@@ -1629,6 +1629,25 @@ async fn streaming_delimited_records_compile_and_round_trip_in_place() {
     }
 }
 
+#[tokio::test]
+async fn streaming_conversion_compiles_and_round_trips_all_six_directions() {
+    assert_record_pipeline(
+        "convert",
+        r#"(defun pipeline (path)
+             (generate-csv (lambda (i) [i "a,b" nil]) 3 path)
+             (let ((convert convert-records))
+               (convert :csv :tsv path path)
+               (convert-records :tsv :json-lines path path)
+               (convert-records :json-lines :csv path path)
+               (convert-records :csv :json-lines path path)
+               (convert-records :json-lines :tsv path path)
+               (apply convert-records (list :tsv :csv path path)))
+             (reduce-csv (lambda (acc row) (conj acc row)) [] path))"#,
+        r#"[["0" "a,b" ""] ["1" "a,b" ""] ["2" "a,b" ""]]"#,
+    )
+    .await;
+}
+
 async fn assert_record_pipeline(format: &str, source: &str, expected: &str) {
     let dir =
         std::env::temp_dir().join(format!("dlisp-stream-test-{format}-{}", std::process::id()));

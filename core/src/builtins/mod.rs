@@ -208,6 +208,10 @@ pub fn install(env: &mut Environment) {
     );
     env.set("write-file".to_string(), Value::NativeFunc(io::write_file));
     env.set(
+        "convert-records".to_string(),
+        Value::NativeFunc(io::convert_records),
+    );
+    env.set(
         "file-exists?".to_string(),
         Value::NativeFunc(io::file_exists),
     );

@@ -547,6 +547,10 @@ impl JIT {
             dlisp_runtime::dlisp_write_file as *const u8,
         );
         builder.symbol(
+            "dlisp_convert_records",
+            dlisp_runtime::dlisp_convert_records as *const u8,
+        );
+        builder.symbol(
             "dlisp_json_parse",
             dlisp_runtime::dlisp_json_parse as *const u8,
         );

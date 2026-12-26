@@ -89,6 +89,7 @@ pub struct BuiltinDefinitions {
     pub dlisp_tcp_close: FuncId,
     pub dlisp_string_byte_length: FuncId,
     pub dlisp_write_file: FuncId,
+    pub dlisp_convert_records: FuncId,
     pub dlisp_json_parse: FuncId,
     pub dlisp_json_parse_function: FuncId,
     pub dlisp_json_stringify: FuncId,
@@ -784,6 +785,9 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
     let write_file_id = module
         .declare_function("dlisp_write_file", Linkage::Import, &read_file_sig)
         .map_err(|e| e.to_string())?;
+    let dlisp_convert_records = module
+        .declare_function("dlisp_convert_records", Linkage::Import, &read_file_sig)
+        .map_err(|e| e.to_string())?;
     let json_parse_id = module
         .declare_function("dlisp_json_parse", Linkage::Import, &read_file_sig)
         .map_err(|e| e.to_string())?;
@@ -1193,6 +1197,7 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_tcp_close: tcp_close_id,
         dlisp_string_byte_length: string_byte_length_id,
         dlisp_write_file: write_file_id,
+        dlisp_convert_records,
         dlisp_json_parse: json_parse_id,
         dlisp_json_parse_function: json_parse_function_id,
         dlisp_json_stringify: json_stringify_id,

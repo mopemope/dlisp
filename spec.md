@@ -223,8 +223,8 @@
 - `exec` は `sh` の別名。ローカルタスクが並行する場合、両方とも子プロセスの終了待ち中に他のタスクを実行できるよう JIT は協調実行に切り替える。
 - `sh` は単一文字列なら `sh -c`、複数文字列なら実行ファイルと引数として実行し、`{:status 整数 :stdout 文字列 :stderr 文字列}` を返す。終了コードが非ゼロでも map を返し、直接指定した実行ファイルが存在しない場合は status -1。シグナル終了も status -1
 - `read-file` の内容に NUL が含まれる場合は `read-file result contains NUL`、`sh` の stdout / stderr に NUL が含まれる場合は `sh output contains NUL`。いずれも全経路で捕捉可能エラーとなり、文字列を切り捨てない
-- compiled runtime の I/O は同期処理。`read-file`、`file-exists?`、`is-dir?`、`is-file?`、`list-dir`、`delete-file`、`json-parse`、`json-stringify`、`read-line`、`read-stdin`、`write-file`、`tcp-accept`、`tcp-read-line`、`tcp-read-bytes`、`tcp-write-bytes`、`tcp-write`、`tcp-write-line`、`tls-listen`、`tcp-close`、`http-read-line`、`http-read-chunks`、`http-write-chunk`、`http-negotiate`、`http2-next`、`http2-reply` に到達し得る関数は、同じセッションで評価器が起動した `spawn` のタスクが並行する場合、評価器の協調実行を使う。実行経路は関数本体の評価前に選ぶ
-- `read-line`、`read-stdin`、`write-file`、`script-args`、上記の TCP・TLS・HTTP 組み込み、`string-byte-length`、`json-parse`、`json-stringify` の束縛をユーザー定義で置き換えると、以前コンパイルされた呼び出しも新しい束縛を使う
+- compiled runtime の I/O は同期処理。`read-file`、`file-exists?`、`is-dir?`、`is-file?`、`list-dir`、`delete-file`、`json-parse`、`json-stringify`、`read-line`、`read-stdin`、`write-file`、`convert-records`、`tcp-accept`、`tcp-read-line`、`tcp-read-bytes`、`tcp-write-bytes`、`tcp-write`、`tcp-write-line`、`tls-listen`、`tcp-close`、`http-read-line`、`http-read-chunks`、`http-write-chunk`、`http-negotiate`、`http2-next`、`http2-reply` に到達し得る関数は、同じセッションで評価器が起動した `spawn` のタスクが並行する場合、評価器の協調実行を使う。実行経路は関数本体の評価前に選ぶ
+- `read-line`、`read-stdin`、`write-file`、`convert-records`、`script-args`、上記の TCP・TLS・HTTP 組み込み、`string-byte-length`、`json-parse`、`json-stringify` の束縛をユーザー定義で置き換えると、以前コンパイルされた呼び出しも新しい束縛を使う
 
 ## HTTP
 
@@ -375,6 +375,23 @@
             "rows.csv" "even.csv")
 (reduce-csv (lambda (n row) (+ n 1)) 0 "even.csv")
 (map-tsv (lambda (row) [(nth row 0)]) "rows.tsv" "ids.tsv")
+```
+
+### レコードのストリーミング変換
+
+`(convert-records from to input output [:header])` は 2 つの異なる形式を指定し、入力パスから出力パスへ 1 レコードずつ変換する。形式は `:csv`、`:tsv`、`:json-lines`（別名 `:jsonl`）。コロンを除いた同名の文字列も使える。パスは文字列で、拡張子は問わない。戻り値は変換したデータの件数。組み込み関数なので `require` は不要で、関数値としても渡せる。
+
+- オプションなしでは、ヘッダーもデータの 1 件として数える。CSV と TSV は各セルの文字列と列順を保持する。JSON Lines との変換では 1 レコードが 1 個の空でない JSON 配列に対応する。行ごとに列数が異なってもよい。
+- 表から JSON Lines へ `:header` を指定すると、先頭レコードをキー名として消費し、各データ行を JSON オブジェクトにする。列数の不一致はエラー。ヘッダーだけの表なら空ファイルを出力する。
+- JSON Lines から表へ `:header` を指定すると、先頭オブジェクトのキーを出現順にヘッダーとして書く。以後のオブジェクトは同じ列順に並べる。キーの不足・追加、空オブジェクトはエラー。どちらの方向も列名は空でない一意な文字列とし、ヘッダーは件数に含めない。CSV と TSV の間では `:header` を省略する。
+- 表のセルはすべて JSON 文字列になる。逆方向では数値・真偽値を元の字面のまま書き、null は空セルにする。JSON の文字列はエスケープを復元する。型や null と空文字列の区別は表への変換で失われる。入れ子の配列・オブジェクト、NUL、TSV で表現できないタブや改行はエラー。
+- [CSV と TSV](#csv-と-tsv-のストリーミング) の引用符・改行・BOM の規則を使う。JSON Lines は UTF-8 で 1 行 1 レコード。空行はエラー。空ファイルはどの方向でも 0 件で、空の出力ファイルを作る。データの変換エラーには 1 始まりの入力レコード番号が付く。
+- メモリ使用量は最大レコードと列名、入出力バッファに依存する。出力には通常ファイルを使い、出力相当の一時ディスク容量が必要。`write-file` と同じ保存先制限・置換処理を使い、同じパスへの変換でも置換前のエラーやキャンセルでは元ファイルを保つ。
+
+```lisp
+(convert-records :csv :json-lines "rows.csv" "rows.jsonl" :header)
+(convert-records :json-lines :tsv "rows.jsonl" "rows.tsv" :header)
+(convert-records :tsv :csv "rows.tsv" "copy.csv")
 ```
 
 ## JIT / AOT

@@ -101,6 +101,8 @@ macro_rules! custom {
 pub mod extra;
 use extra::*;
 
+// AOT embeds these indices. Append new entries so a separately built
+// runtime never dispatches an existing ID to a different function.
 static FUNCTIONS: &[(&str, Entry)] = &[
     ("+", add),
     ("-", subtract),
@@ -352,6 +354,7 @@ static FUNCTIONS: &[(&str, Entry)] = &[
     custom!("path-stem", text_call),
     custom!("path-extension", text_call),
     custom!("path-absolute?", text_call),
+    variadic!("convert-records", crate::dlisp_convert_records),
 ];
 
 const ALIASES: &[(&str, &str)] = &[
@@ -487,5 +490,26 @@ unsafe extern "C" fn append(_: Ptr, args: Ptr) -> Ptr {
         let result = crate::lists::build_list(&items);
         std::hint::black_box(args);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::id;
+
+    #[test]
+    fn new_builtins_preserve_indices_embedded_in_aot_function_values() {
+        for (name, expected) in [
+            ("write-file", 53),
+            ("cons", 54),
+            (">", 55),
+            ("<", 56),
+            ("list-dir", 80),
+            ("delete-file", 81),
+            ("path-absolute?", 151),
+            ("convert-records", 152),
+        ] {
+            assert_eq!(id(name), Some(expected), "{name}");
+        }
     }
 }

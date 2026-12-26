@@ -214,6 +214,7 @@ impl ScriptIoBindings {
                     | "read-line"
                     | "read-stdin"
                     | "write-file"
+                    | "convert-records"
                     | "tcp-accept"
                     | "tcp-read-line"
                     | "http-negotiate"

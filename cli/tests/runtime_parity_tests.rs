@@ -960,7 +960,8 @@ fn script_io_untrusted_storage_rejects_before_staging() {
                (try (write-file "missing" "new") (catch e (print (error-value e))))
                (try (generate-json-lines abs 1 "target") (catch e (print (error-value e))))
                (try (generate-csv (lambda (i) [i]) 1 "target") (catch e (print (error-value e))))
-               (try (map-tsv (lambda (row) row) "target" "missing") (catch e (print (error-value e))))"#,
+               (try (map-tsv (lambda (row) row) "target" "missing") (catch e (print (error-value e))))
+               (try (convert-records :csv :json-lines "target" "target") (catch e (print (error-value e))))"#,
             mode,
             &dir,
         );
@@ -980,7 +981,7 @@ fn script_io_untrusted_storage_rejects_before_staging() {
                 .env(key, value)
                 .assert()
                 .success()
-                .stdout("write-file error: untrusted storage\n".repeat(5))
+                .stdout("write-file error: untrusted storage\n".repeat(6))
                 .stderr(if mode == "checked-jit" {
                     "JIT main: compiled\n"
                 } else {
@@ -4231,6 +4232,151 @@ fn streaming_delimited_records_keep_headers_report_logical_positions_and_protect
         );
         assert_eq!(fs::read(root.join("saved")).unwrap(), b"original");
         assert_eq!(fs::read(root.join("invalid")).unwrap(), b"x\ty\nz\t\xff");
+        assert!(!root.join("new").exists());
+        assert!(!fs::read_dir(root).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".dlisp-write-")));
+    }
+}
+
+#[test]
+fn streaming_conversion_round_trips_tables_arrays_and_objects_across_modes() {
+    let body = r#"
+      (print (convert-records :csv :tsv "csv" "tsv"))
+      (print (convert-records :tsv :csv "tsv" "back"))
+      (print (convert-records :csv :json-lines "csv" "arrays"))
+      (print (convert-records :json-lines :tsv "arrays" "back-tsv"))
+      (print (convert-records :tsv :json-lines "tsv" "more-arrays"))
+      (let ((f convert-records)) (print (f :jsonl :csv "more-arrays" "back-csv")))
+      (print (convert-records :csv :json-lines "csv" "objects" :header))
+      (print (convert-records :json-lines :tsv "objects" "named-tsv" :header))
+      (print (convert-records "tsv" "jsonl" "named-tsv" "named-tsv" :header))
+      (print (apply convert-records (list :json-lines :csv "named-tsv" "named-csv" :header)))
+      (print (convert-records :json-lines :csv "ordered" "ordered" :header))
+      (print (convert-records :csv :json-lines "multiline" "multiline"))
+      (print (convert-records :json-lines :csv "multiline" "multiline"))"#;
+    for mode in ["interpreter", "checked-jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let csv = "z,a,b\n001,\"a,\"\"b\",\n002,猫, \n";
+        let tsv = "z\ta\tb\n001\ta,\"b\t\n002\t猫\t \n";
+        let arrays = "[\"z\",\"a\",\"b\"]\n[\"001\",\"a,\\\"b\",\"\"]\n[\"002\",\"猫\",\" \"]\n";
+        let objects = "{\"z\":\"001\",\"a\":\"a,\\\"b\",\"b\":\"\"}\n{\"z\":\"002\",\"a\":\"猫\",\"b\":\" \"}\n";
+        let wide = format!("1,\"{}\r\nabc\"\n", "猫".repeat(30000));
+        fs::write(
+            root.join("csv"),
+            format!(
+                "\u{feff}{}",
+                csv.trim_end_matches('\n').replace('\n', "\r\n")
+            ),
+        )
+        .unwrap();
+        fs::write(root.join("multiline"), &wide).unwrap();
+        fs::write(
+            root.join("ordered"),
+            "{\"z\":123456789012345678901234,\"a\":null}\r\n{\"a\":false,\"z\":1.2300}",
+        )
+        .unwrap();
+        let out = program_command(body, mode, &dir)
+            .current_dir(root)
+            .env("XDG_STATE_HOME", root.join("state"))
+            .timeout(Duration::from_secs(10))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{mode}: {out:?}");
+        assert_eq!(
+            out.stdout, b"3\n3\n3\n3\n3\n3\n2\n2\n2\n2\n2\n1\n1\n",
+            "{mode}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            if mode == "checked-jit" {
+                "JIT main: compiled\n"
+            } else {
+                ""
+            }
+        );
+        for (name, expected) in [
+            ("back", csv),
+            ("back-csv", csv),
+            ("named-csv", csv),
+            ("tsv", tsv),
+            ("back-tsv", tsv),
+            ("arrays", arrays),
+            ("more-arrays", arrays),
+            ("objects", objects),
+            ("named-tsv", objects),
+            ("multiline", &wide),
+            ("ordered", "z,a\n123456789012345678901234,\n1.2300,false\n"),
+        ] {
+            assert_eq!(
+                fs::read_to_string(root.join(name)).unwrap(),
+                expected,
+                "{mode} {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn streaming_conversion_validates_arguments_and_never_publishes_partial_output() {
+    let body = r#"
+        (print (try (convert-records :csv :tsv) (catch e (error-value e))))
+        (print (try (convert-records :xml :tsv "in" "out") (catch e (error-value e))))
+        (print (try (convert-records :csv :csv "in" "out") (catch e (error-value e))))
+        (print (try (convert-records :csv :tsv 1 "out") (catch e (error-value e))))
+        (print (try (convert-records :csv :tsv "in" "out" true) (catch e (error-value e))))
+        (print (try (convert-records :csv :tsv "in" "out" :header) (catch e (error-value e))))
+        (print (try (convert-records :csv :tsv "missing" "out") (catch e :missing)))
+        (print (try (convert-records :jsonl :csv "bad" "out" :header) (catch e (error-value e))))
+        (print (try (convert-records :csv :tsv "multiline" "new") (catch e (error-value e))))
+        (print (try (convert-records :csv :jsonl "invalid" "invalid") (catch e (error-value e))))
+        (print (try (convert-records :tsv :jsonl (throw :stop) (write-file "new" "bad")) (catch e (error-value e))))"#;
+    for mode in ["interpreter", "checked-jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join("bad"),
+            format!("{{\"x\":\"{}\"}}\n{{\"y\":1}}\n", "a".repeat(80000)),
+        )
+        .unwrap();
+        fs::write(root.join("multiline"), "ok,1\n\"line\nbreak\",2").unwrap();
+        fs::write(root.join("invalid"), b"x,y\n\xff").unwrap();
+        fs::write(root.join("out"), b"saved").unwrap();
+        let out = program_command(body, mode, &dir)
+            .current_dir(root)
+            .env("XDG_STATE_HOME", root.join("state"))
+            .timeout(Duration::from_secs(10))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{mode}: {out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            if mode == "checked-jit" {
+                "JIT main: compiled\n"
+            } else {
+                ""
+            }
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            concat!(
+                "convert-records requires 4 or 5 arguments\n",
+                "convert-records formats must be :csv, :tsv or :json-lines\n",
+                "convert-records requires different input and output formats\n",
+                "convert-records requires string input and output paths\n",
+                "convert-records option must be :header\n",
+                "convert-records :header requires a JSON Lines input or output\n",
+                ":missing\njson-lines-parse line 2: object keys differ from the first record\n",
+                "tsv write record 2: field 1 contains a tab or line break\n",
+                "csv read record 2: invalid UTF-8\n:stop\n"
+            ),
+            "{mode}"
+        );
+        assert_eq!(fs::read(root.join("out")).unwrap(), b"saved");
+        assert_eq!(fs::read(root.join("invalid")).unwrap(), b"x,y\n\xff");
         assert!(!root.join("new").exists());
         assert!(!fs::read_dir(root).unwrap().any(|e| e
             .unwrap()

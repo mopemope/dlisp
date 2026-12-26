@@ -807,3 +807,38 @@ fn streaming_delimited_io_and_closure_accumulators_use_safe_jit_boundaries() {
         );
     }
 }
+
+#[test]
+fn streaming_conversion_takes_the_blocking_io_boundary_even_as_a_callback() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("rows"), "1,2\n").unwrap();
+    let output = run(
+        &dir,
+        r#"
+        (defun direct () (convert-records :csv :tsv "rows" "table"))
+        (defun indirect (f) (f :tsv :jsonl "table" "json"))
+        (let ((release (chan)) (finished (chan)))
+            (spawn (lambda () (recv release) (send finished 1)))
+            (print (direct))
+            (print (indirect convert-records))
+            (send release 1)
+            (recv finished))"#,
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"1\n1\n");
+    assert_eq!(
+        fs::read(dir.path().join("json")).unwrap(),
+        b"[\"1\",\"2\"]\n"
+    );
+    let log = String::from_utf8(output.stderr).unwrap();
+    for name in ["direct", "indirect"] {
+        assert!(
+            log.contains(&format!(
+                "JIT {name}: compiled (interpreter boundary: blocking script I/O with local tasks)"
+            )),
+            "{log}"
+        );
+    }
+}

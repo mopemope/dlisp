@@ -20,6 +20,7 @@ const GOLDEN_EXAMPLES: &[&str] = &[
     "agent_tools.lisp",
     "agent_report.lisp",
     "collection_pipeline.lisp",
+    "convert_records.lisp",
     "concurrency.lisp",
     "error_handling.lisp",
     "factorial.lisp",
@@ -290,6 +291,13 @@ fn examples_match_interpreter_and_aot_output() {
             assert_eq!(
                 compiled.stdout,
                 "[\"report\",\"csv\",\"run=42\"]\n[\"notes\",null,\"todo\"]\n"
+            );
+        }
+        if name == "convert_records.lisp" {
+            assert_eq!(compiled.code, 0);
+            assert_eq!(
+                compiled.stdout,
+                "dlisp convert_records.lisp from to input output [header]\n"
             );
         }
         if name == "stream_delimited.lisp" {
