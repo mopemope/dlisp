@@ -948,6 +948,36 @@ fn script_io_atomic_replacement_outside_requests() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn script_io_untrusted_storage_rejects_before_staging() {
+    for mode in ["interpreter", "checked-jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("target");
+        fs::write(&target, "old").unwrap();
+        let mut cmd = program_command(
+            r#"(try (write-file "target" "new") (catch e (print (error-value e))))
+               (try (write-file "missing" "new") (catch e (print (error-value e))))"#,
+            mode,
+            &dir,
+        );
+        cmd.current_dir(dir.path()).timeout(Duration::from_secs(10));
+        for devices in ["", "relative:/dev/null:/missing"] {
+            cmd.env("DLISP_TRUSTED_WRITE_DEVICES", devices)
+                .assert()
+                .success()
+                .stdout("write-file error: untrusted storage\n".repeat(2))
+                .stderr(if mode == "checked-jit" {
+                    "JIT main: compiled\n"
+                } else {
+                    ""
+                });
+            assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+            assert!(!dir.path().join("missing").exists());
+        }
+    }
+}
+
 #[test]
 fn script_io_write_errors_stop_later_side_effects() {
     let body = r#"

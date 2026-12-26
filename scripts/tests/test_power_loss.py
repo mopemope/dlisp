@@ -60,6 +60,24 @@ class DeviceCacheTests(unittest.TestCase):
         self.assertEqual(power_loss.durable_image(self.seed, log, live),
                          first + second + self.seed[2 * self.sector:])
 
+    def test_dishonest_flush_loses_later_commits(self):
+        old = b"a" * self.sector
+        new = b"b" * self.sector
+        log = self.log(self.write(0, old), self.flush, self.write(0, new),
+                       self.flush, self.write(1, self.marker))
+        live = new + self.marker + self.seed[self.sector + len(self.marker):]
+        self.assertEqual(power_loss.durable_image(self.seed, log, live, false_flush=True),
+                         old + self.seed[self.sector:])
+        self.assertEqual(power_loss.durable_image(self.seed, log, live),
+                         new + self.seed[self.sector:])
+
+    def test_false_flush_requires_real_policy_error(self):
+        lines = ["JIT main: compiled", "REJECTED"]
+        with self.assertRaisesRegex(RuntimeError, "not rejected"):
+            power_loss.complete(lines, "false-create", "jit")
+        lines.insert(0, "write-file error: untrusted storage")
+        self.assertTrue(power_loss.complete(lines, "false-create", "jit"))
+
     def test_rejects_missing_flush_and_ineffective_negative_control(self):
         write = self.write(0, self.marker)
         live = self.marker + self.seed[len(self.marker):]
