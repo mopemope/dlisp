@@ -466,7 +466,7 @@ python3 scripts/lab-power-loss.py smoke
 ```
 
 1. 試験機に同じリビジョンを配置し、上の手順で CLI と両 AOT ランタイムをビルドします。再起動後も同じ UUID の試験ボリュームを `/mnt/dlisp-power-lab` にマウントし、直下の `.dlisp-power-lab` に試験機の `/etc/machine-id` を記入します。事前にこの設定を永続化してください。SSH ユーザーには試験領域の書き込み権限が必要です。試験機では試験ボリュームと別の信頼できるストレージにホームディレクトリを置き、ボリュームに対応する `/dev/disk/by-uuid/` と一意で安定した `/dev/disk/by-id/` のリンクを用意してください。
-2. 制御機でホスト鍵を確認済みの SSH 接続を用意します。電源装置に合わせた実行ファイルを制御機に用意し、`check MACHINE_ID` では専用ポートの割り当てを照合し、`cycle MACHINE_ID` では再照合してから装置側で自律的に電源を切断・復帰するサイクルを開始します。どちらも成功時には対象の ID だけを標準出力に出して終了コード 0 を返し、60 秒以内に完了させます。Shelly 用には下記の同梱ドライバーを使えます。
+2. 制御機でホスト鍵を確認済みの SSH 接続を用意します。電源装置に合わせた実行ファイルを制御機に用意し、`check MACHINE_ID` では専用ポートの割り当てを照合し、`cycle MACHINE_ID` では再照合してから装置側で自律的に電源を切断・復帰するサイクルを開始します。どちらも成功時には対象の ID だけを標準出力に出して終了コード 0 を返し、60 秒以内に完了させます。Shelly と NETIO 用のドライバーを同梱しています。
 3. 制御機に次の形式の `lab.json` を作成し、各値を置き換えます。信頼できる設定とドライバーだけを使ってください。
 
 ```json
@@ -513,9 +513,34 @@ export DLISP_SHELLY_CONFIG=/home/operator/.config/dlisp/shelly.json
 
 物理配線は別途確認してください。同じ環境で上記の `run` を実行すると、ドライバーは切断直前に機器・ポート名・通電状態を再確認し、10 秒後の復電を装置内で予約する `Switch.Set` を一度発行します。停止状態、タイマー、復電を確認できない場合は中止します。通信障害時は手動で状態を確認してください。
 
+#### NETIO の電源制御
+
+[NETIO JSON API](https://www.netio-products.com/files/M2M-HTTP-JSON_NETIO-API-protocol_v2-6_.pdf) の `/netio.json` と Short OFF に対応し、HTTPS で利用できる機種向けです。制御機の `lab.json` の `driver` には実行可能な `/opt/dlisp/scripts/netio-power.py` を指定します。制御機と電源装置への給電を維持し、試験機は復電後に自動起動させます。
+
+- NETIO 側では JSON の読み書きに同じ専用の認証情報を設定してください。対象出力の名前は装置内で重複しないようにし、 `dlisp-` に試験機の machine-id の先頭 10 桁を付けたものにし、Short OFF の Delay を 10000 ミリ秒に設定します。物理配線とポートを照合し、他の自動操作を無効にしてください。
+- 次の例を機器に合わせて制御機に保存します。`serial` は Agent.SerialNumber、`output` は対象の出力 ID です。`netrc` は上記と同じ形式の専用ファイルにします。固定 IPv4 アドレスに対して証明書を検証します。OS が信頼する CA を使う場合は `ca_file` を省略できます。
+
+```json
+{
+  "machine": "試験機の32桁のmachine-id",
+  "address": "192.0.2.10",
+  "serial": "24A42C123456",
+  "output": 2,
+  "netrc": "/home/operator/.config/dlisp/netio.netrc",
+  "ca_file": "/home/operator/.config/dlisp/lab-ca.pem"
+}
+```
+
+```sh
+export DLISP_NETIO_CONFIG=/home/operator/.config/dlisp/netio.json
+/opt/dlisp/scripts/netio-power.py check "$TEST_MACHINE_ID"
+```
+
+`check` は状態を読み取ります。`cycle` は対象と通電状態を再確認し、装置で自動復電する Action 2 を一度だけ要求します。停止と復電を確認できない場合は中止します。通信障害時も命令を再送しません。
+
 #### 試験結果によるストレージの登録と除外
 
-実機用の `run` では試験機の SSH ユーザーの `~/.local/state/dlisp/power-lab/devices.json` を自動更新します。初回の書き込み前に対象 UUID を許可対象から外し、その変更を同期します。6 ケースすべてで同じ機体・UUID・装置 ID、再起動、データの一致を確認すると登録します。試験の途中で失敗・中断した場合は除外された状態が続き、最初から再試験できます。最終登録の同期に失敗した場合は除外状態への復元を試みます。復元エラーや最終応答の喪失などで結果を確認できないときは、アプリで使用する前に登録内容を確認して再試験してください。他の UUID の登録は残ります。`smoke` と CI は実機の登録を変更しません。
+実機用の `run` と期限到達後の `revalidate` では試験機の SSH ユーザーの `~/.local/state/dlisp/power-lab/devices.json` を自動更新します。初回の書き込み前に対象 UUID を許可対象から外し、その変更を同期します。6 ケースすべてで同じ機体・UUID・装置 ID、再起動、データの一致を確認すると登録します。試験の途中で失敗・中断した場合は除外された状態が続き、最初から再試験できます。最終登録の同期に失敗した場合は除外状態への復元を試みます。復元エラーや最終応答の喪失などで結果を確認できないときは、アプリで使用する前に登録内容を確認して再試験してください。他の UUID の登録は残ります。`smoke` と CI は実機の登録を変更しません。
 
 試験機で同じユーザーとして起動するアプリに次を指定すると、登録結果が書き込みごとに反映されます。
 
@@ -524,3 +549,36 @@ DLISP_TRUSTED_WRITE_REGISTRY="$HOME/.local/state/dlisp/power-lab/devices.json" d
 ```
 
 登録ファイルは所有者だけが読み書きできる信頼済みの場所に置き、試験ボリュームと分離してください。手動の `DLISP_TRUSTED_WRITE_DEVICES` も指定すると、両方で許可された保存先だけが使えます。試験機上の専用プローブは再試験のため対象 UUID だけを許可します。装置 ID の重複や複製がある環境では使わず、機器や構成が変わったら再試験してください。
+
+#### 信頼済みストレージの定期再検証
+
+**期限に達した試験機の電源を 6 回切ります。** 専用機でのみ使い、制御機と試験機を同じリビジョンに更新してください。制御機の `lab.json` に `"revalidate_days": 30` のように周期を 1〜3650 日の整数で追加し、次のコマンドを定期実行します。
+
+```sh
+python3 scripts/lab-power-loss.py revalidate lab.json --arm "$TEST_MACHINE_ID"
+```
+
+再起動直後の試験機の時計に依存しないよう、制御機の時計で合格時刻を記録し、最終合格から指定日数（1 日は 24 時間）を経過した登録済み装置だけを再試験します。**合格時刻のない旧登録は初回から対象**です。期限前、未登録、保留中、装置 ID 不一致なら電源操作を見送ります。開始直前に再判定し、試験途中に失敗した装置は自動再試行しません。原因を確認してから手動の `run` で再登録します。周期だけでは書き込み許可は期限切れになりません。
+
+制御機で systemd ユーザータイマーを使う例を同梱しています。`/opt/dlisp` にチェックアウトし、`~/.config/dlisp/power-lab/` に `<machine-id>.json` と、使用するドライバーの `<machine-id>.netio.json` または `<machine-id>.shelly.json` を配置します。ユーザーサービスから SSH 鍵とドライバーを利用できることを確認し、試験用の時間帯に合わせてタイマーの `OnCalendar` とサービスの `--window` を調整してください。
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp scripts/systemd/dlisp-revalidate@.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now "dlisp-revalidate@${TEST_MACHINE_ID:?}.timer"
+```
+
+既定の確認時刻は制御機の現地時刻で毎日 03:00 です。制御機がサスペンドから復帰すると遅れて起動する場合があるため、同梱サービスでは `--window 03:00-04:30` で時間外の起動を見送ります。各試験の書き込み前と電源サイクル要求前にも時間帯を確認し、04:30 以降なら中止します。発行済みの命令は取り消せません。制御機の時計を同期し、試験中はサスペンドさせないでください。手動で `--window` を省略した場合は時刻の制限がありません。ユーザーマネージャーの稼働が必要です。停止するには `systemctl --user disable --now "dlisp-revalidate@${TEST_MACHINE_ID:?}.timer"` を実行します。タイマーの停止では進行中の試験は中断されません。
+
+#### 電源断試験の履歴
+
+制御機の `~/.local/state/dlisp/power-controller/history.sqlite3` に手動実行と定期再検証の結果を記録します。Python の sqlite3 が必要です。履歴は試験機や電源装置に接続せず、設定に一致する機体とボリュームの分を新しい順に JSON で表示します。既定は直近 20 件で、`--limit` には 1〜1000 を指定できます。
+
+```sh
+python3 scripts/lab-power-loss.py history lab.json
+python3 scripts/lab-power-loss.py history lab.json --status failed --limit 10
+python3 scripts/lab-power-loss.py history lab.json --run "$RUN_ID"
+```
+
+実行 ID、UTC 時刻、装置 ID、試験ごとのモード、操作、試行 ID、再起動前後の起動 ID、失敗した段階と例外の種類を記録します。`passed` は全件合格、`failed` は異常終了、`skipped` は再検証の見送りです。`incomplete` は実行中または制御機の停止などで結果が未確定です。再実行前に機器と登録状態を確認してください。出力には機体情報が含まれるので、履歴は制御ユーザーだけがアクセスできる場所で管理してください。

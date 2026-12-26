@@ -1,0 +1,9 @@
+[Unit]
+Description=Check the power test schedule for dedicated dlisp lab machine %i
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=false
+
+[Install]
+WantedBy=timers.target
