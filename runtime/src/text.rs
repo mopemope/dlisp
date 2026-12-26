@@ -9,12 +9,35 @@ pub enum Output<'a> {
     Missing,
 }
 
-fn parts<'a>(iter: impl Iterator<Item = &'a str>) -> Result<Output<'a>, String> {
+enum Split {
+    Lines,
+    Whitespace,
+}
+
+fn parts(text: &str, split: Split) -> Result<Output<'_>, String> {
     let mut ticks = NativeLoop::default();
     let mut result = Vec::new();
-    for part in iter {
+    let mut start = 0;
+    // Check the input as we scan. A long line, word, or run of whitespace
+    // can take arbitrarily long before a split iterator yields its next item.
+    for (i, c) in text.char_indices() {
         ticks.step()?;
-        result.push(part);
+        match split {
+            Split::Lines if c == '\n' => {
+                let line = &text[start..i];
+                result.push(line.strip_suffix('\r').unwrap_or(line));
+            }
+            Split::Whitespace if c.is_whitespace() => {
+                if start < i {
+                    result.push(&text[start..i]);
+                }
+            }
+            _ => continue,
+        }
+        start = i + c.len_utf8();
+    }
+    if start < text.len() {
+        result.push(&text[start..]);
     }
     Ok(Output::Parts(result))
 }
@@ -57,8 +80,8 @@ pub fn call<'a>(name: &str, args: &[Option<&'a str>]) -> Result<Output<'a>, Stri
     let text = string(arg)?;
     let path = Path::new(text);
     Ok(match name {
-        "string-lines" => return parts(text.lines()),
-        "string-split-whitespace" => return parts(text.split_whitespace()),
+        "string-lines" => return parts(text, Split::Lines),
+        "string-split-whitespace" => return parts(text, Split::Whitespace),
         "path-absolute?" => Output::Bool(path.is_absolute()),
         "path-parent" => optional(
             path.parent()
@@ -70,4 +93,34 @@ pub fn call<'a>(name: &str, args: &[Option<&'a str>]) -> Result<Output<'a>, Stri
         "path-extension" => optional(path.extension().and_then(|s| s.to_str())),
         _ => return Err(format!("unknown text operation {name}")),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_scans_preserve_line_and_unicode_whitespace_boundaries() {
+        for text in [
+            "",
+            "\n",
+            "\r",
+            "a\r\r\n\r\n猫\r",
+            "　a\t猫\u{a0}b\n\n",
+            "a\u{2028}b",
+        ] {
+            for (split, expected) in [
+                (Split::Lines, text.lines().collect::<Vec<_>>()),
+                (
+                    Split::Whitespace,
+                    text.split_whitespace().collect::<Vec<_>>(),
+                ),
+            ] {
+                let Output::Parts(actual) = parts(text, split).unwrap() else {
+                    panic!("expected parts");
+                };
+                assert_eq!(actual, expected, "{text:?}");
+            }
+        }
+    }
 }
