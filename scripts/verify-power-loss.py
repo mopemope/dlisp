@@ -47,12 +47,16 @@ def durable_image(seed, log, live, *, false_flush=False):
             raise ValueError("invalid block write range")
         visible[start:start + size] = log[pos:pos + size]
         pos += size
-    if pos != len(log) or visible != live:
+    if pos != len(log):
+        raise ValueError(f"block log has {len(log) - pos} trailing bytes after {count} requests")
+    if visible != live:
         raise ValueError("block log does not reconstruct the live disk")
     if durable is None:
         raise ValueError("no device flush")
-    if DEVICE_MARKER not in visible or DEVICE_MARKER in durable:
-        raise ValueError("direct write did not remain volatile")
+    if DEVICE_MARKER not in visible:
+        raise ValueError("direct write missing from live disk")
+    if DEVICE_MARKER in durable:
+        raise ValueError("direct write did not remain volatile: present at last FLUSH")
     if false_flush:
         # The first barrier worked. All later barriers reported success
         # without persisting anything, including the final rename.
@@ -220,6 +224,13 @@ def boot(tmp, kernel, archive, disk, mode, phase):
             proc.wait()
 
 
+def create_disk(seed, disk):
+    # Lazy inode-table zeroing can issue a device-wide FLUSH after the
+    # unsynced control write, even with a long journal commit interval.
+    # Finish this work before tracing starts, without adding a guest sync.
+    run("mkfs.ext4", "-q", "-F", "-E", "lazy_itable_init=0", "-d", seed, disk, "64M")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kernel", type=Path, help="bzImage with devtmpfs")
@@ -264,7 +275,7 @@ def main():
                 (seed / "dest" / "target").write_text("old")
             for mode in ("jit", "aot", "release"):
                 disk = tmp / f"{operation}-{mode}.raw"
-                run("mkfs.ext4", "-q", "-F", "-d", seed, disk, "64M")
+                create_disk(seed, disk)
                 boot(tmp, args.kernel, archive, disk, mode, before)
                 if before == "cache-write":
                     # Only the emulated device's treatment of FLUSH changes.

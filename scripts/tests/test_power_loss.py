@@ -1,7 +1,11 @@
 """Reject incomplete guest evidence, including JIT fallback during recovery."""
 import importlib.util
+import os
 from pathlib import Path
+import re
+import shutil
 import struct
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -15,6 +19,37 @@ spec.loader.exec_module(power_loss)
 
 
 class PowerLossTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("mkfs.ext4") and shutil.which("dumpe2fs"),
+                         "requires e2fsprogs")
+    def test_inode_tables_are_initialized_before_the_guest_starts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            seed = Path(folder) / "seed"
+            seed.mkdir()
+            (seed / "control").write_text("old")
+            disk = Path(folder) / "guest.raw"
+            # Force a lazy default even on hosts that initialize eagerly.
+            # dumpe2fs needs checksummed groups to display ITABLE_ZEROED.
+            config = Path(folder) / "mke2fs.conf"
+            config.write_text("""[defaults]
+    lazy_itable_init = true
+[fs_types]
+    ext4 = {
+        features = has_journal,extent,metadata_csum
+    }
+    small = {
+        blocksize = 1024
+    }
+""")
+            with patch.dict(os.environ, MKE2FS_CONFIG=str(config)):
+                power_loss.create_disk(seed, disk)
+            layout = subprocess.check_output(
+                ["dumpe2fs", disk], env={**os.environ, "LC_ALL": "C"},
+                stderr=subprocess.PIPE, text=True)
+        groups = re.findall(r"^Group [0-9]+:.*", layout, re.MULTILINE)
+        self.assertGreater(len(groups), 1, "expected multiple ext4 block groups")
+        for group in groups:
+            self.assertIn("ITABLE_ZEROED", group)
+
     def test_device_cache_uses_standalone_flock(self):
         # Ubuntu's BusyBox has no flock applet. Build the guest tree with
         # placeholder binaries and no external linker, strip or cpio.
@@ -104,18 +139,22 @@ class DeviceCacheTests(unittest.TestCase):
     def test_rejects_missing_flush_and_ineffective_negative_control(self):
         write = self.write(0, self.marker)
         live = self.marker + self.seed[len(self.marker):]
-        for log, image in [(self.log(write), live), (self.log(write, self.flush), live),
-                           (self.log(self.flush), self.seed)]:
-            with self.assertRaises(ValueError):
-                power_loss.durable_image(self.seed, log, image)
+        with self.assertRaisesRegex(ValueError, "no device flush"):
+            power_loss.durable_image(self.seed, self.log(write), live)
+        with self.assertRaisesRegex(ValueError, "missing from live disk"):
+            power_loss.durable_image(self.seed, self.log(self.flush), self.seed)
+        with self.assertRaisesRegex(ValueError, "did not remain volatile"):
+            power_loss.durable_image(self.seed, self.log(write, self.flush), live)
 
     def test_rejects_incomplete_or_unsupported_block_log(self):
         valid = self.log(self.flush, self.write(0, self.marker))
         live = self.marker + self.seed[len(self.marker):]
         unknown = struct.pack("<QQQQ", 0, 0, 4, 0).ljust(self.sector, b"\0")
-        for log in (valid[:-1], valid + b"?", self.log(unknown),
+        for log in (valid[:-1], self.log(unknown),
                     self.log(self.write(16, self.marker)), b"bad"):
             with self.assertRaises(ValueError):
                 power_loss.durable_image(self.seed, log, live)
+        with self.assertRaisesRegex(ValueError, "trailing bytes"):
+            power_loss.durable_image(self.seed, valid + b"?", live)
         with self.assertRaisesRegex(ValueError, "live disk"):
             power_loss.durable_image(self.seed, valid, self.seed)
