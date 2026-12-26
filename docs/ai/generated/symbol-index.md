@@ -349,8 +349,8 @@ Registered into the default environment.
 - `dlisp_number_to_string` — runtime/src/strings.rs:328
 - `dlisp_print` — runtime/src/print.rs:11
 - `dlisp_read_file` — runtime/src/io.rs:139
-- `dlisp_read_line` — runtime/src/io.rs:364
-- `dlisp_read_stdin` — runtime/src/io.rs:378
+- `dlisp_read_line` — runtime/src/io.rs:366
+- `dlisp_read_stdin` — runtime/src/io.rs:380
 - `dlisp_record_location` — runtime/src/errors.rs:52
 - `dlisp_reduce` — runtime/src/higher_order.rs:220
 - `dlisp_reduce_csv` — runtime/src/records.rs:131
@@ -418,7 +418,7 @@ Registered into the default environment.
 - `dlisp_websocket_read_part` — runtime/src/net.rs:898
 - `dlisp_websocket_write` — runtime/src/net.rs:886
 - `dlisp_websocket_write_part` — runtime/src/net.rs:904
-- `dlisp_write_file` — runtime/src/io.rs:391
+- `dlisp_write_file` — runtime/src/io.rs:393
 - `dlisp_zip` — runtime/src/lists.rs:414
 
 ## Bundled stdlib
