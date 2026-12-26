@@ -602,10 +602,10 @@ impl SpecialForm for MapValsForm {
     }
 }
 
-use crate::forms::json_lines::JsonLinesForm;
 use crate::forms::loop_expr::{LoopForm, RecurForm};
+use crate::forms::records::RecordForm;
 use crate::forms::try_catch::TryCatchForm;
-use dlisp_runtime::json::stream::Operation;
+use dlisp_runtime::records::{Format, Operation};
 
 /// Builds the default special form registry used by `Interpreter::new`.
 ///
@@ -630,10 +630,30 @@ pub fn standard_registry() -> FormRegistry {
     reg.register("map", MapForm);
     reg.register("filter", FilterForm);
     reg.register("reduce", ReduceForm);
-    reg.register("reduce-json-lines", JsonLinesForm(Operation::Reduce));
-    reg.register("map-json-lines", JsonLinesForm(Operation::Map));
-    reg.register("filter-json-lines", JsonLinesForm(Operation::Filter));
-    reg.register("generate-json-lines", JsonLinesForm(Operation::Generate));
+    reg.register(
+        "reduce-json-lines",
+        RecordForm(Operation::Reduce, Format::JsonLines),
+    );
+    reg.register(
+        "map-json-lines",
+        RecordForm(Operation::Map, Format::JsonLines),
+    );
+    reg.register(
+        "filter-json-lines",
+        RecordForm(Operation::Filter, Format::JsonLines),
+    );
+    reg.register(
+        "generate-json-lines",
+        RecordForm(Operation::Generate, Format::JsonLines),
+    );
+    reg.register("reduce-csv", RecordForm(Operation::Reduce, Format::Csv));
+    reg.register("map-csv", RecordForm(Operation::Map, Format::Csv));
+    reg.register("filter-csv", RecordForm(Operation::Filter, Format::Csv));
+    reg.register("generate-csv", RecordForm(Operation::Generate, Format::Csv));
+    reg.register("reduce-tsv", RecordForm(Operation::Reduce, Format::Tsv));
+    reg.register("map-tsv", RecordForm(Operation::Map, Format::Tsv));
+    reg.register("filter-tsv", RecordForm(Operation::Filter, Format::Tsv));
+    reg.register("generate-tsv", RecordForm(Operation::Generate, Format::Tsv));
     reg.register("some", SomeForm);
     reg.register("every", EveryForm);
     reg.register("find", FindForm);

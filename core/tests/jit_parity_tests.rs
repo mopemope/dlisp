@@ -1602,21 +1602,42 @@ async fn agent_apply_fixed_callback_can_store_a_callee_created_closure() {
 
 #[tokio::test]
 async fn streaming_json_lines_preserve_the_accumulator_and_filter_truthiness() {
-    let dir = std::env::temp_dir().join(format!("dlisp-stream-test-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
-    let path = dir.join("rows.jsonl");
-    for compiled in [false, true] {
-        let mut env = default_env();
-        let mut interpreter = Interpreter::new();
-        let def = parse(
-            r#"(defun pipeline (path)
+    assert_record_pipeline(
+        "json-lines",
+        r#"(defun pipeline (path)
             (generate-json-lines (lambda (i) i) 5 path)
             (filter-json-lines (lambda (i) i) path path)
             (map-json-lines (lambda (x) {"v" x}) path path)
             (reduce-json-lines (lambda (acc row) (conj acc (get row "v"))) [] path))"#,
-        )
-        .unwrap()
-        .remove(0);
+        "[1 2 3 4]",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn streaming_delimited_records_compile_and_round_trip_in_place() {
+    for format in ["csv", "tsv"] {
+        let source = format!(
+            r#"(defun pipeline (path)
+            (generate-{format} (lambda (i) [i false nil]) 5 path)
+            (let ((limit 2))
+              (filter-{format} (lambda (row) (> (string->number (nth row 0)) limit)) path path))
+            (map-{format} (lambda (row) [(nth row 1) (nth row 2) (nth row 0)]) path path)
+            (reduce-{format} (lambda (acc row) (conj acc row)) [] path))"#
+        );
+        assert_record_pipeline(format, &source, r#"[["false" "" "3"] ["false" "" "4"]]"#).await;
+    }
+}
+
+async fn assert_record_pipeline(format: &str, source: &str, expected: &str) {
+    let dir =
+        std::env::temp_dir().join(format!("dlisp-stream-test-{format}-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("rows");
+    for compiled in [false, true] {
+        let mut env = default_env();
+        let mut interpreter = Interpreter::new();
+        let def = parse(source).unwrap().remove(0);
         interpreter.eval(def, &mut env).await.unwrap();
         let mut function = env.borrow().get("pipeline").unwrap();
         let Value::UserFunc { jit_code, .. } = &mut function else {
@@ -1634,8 +1655,8 @@ async fn streaming_json_lines_preserve_the_accumulator_and_filter_truthiness() {
         let result = interpreter.eval(call, &mut env).await.unwrap();
         assert_eq!(
             result,
-            parse("[1 2 3 4]").unwrap().remove(0),
-            "compiled={compiled}"
+            parse(expected).unwrap().remove(0),
+            "{format} compiled={compiled}"
         );
     }
     std::fs::remove_file(path).unwrap();

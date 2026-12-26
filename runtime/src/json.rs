@@ -1,9 +1,12 @@
-pub mod stream;
-mod stream_ffi;
+// Keep the original JSON Lines module and exported symbols available.
 use crate::errors::{gc_string, raise_message};
 use crate::http_cancel::{CANCELLED, NativeLoop};
 use crate::lists::{collect_sequence, list_to_vec};
 use crate::maps::{insert, map_entries};
+pub use crate::records::{
+    self as stream, dlisp_filter_json_lines, dlisp_generate_json_lines, dlisp_map_json_lines,
+    dlisp_reduce_json_lines,
+};
 use crate::value::{ClosureData, DlispValue, ValueType};
 use crate::{
     dlisp_make_bool, dlisp_make_float, dlisp_make_int, dlisp_make_map, dlisp_make_nil,
@@ -121,50 +124,6 @@ impl<'de> Deserialize<'de> for ObjectEntries<'de> {
 
 pub fn stringify(value: &Value) -> Result<String, String> {
     serde_json::to_string(value).map_err(|error| error.to_string())
-}
-
-/// # Safety
-/// All arguments must be valid DLisp values on a registered GC thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn dlisp_reduce_json_lines(
-    function: *mut DlispValue,
-    init: *mut DlispValue,
-    path: *mut DlispValue,
-) -> *mut DlispValue {
-    unsafe { stream_ffi::run(stream::Operation::Reduce, function, init, path) }
-}
-
-/// # Safety
-/// All arguments must be valid DLisp values on a registered GC thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn dlisp_map_json_lines(
-    function: *mut DlispValue,
-    input: *mut DlispValue,
-    path: *mut DlispValue,
-) -> *mut DlispValue {
-    unsafe { stream_ffi::run(stream::Operation::Map, function, input, path) }
-}
-
-/// # Safety
-/// All arguments must be valid DLisp values on a registered GC thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn dlisp_filter_json_lines(
-    function: *mut DlispValue,
-    input: *mut DlispValue,
-    path: *mut DlispValue,
-) -> *mut DlispValue {
-    unsafe { stream_ffi::run(stream::Operation::Filter, function, input, path) }
-}
-
-/// # Safety
-/// All arguments must be valid DLisp values on a registered GC thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn dlisp_generate_json_lines(
-    function: *mut DlispValue,
-    count: *mut DlispValue,
-    path: *mut DlispValue,
-) -> *mut DlispValue {
-    unsafe { stream_ffi::run(stream::Operation::Generate, function, count, path) }
 }
 
 /// # Safety
@@ -290,13 +249,16 @@ pub extern "C" fn dlisp_json_stringify_function() -> *mut DlispValue {
     JsonFunction::Stringify.allocate()
 }
 
-unsafe fn runtime_string(value: &DlispValue) -> Result<&str, String> {
+pub(crate) unsafe fn runtime_string(value: &DlispValue) -> Result<&str, String> {
     unsafe { CStr::from_ptr(value.payload.str_val) }
         .to_str()
         .map_err(|_| "string is not valid UTF-8".into())
 }
 
-unsafe fn into_runtime(value: Value, ticks: &mut NativeLoop) -> Result<*mut DlispValue, String> {
+pub(crate) unsafe fn into_runtime(
+    value: Value,
+    ticks: &mut NativeLoop,
+) -> Result<*mut DlispValue, String> {
     ticks.step()?;
     unsafe {
         Ok(match value {
@@ -329,7 +291,7 @@ unsafe fn into_runtime(value: Value, ticks: &mut NativeLoop) -> Result<*mut Dlis
     }
 }
 
-unsafe fn from_runtime(
+pub(crate) unsafe fn from_runtime(
     value: *mut DlispValue,
     depth: usize,
     ticks: &mut NativeLoop,

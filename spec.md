@@ -345,6 +345,36 @@
 (reduce-json-lines + 0 "double.jsonl")
 ```
 
+### CSV と TSV のストリーミング
+
+次の特殊形式は `require` なしで interpreter / JIT / AOT から呼び出せる。形式は関数名で選ぶ。ファイル名の拡張子は問わない。
+
+| CSV | TSV | 処理と戻り値 |
+|---|---|---|
+| `(reduce-csv f init path)` | `(reduce-tsv f init path)` | 入力順に `(f acc row)` を呼び、最終値を返す。空ファイルなら初期値を返す。 |
+| `(map-csv f input output)` | `(map-tsv f input output)` | 各レコードの `(f row)` を書き、出力件数を返す。 |
+| `(filter-csv pred input output)` | `(filter-tsv pred input output)` | `(pred row)` が真のレコードを同じ形式で書き直し、出力件数を返す。 |
+| `(generate-csv f count output)` | `(generate-tsv f count output)` | 0 から指定件数未満までの整数について `(f i)` を書き、出力件数を返す。件数は非負整数。 |
+
+入力は UTF-8 で、先頭の BOM は 1 個読み飛ばす。改行は LF または CRLF。最終レコードの改行は省略できる。ヘッダーも含め、各レコードを文字列のベクターで渡す。先頭のゼロ、空白、末尾の空セルを保持する。列数は可変で、空行は `[""]` になる。
+
+- CSV はカンマ区切り。二重引用符で囲んだセルではカンマや改行をデータとして扱い、連続した二重引用符 2 個を 1 個に戻す。引用符の閉じ忘れや不正な位置の引用符はエラーになる。
+- TSV はタブ区切り。引用符とバックスラッシュは通常の文字として扱う。出力セルにタブ、CR、LF が含まれるとエラーになる。
+
+変換・生成では空でないベクターを返す。各セルには文字列、有限の数値、真偽値、`nil`（空セル）を使える。NUL は扱えない。出力は各レコードの末尾に LF を付け、CSV の引用符は必要に応じて付け直す。出力件数が 0 なら空ファイルになる。
+
+入力が存在しない場合や変換に失敗した場合は例外になる。変換エラーには 1 始まりの入力レコード番号が付く。引用符内の改行は数えず、生成時は出力レコード番号を使う。コールバックが投げた値はそのまま伝播する。
+
+[JSON Lines](#json-lines-のストリーミング) と同じく、全件の処理後に通常ファイルを置き換える。入力と同じパスも指定できる。置換前の失敗やキャンセルでは既存のファイルを保持する。コールバック自身の副作用は残る。出力相当の一時ディスク容量が必要で、メモリ使用量は最大レコード、集計値、コールバックが保持するデータに依存する。ローカルタスクが並行する場合や集計値にクロージャが含まれ得る場合の JIT の扱いも JSON Lines と同じ。
+
+```lisp
+(generate-csv (lambda (i) [i "item"]) 100000 "rows.csv")
+(filter-csv (lambda (row) (= (mod (string->number (nth row 0)) 2) 0))
+            "rows.csv" "even.csv")
+(reduce-csv (lambda (n row) (+ n 1)) 0 "even.csv")
+(map-tsv (lambda (row) [(nth row 0)]) "rows.tsv" "ids.tsv")
+```
+
 ## JIT / AOT
 - `defun` された関数は interpreter path と JIT path の両方を持ち得る
 - JIT 実行では boxed runtime value ABI を使って interpreter の `Value` と相互変換する

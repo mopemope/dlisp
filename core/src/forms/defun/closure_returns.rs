@@ -1,6 +1,7 @@
 use super::is_codegen_special_form;
 use crate::ast::Value;
 use crate::environment::Environment;
+use dlisp_runtime::records::Operation;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -699,6 +700,7 @@ impl Analysis<'_> {
                 // A known function can also have builtin return rules below.
                 // Both consumers must see the same argument values and effects.
                 let arguments = signature.map(|_| self.arguments(args, bindings));
+                let stream = crate::forms::records::stream_operation(op);
                 let mut result = match op.as_str() {
                     "lambda"
                         if self.candidates.is_none()
@@ -856,23 +858,24 @@ impl Analysis<'_> {
                         }
                         Sources::new()
                     }
-                    "apply"
-                    | "sort-by"
-                    | "map-indexed"
-                    | "map-keys"
-                    | "map-vals"
-                    | "update"
-                    | "map"
-                    | "filter"
-                    | "reduce"
-                    | "find"
-                    | "some"
-                    | "every"
-                    | "for-each"
-                    | "reduce-json-lines"
-                    | "map-json-lines"
-                    | "filter-json-lines"
-                    | "generate-json-lines" => {
+                    name if stream.is_some()
+                        || matches!(
+                            name,
+                            "apply"
+                                | "sort-by"
+                                | "map-indexed"
+                                | "map-keys"
+                                | "map-vals"
+                                | "update"
+                                | "map"
+                                | "filter"
+                                | "reduce"
+                                | "find"
+                                | "some"
+                                | "every"
+                                | "for-each"
+                        ) =>
+                    {
                         let mut inputs = self.arguments(args, bindings);
                         let index = if op == "update" { 2 } else { 0 };
                         if inputs.len() <= index {
@@ -881,15 +884,13 @@ impl Analysis<'_> {
                         let callback = inputs.remove(index);
                         // File records and generated indices contain no closures.
                         // Only the reducer also receives the initial Lisp value.
-                        match op.as_str() {
-                            "reduce-json-lines" => {
+                        match stream {
+                            Some(Operation::Reduce) => {
                                 inputs.truncate(1);
                                 inputs.push(ClosureInfo::default());
                             }
-                            "map-json-lines" | "filter-json-lines" | "generate-json-lines" => {
-                                inputs = vec![ClosureInfo::default()];
-                            }
-                            _ => {}
+                            Some(_) => inputs = vec![ClosureInfo::default()],
+                            None => {}
                         }
                         // The output can retain keys, values or callback arguments.
                         let mut result: Sources =
@@ -922,16 +923,15 @@ impl Analysis<'_> {
                             self.thrown.extend(inputs.iter().flat_map(|arg| &arg.value));
                             callback.callback_result
                         };
-                        if op == "reduce-json-lines" {
+                        if let Some(operation) = stream {
+                            if operation != Operation::Reduce {
+                                return Sources::new();
+                            }
                             self.stream_accumulators.extend(&result);
                             self.stream_accumulators.extend(&mapped);
                         }
                         match op.as_str() {
-                            "every"
-                            | "for-each"
-                            | "map-json-lines"
-                            | "filter-json-lines"
-                            | "generate-json-lines" => Sources::new(),
+                            "every" | "for-each" => Sources::new(),
                             "filter" | "find" | "sort-by" => result,
                             _ => {
                                 result.extend(mapped);

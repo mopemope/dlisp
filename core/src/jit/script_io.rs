@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[derive(Clone, Default)]
 struct Dependencies {
-    streams_json: bool,
+    streams_records: bool,
     // Effects propagate to callers, but bindings belong to the callee's scope.
     builtins: HashSet<&'static str>,
     direct_builtins: HashSet<&'static str>,
@@ -23,7 +23,7 @@ impl Dependencies {
         // Only blocking effects are transitive. Function names must be
         // resolved in the lexical environment of each direct caller.
         self.builtins.extend(&nested.builtins);
-        self.streams_json |= nested.streams_json;
+        self.streams_records |= nested.streams_records;
     }
 }
 
@@ -73,7 +73,7 @@ impl ScriptIoBindings {
             let mut changed = false;
             for (name, symbols, _) in &functions {
                 let mut used = Dependencies {
-                    streams_json: symbols.streams_json,
+                    streams_records: symbols.streams_records,
                     ..Dependencies::default()
                 };
                 let prefix = crate::forms::modules::INTERNAL_PREFIX;
@@ -95,7 +95,7 @@ impl ScriptIoBindings {
                     }
                 }
                 let (_, previous) = dependencies.get_mut(name).unwrap();
-                if used.streams_json != previous.streams_json
+                if used.streams_records != previous.streams_records
                     || used.builtins.len() > previous.builtins.len()
                     || used.direct_builtins.len() > previous.direct_builtins.len()
                     || used.functions.len() > previous.functions.len()
@@ -162,7 +162,7 @@ impl ScriptIoBindings {
         let Some(used) = registry.get(&code) else {
             return Some(Fallback::LocalTasks);
         };
-        if used.streams_json {
+        if used.streams_records {
             return Some(Fallback::LocalTasks);
         }
         // A native callback can be passed by the caller instead of being

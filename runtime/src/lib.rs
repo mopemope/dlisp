@@ -27,6 +27,7 @@ pub mod net;
 pub mod os;
 pub mod predicates;
 pub mod print;
+pub mod records;
 pub mod strings;
 pub mod sys;
 pub mod task;
@@ -124,6 +125,10 @@ pub use predicates::{
     dlisp_string_p, dlisp_symbol_p, dlisp_type_of, dlisp_vector_p,
 };
 pub use print::dlisp_print;
+pub use records::{
+    dlisp_filter_csv, dlisp_filter_tsv, dlisp_generate_csv, dlisp_generate_tsv, dlisp_map_csv,
+    dlisp_map_tsv, dlisp_reduce_csv, dlisp_reduce_tsv,
+};
 pub use strings::{
     dlisp_char_at, dlisp_number_to_string, dlisp_str, dlisp_string_append, dlisp_string_contains,
     dlisp_string_ends_with, dlisp_string_index_of, dlisp_string_length, dlisp_string_lower,

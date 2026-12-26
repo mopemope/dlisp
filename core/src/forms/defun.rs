@@ -12,6 +12,9 @@ mod closure_returns;
 pub(crate) use closure_returns::ClosureReturnRegistry;
 
 pub(crate) fn is_codegen_special_form(name: &str) -> bool {
+    if crate::forms::records::stream_operation(name).is_some() {
+        return true;
+    }
     matches!(
         name,
         "if" | "let"
@@ -44,10 +47,6 @@ pub(crate) fn is_codegen_special_form(name: &str) -> bool {
             | "map-vals"
             | "filter"
             | "reduce"
-            | "reduce-json-lines"
-            | "map-json-lines"
-            | "filter-json-lines"
-            | "generate-json-lines"
             | "some"
             | "every"
             | "find"
