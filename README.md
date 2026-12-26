@@ -577,7 +577,7 @@ systemctl --user enable --now "dlisp-revalidate@${TEST_MACHINE_ID:?}.timer"
 
 #### 定期再検証の失敗通知
 
-制御機で `revalidate` が失敗すると、機体、ボリューム、実行 ID、失敗段階、例外の種類、終了コードを含む JSON を標準エラーに出します。さらに `lab.json` に `"failure_hook": "/opt/lab/notify"` を追加すると、指定した実行ファイルの標準入力に同じ JSON を 1 回渡します。信頼できる絶対パスを指定してください。手動の `run`、合格、見送りでは通知しません。通知処理は 10 秒で打ち切り、失敗しても元の試験の終了結果を保持します。
+制御機で `revalidate` が失敗すると、機体、ボリューム、実行 ID、失敗段階、例外の種類、終了コードを含む JSON を標準エラーに出します。さらに `lab.json` に `"failure_hook": "/opt/lab/notify"` を追加すると、指定した実行ファイルの標準入力に同じ JSON を 1 回渡します。信頼できる絶対パスを指定してください。手動の `run`、合格、見送りでは失敗通知を送りません。通知処理は 10 秒で打ち切り、失敗しても元の試験の終了結果を保持します。
 
 デスクトップ通知が使える制御機でのフック例です。
 
@@ -590,6 +590,40 @@ subprocess.run(["notify-send", "dlisp 再検証失敗",
 ```
 
 同梱の systemd サービスでは、タイムアウトやシグナルなどで試験プロセスが異常終了した場合も `ExecStopPost` が通知します。その場合の段階は `systemd`、実行 ID は未確定です。既存のサービスを更新したらユニットを再配置して `daemon-reload` を行ってください。制御機自体の停止、設定ファイルを読み取れない場合、通知先の障害時には配信できません。
+
+#### 再検証期限の事前通知
+
+制御機の `lab.json` に `"remind_days": 3` を追加すると、期限まで残り 3 日以内に入った最初の `revalidate` で事前通知します。1〜3650 日の整数を指定できます。未設定なら事前通知は無効です。制御機と試験機を同じ版に更新し、通知期間内に少なくとも一度は判定が走るよう、タイマーの実行間隔と時間帯を設定してください。
+
+試験機が登録済みの周期と合格時刻から返した期限を使います。電源操作は行わず、`revalidation_due_soon` イベントを標準エラーと、指定した場合は `reminder_hook` の標準入力に JSON で出します。UTC の期限 `deadline`、残り秒数 `remaining_seconds`、機体・ボリューム・装置・実行 ID を含みます。期限に達した後は通常の再検証に進みます。失敗専用の `failure_hook` に事前通知は送りません。
+
+同じ制御機の履歴 DB で、機体・ボリューム・装置・期限ごとに通知経路別の送信結果を管理します。送信済みの経路は省き、失敗した経路は期限前の次の判定で再試行します。送信中に制御機が停止した場合は 5 分後から再試行できるため、配信直後の中断では通知が重複する場合があります。履歴 JSON の `reminders` でその回の送信結果を確認できます。
+
+#### Slack とメールへの通知
+
+制御機の `lab.json` に必要な通知先だけを追加してください。次は期限の 3 日前から事前通知し、失敗通知も両方に送る設定例です。
+
+```json
+{
+  "remind_days": 3,
+  "slack": {
+    "webhook_file": "/home/lab/.config/dlisp/slack-webhook"
+  },
+  "email": {
+    "host": "smtp.example.org",
+    "port": 465,
+    "from": "lab@example.org",
+    "to": "ops@example.org",
+    "username": "lab@example.org",
+    "password_file": "/home/lab/.config/dlisp/smtp-password"
+  }
+}
+```
+
+- Slack は [Incoming Webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) の HTTPS URL を使います。対応ホストは `hooks.slack.com` と `hooks.slack-gov.com` です。
+- メールは接続時から TLS を使う SMTP（既定 465 番）で 1 宛先に送ります。認証不要のサーバーでは `username` と `password_file` を両方省略します。
+- URL とパスワードは各ファイルに 1 行で保存します。制御ユーザー所有の非公開の通常ファイル（例 `0600`）を絶対パスで指定します。シンボリックリンクは使えません。
+- 制御機に `scripts/power-notify.py` も配置してください。各送信は 10 秒で打ち切り、ほかの通知経路は引き続き試します。通知先の障害で試験結果は変更しません。
 
 #### 電源断試験の履歴
 

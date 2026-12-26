@@ -55,6 +55,26 @@ class LabTests(unittest.TestCase):
                         lab.main()
         run.assert_not_called()
 
+    @patch.object(lab.time, "time", return_value=100)
+    @patch.object(lab.sp, "run")
+    def test_remote_deadline_range_and_legacy_agent(self, execute, clock):
+        config = dict(checkout="/work", host="test", machine="dedicated", volume="test",
+                      run="run", _days=1)
+        response = dict(phase="due", token=self.request[-1], run="run", boot=str(lab.uuid.uuid4()),
+                        device="drive", due=False)
+        execute.return_value.stdout = lab.json.dumps(response)
+        self.assertFalse(lab.remote(config, "due", self.request))
+        self.assertNotIn("_deadline", config)
+        config["remind_days"] = 1
+        for deadline in (None, 101, 86500):
+            execute.return_value.stdout = lab.json.dumps(dict(response, deadline=deadline))
+            self.assertFalse(lab.remote(config, "due", self.request))
+            self.assertEqual(config["_deadline"], deadline)
+        for deadline in (100, 86501, "500", True):
+            execute.return_value.stdout = lab.json.dumps(dict(response, deadline=deadline))
+            with self.assertRaisesRegex(RuntimeError, "invalid revalidation deadline"):
+                lab.remote(config, "due", self.request)
+
     @patch.object(lab.sp, "run")
     def test_prior_acknowledgement_cannot_trigger_cycle(self, execute):
         execute.return_value.stdout = lab.json.dumps(
@@ -241,7 +261,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_second_controller_cannot_override_newer_verification(self):
         args = [[*lab.CASES[0], "1" * 32], self.run_id, "boot", 2_000_000, 7]
-        self.assertEqual(lab.recorded_case(self.machine, "test", "due", *args), ("drive", True))
+        self.assertEqual(lab.recorded_case(self.machine, "test", "due", *args), ("drive", True, None))
         for index in range(len(lab.CASES)):
             self.step("write", index)
             self.step("verify", index, "after")
@@ -270,6 +290,9 @@ class RegistryTests(unittest.TestCase):
             return lab.recorded_case(self.machine, "test", "due", [*lab.CASES[0], "1" * 32],
                                      self.run_id, "before", now, days)[1]
         self.assertFalse(check(2_086_399, 1))
+        self.assertEqual(lab.recorded_case(self.machine, "test", "due", [*lab.CASES[0], "1" * 32],
+                                           self.run_id, "before", 2_086_399, 30),
+                         ("drive", False, 2_086_400))
         self.assertTrue(check(2_086_400, 30))  # extension needs a new pass
         self.assertEqual(self.state()["trusted"], {"other": "spare"})
         self.assertTrue(check(2_086_401, 30))
@@ -387,6 +410,119 @@ class ControllerHistoryTests(unittest.TestCase):
             self.invoke("revalidate", "--window", "03:00-04:30")
         self.assertEqual([c.args[1] for c in lab.power.call_args_list], ["check"])
         self.assertEqual(self.reports()[0]["status"], "failed")
+
+    def reminders(self, **settings):
+        config = lab.json.loads(self.config.read_text())
+        config.update(remind_days=2, reminder_hook="/lab/remind", failure_hook="/lab/fail")
+        config.update(settings)
+        self.config.write_text(lab.json.dumps(config))
+
+        def check(config, phase, request):
+            self.assertEqual(phase, "due")
+            config.update(_deadline=self.deadline, _device="drive")
+            return False
+
+        lab.remote.side_effect = check
+        self.deadline = 2_000_000
+
+    @patch.object(lab.sys, "stderr", new_callable=io.StringIO)
+    @patch.object(lab.sp, "run")
+    def test_reminder_window_deduplication_and_renewal(self, hook, stderr):
+        self.reminders()
+        with patch.object(lab.time, "time") as clock:
+            clock.return_value = self.deadline - 2 * 86400 - 1
+            self.invoke("revalidate")
+            hook.assert_not_called()
+            clock.return_value += 1
+            self.invoke("revalidate")
+            self.invoke("revalidate")
+            hook.assert_called_once()
+            self.assertEqual(hook.call_args.args, (["/lab/remind"],))
+            event = lab.json.loads(hook.call_args.kwargs["input"])
+            self.assertEqual(event["event"], "revalidation_due_soon")
+            self.assertEqual(event["remaining_seconds"], 2 * 86400)
+            self.assertEqual(event["deadline"], "1970-01-24T03:33:20Z")
+            self.deadline += 86400
+            clock.return_value = self.deadline - 1
+            self.invoke("revalidate")
+            clock.return_value += 1
+            self.invoke("revalidate")
+            self.deadline = None
+            self.invoke("revalidate")
+        self.assertEqual(hook.call_count, 2)
+        self.assertEqual(len(self.reports("--status", "skipped")), 6)
+        lab.power.assert_not_called()
+
+    @patch.object(lab.sys, "stderr", new_callable=io.StringIO)
+    @patch.object(lab.time, "time", return_value=1_999_999)
+    @patch.object(lab.sp, "run", side_effect=[TimeoutError(), None])
+    def test_retry_only_failed_reminder(self, hook, clock, stderr):
+        self.reminders()
+        for _ in range(3):
+            self.invoke("revalidate")
+        self.assertEqual(hook.call_count, 2)
+        self.assertEqual([r["reminders"] for r in reversed(self.reports())],
+                         [{"log": "sent", "reminder_hook": "failed"}, {"reminder_hook": "sent"}, {}])
+        lab.power.assert_not_called()
+
+    @patch.object(lab.sys, "stderr", new_callable=io.StringIO)
+    @patch.object(lab.time, "time", return_value=1_999_999)
+    @patch.object(lab.sp, "run")
+    def test_transport_failure_isolated_and_retried_without_duplicate_mail(self, send, clock, stderr):
+        self.reminders(slack={"webhook_file": "/private/url"}, email={"host": "mail.example.org"})
+        send.side_effect = [None, sp.TimeoutExpired("private", 10), None, None]
+        self.invoke("revalidate")
+        self.invoke("revalidate")
+        calls = send.call_args_list
+        self.assertEqual(calls[0].args[0], ["/lab/remind"])
+        self.assertEqual([lab.json.loads(c.kwargs["input"])[0] for c in calls[1:]],
+                         ["slack", "email", "slack"])
+        lab.remote.side_effect = RuntimeError("offline")
+        send.side_effect = None
+        with self.assertRaisesRegex(RuntimeError, "offline"):
+            self.invoke("revalidate")
+        self.assertEqual(send.call_args_list[-3].args[0], ["/lab/fail"])
+        for c in send.call_args_list[-2:]:
+            self.assertEqual(lab.json.loads(c.kwargs["input"])[2]["event"], "revalidation_failed")
+            self.assertEqual(c.kwargs["timeout"], 10)
+        self.assertNotIn("private", stderr.getvalue() + str(self.reports()))
+        lab.power.assert_not_called()
+
+    @patch.object(lab.time, "time", return_value=1_999_999)
+    @patch.object(lab.sp, "run")
+    def test_reminder_log_failure_is_retried_independently(self, hook, clock):
+        self.reminders()
+        with patch.object(lab.sys, "stderr") as stream:
+            stream.write.side_effect = BrokenPipeError()
+            self.invoke("revalidate")
+        self.assertEqual(self.reports()[0]["reminders"]["log"], "failed")
+        with patch.object(lab.sys, "stderr", io.StringIO()) as stream:
+            self.invoke("revalidate")
+            self.assertIn("revalidation_due_soon", stream.getvalue())
+        hook.assert_called_once()
+
+    @patch.object(lab.sys, "stderr", new_callable=io.StringIO)
+    @patch.object(lab.sp, "run")
+    def test_deadline_crossed_during_database_claim(self, send, stderr):
+        self.reminders()
+        config = dict(lab.json.loads(self.config.read_text()), _deadline=100, _device="drive")
+        claim = lab.claim
+        with lab.history_db() as db, patch.object(lab.time, "time", return_value=99) as clock:
+            def slow_claim(db, key, now):
+                result = claim(db, key, now)
+                if key[-1] == "reminder_hook":
+                    clock.return_value = 100
+                return result
+            with patch.object(lab, "claim", side_effect=slow_claim):
+                lab.deliver(config, {}, "reminder", db)
+        send.assert_not_called()
+
+    def test_claim_recovers_after_interruption(self):
+        with lab.history_db() as db:
+            key = (self.machine, "test", "drive", 1000, "email")
+            self.assertTrue(lab.claim(db, key, 1))
+            self.assertFalse(lab.claim(db, key, 300))
+            self.assertTrue(lab.claim(db, key, 301))
 
     def set_hook(self):
         config = lab.json.loads(self.config.read_text())

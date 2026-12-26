@@ -219,7 +219,10 @@ def recorded_case(machine, volume, phase, request, run, boot, now, days=None, ma
             if eligible and needed:
                 expired[volume] = trusted.pop(volume)
                 save_registry(REGISTRY, registry)
-            return device, needed
+            deadline = None
+            if eligible and not needed and volume not in expired:
+                deadline = registry["verified_at"][volume] + period * 86400
+            return device, needed, deadline
         index = CASES.index((mode, operation))
         if phase == "write" and index == 0:
             if days is not None and not manual:
@@ -251,7 +254,7 @@ def recorded_case(machine, volume, phase, request, run, boot, now, days=None, ma
                 if index + 1 < len(CASES):
                     pending[volume] = dict(run=run, device=device, index=index + 1)
                     save_registry(REGISTRY, registry)
-                    return device, None
+                    return device, None, None
                 del pending[volume]
                 trusted[volume] = device
                 registry.setdefault("verified_at", {})[volume] = now
@@ -268,7 +271,7 @@ def recorded_case(machine, volume, phase, request, run, boot, now, days=None, ma
                     except OSError as error:
                         raise RuntimeError("registry state uncertain after rollback failure") from error
                     raise
-        return device, None
+        return device, None, None
     finally:
         os.close(fd)
 
@@ -277,10 +280,11 @@ def remote(config, phase, request, previous=None):
     # Only the lab agent runs on the test machine. Power control stays local.
     command = shlex.join(["python3", str(Path(config["checkout"]) / "scripts/lab-power-loss.py"),
                           "agent"])
+    now = int(time.time())
     result = sp.run(["ssh", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
                      "-oConnectTimeout=5", "--", config["host"], command],
                     input=json.dumps([config["machine"], config["volume"], phase, request,
-                                      previous, config["run"], int(time.time()), config.get("_days"),
+                                      previous, config["run"], now, config.get("_days"),
                                       config.get("_manual", False)]),
                     text=True, stdout=sp.PIPE, timeout=150 if phase == "write" else 15, check=True)
     response = json.loads(result.stdout)
@@ -293,6 +297,12 @@ def remote(config, phase, request, previous=None):
             "test storage changed")
     if phase == "due":
         require(type(response["due"]) is bool, "missing revalidation decision")
+        if not response["due"] and "remind_days" in config:
+            deadline = response["deadline"]
+            if deadline is not None:
+                require(type(deadline) is int and now < deadline <= now + config["_days"] * 86400,
+                        "invalid revalidation deadline")
+            config["_deadline"] = deadline
         return response["due"]
     return boot
 
@@ -375,6 +385,9 @@ def history_db(*, readonly=False):
                 id TEXT PRIMARY KEY, machine TEXT NOT NULL, volume TEXT NOT NULL,
                 status TEXT NOT NULL, report TEXT NOT NULL)""")
             db.execute("CREATE INDEX IF NOT EXISTS target ON runs(machine, volume)")
+            db.execute("""CREATE TABLE IF NOT EXISTS reminders (
+                machine TEXT, volume TEXT, device TEXT, deadline INTEGER, channel TEXT,
+                retry_at INTEGER, PRIMARY KEY(machine, volume, device, deadline, channel))""")
         yield db
     finally:
         db.close()
@@ -484,15 +497,77 @@ def notify_failure(config, error, *, phase="setup", exit_code=None):
     event = dict(event="revalidation_failed", at=timestamp(), machine=config.get("machine"),
                  volume=config.get("volume"), run=config.get("run"), phase=phase,
                  error=error, exit_code=exit_code)
+    deliver(config, event, "failure")
+
+
+def claim(db, key, now):
+    # An interrupted delivery can be retried. Do not hold a database lock
+    # during a network call or block progress records for other machines.
+    with db:
+        return db.execute("""INSERT INTO reminders VALUES (?,?,?,?,?,?)
+            ON CONFLICT(machine, volume, device, deadline, channel)
+            DO UPDATE SET retry_at=excluded.retry_at
+            WHERE retry_at <= ?""", (*key, now + 300, now)).rowcount == 1
+
+
+def deliver(config, event, kind, db=None):
     payload = json.dumps(event)
-    log_alert(payload)
-    if hook := config.get("failure_hook"):
+    hook = kind + "_hook"
+    channels = ["log"]
+    if config.get(hook):
+        channels.append(hook)
+    channels.extend(name for name in ("slack", "email") if name in config)
+    results = {}
+    for channel in channels:
+        if db is not None:
+            key = (config["machine"], config["volume"], config["_device"],
+                   config["_deadline"], channel)
+            now = int(time.time())
+            if now >= config["_deadline"] or not claim(db, key, now):
+                continue
+            # Claiming can wait on a database writer or a durability barrier.
+            if int(time.time()) >= config["_deadline"]:
+                break
         try:
-            require(Path(hook).is_absolute(), "use an absolute failure_hook")
-            sp.run([hook], input=payload + "\n", text=True, check=True, timeout=10,
-                   stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+            if channel == "log":
+                print(payload, file=sys.stderr, flush=True)
+            else:
+                if channel == hook:
+                    path = config[channel]
+                    require(Path(path).is_absolute(), "use an absolute hook path")
+                    command, data = [path], payload
+                else:
+                    command = [sys.executable, "-I", str(ROOT / "scripts/power-notify.py")]
+                    data = json.dumps([channel, config[channel], event])
+                sp.run(command, input=data + "\n", text=True, check=True, timeout=10,
+                       stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+            results[channel] = "sent"
         except Exception as exc:
-            log_alert("failure hook failed:", type(exc).__name__)
+            log_alert(channel.replace("_", " "), "failed:", type(exc).__name__)
+            results[channel] = "failed"
+        if db is not None:
+            retry = None if results[channel] == "sent" else 0
+            with db:
+                db.execute("""UPDATE reminders SET retry_at=? WHERE machine=? AND volume=?
+                    AND device=? AND deadline=? AND channel=? AND retry_at=?""",
+                           (retry, *key, now + 300))
+    return results
+
+
+def remind(config, db):
+    deadline = config.get("_deadline")
+    if deadline is None:
+        return {}
+    days = config["remind_days"]
+    require(type(days) is int and 1 <= days <= 3650, "invalid remind_days")
+    remaining = deadline - int(time.time())
+    if not 0 < remaining <= days * 86400:
+        return {}
+    event = dict(event="revalidation_due_soon", at=timestamp(), machine=config["machine"],
+                 volume=config["volume"], device=config["_device"], run=config["run"],
+                 deadline=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(deadline)),
+                 remaining_seconds=remaining)
+    return deliver(config, event, "reminder", db)
 
 
 def controlled_suite(action, config):
@@ -530,7 +605,7 @@ def controlled_suite(action, config):
                     print("skipped: outside power window")
                     return
                 if not remote(config, "due", [*CASES[0], secrets.token_hex(16)]):
-                    record("due", "skipped")
+                    record("due", "skipped", reminders=remind(config, db))
                     print("skipped: not due or not trusted")
                     return
             for mode, operation in CASES:
@@ -590,15 +665,16 @@ def main():
         boot = target_boot(machine, volume)
         if phase == "verify":
             require(previous == boot, "unexpected reboot")
-        device, decision = recorded_case(machine, volume, phase, request, run_id, boot, now, days, manual)
+        device, decision, deadline = recorded_case(machine, volume, phase, request, run_id, boot, now, days, manual)
         print(json.dumps({"boot": boot, "phase": phase, "token": request[-1],
-                          "run": run_id, "device": device, "due": decision}))
+                          "run": run_id, "device": device, "due": decision, "deadline": deadline}))
         return
     if args.action in ("run", "revalidate"):
         with args.config.open() as source:
             config = json.load(source)
             config.pop("run", None)
             config.pop("_device", None)
+            config.pop("_deadline", None)
             config["_phase"] = "setup"
             try:
                 require(re.fullmatch("[0-9a-f]{32}", args.arm) and args.arm == config.get("machine")
