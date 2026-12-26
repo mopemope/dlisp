@@ -1,3 +1,5 @@
+pub mod stream;
+mod stream_ffi;
 use crate::errors::{gc_string, raise_message};
 use crate::http_cancel::{CANCELLED, NativeLoop};
 use crate::lists::{collect_sequence, list_to_vec};
@@ -13,7 +15,6 @@ use serde_json::{Number, Value};
 use std::ffi::{CStr, c_void};
 use std::fmt;
 use std::ptr;
-
 const MAX_NESTING: usize = 128;
 
 pub fn check_nesting(depth: usize) -> Result<(), String> {
@@ -120,6 +121,50 @@ impl<'de> Deserialize<'de> for ObjectEntries<'de> {
 
 pub fn stringify(value: &Value) -> Result<String, String> {
     serde_json::to_string(value).map_err(|error| error.to_string())
+}
+
+/// # Safety
+/// All arguments must be valid DLisp values on a registered GC thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_reduce_json_lines(
+    function: *mut DlispValue,
+    init: *mut DlispValue,
+    path: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe { stream_ffi::run(stream::Operation::Reduce, function, init, path) }
+}
+
+/// # Safety
+/// All arguments must be valid DLisp values on a registered GC thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_map_json_lines(
+    function: *mut DlispValue,
+    input: *mut DlispValue,
+    path: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe { stream_ffi::run(stream::Operation::Map, function, input, path) }
+}
+
+/// # Safety
+/// All arguments must be valid DLisp values on a registered GC thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_filter_json_lines(
+    function: *mut DlispValue,
+    input: *mut DlispValue,
+    path: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe { stream_ffi::run(stream::Operation::Filter, function, input, path) }
+}
+
+/// # Safety
+/// All arguments must be valid DLisp values on a registered GC thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_generate_json_lines(
+    function: *mut DlispValue,
+    count: *mut DlispValue,
+    path: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe { stream_ffi::run(stream::Operation::Generate, function, count, path) }
 }
 
 /// # Safety

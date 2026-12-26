@@ -28,7 +28,7 @@ impl Stage {
     }
 }
 
-struct Prepared {
+pub(crate) struct Prepared {
     stage: Stage,
     destination: PathBuf,
     #[cfg(unix)]
@@ -39,102 +39,126 @@ pub(super) fn error(e: std::io::Error) -> String {
     format!("write-file error: {e}")
 }
 
-fn prepare(path: String, content: String) -> Result<Prepared, String> {
-    // Resolve relative paths once. Normalizing components would turn
-    // "file/." (a directory lookup) into "file" (a valid replacement).
-    let mut destination = PathBuf::from(path);
-    if !destination.is_absolute() {
-        destination = std::env::current_dir().map_err(error)?.join(destination);
-    }
-    let parent = destination
-        .parent()
-        .ok_or("write-file error: missing directory")?;
-    // Pin the directory used for both the rename and its durability barrier.
-    #[cfg(unix)]
-    let parent_dir = {
-        use std::os::unix::fs::OpenOptionsExt;
-        fs::File::options()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY)
-            .open(parent)
-            .map_err(error)?
-    };
-    prepare_at(
-        destination,
-        content,
-        #[cfg(unix)]
-        parent_dir,
-    )
+/// A private staged file. Only a successfully finished writer can publish.
+pub(crate) struct Writer {
+    prepared: Prepared,
+    existing: Option<fs::Metadata>,
 }
 
-fn prepare_at(
-    destination: PathBuf,
-    content: String,
-    #[cfg(unix)] parent_dir: fs::File,
-) -> Result<Prepared, String> {
-    #[cfg(unix)]
-    let parent = &parent_dir;
-    #[cfg(unix)]
-    let existing = stage::existing(parent, &destination)?;
-    #[cfg(not(unix))]
-    let parent = destination.parent().unwrap();
-    #[cfg(not(unix))]
-    let existing = match fs::symlink_metadata(&destination) {
-        Ok(info) if info.is_file() => Some(
-            fs::File::options()
-                .write(true)
-                .open(&destination)
-                .and_then(|f| f.metadata())
-                .map_err(error)?,
-        ),
-        Ok(_) => return Err("write-file error: expected regular file".into()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(error(e)),
-    };
-
-    http_cancel::check()?;
-    #[cfg(unix)]
-    let mut stage = Stage::new(parent, destination.parent().unwrap())?;
-    #[cfg(not(unix))]
-    let mut stage = Stage::new(parent)?;
-    let file = &mut stage.file;
-    for block in content.as_bytes().chunks(super::BLOCK) {
-        http_cancel::check()?;
-        file.write_all(block).map_err(error)?;
-    }
-    if let Some(info) = existing {
+impl Writer {
+    pub(crate) fn open(path: String) -> Result<Self, String> {
+        // Resolve relative paths once. Normalizing components would turn
+        // "file/." (a directory lookup) into "file" (a valid replacement).
+        let mut destination = PathBuf::from(path);
+        if !destination.is_absolute() {
+            destination = std::env::current_dir().map_err(error)?.join(destination);
+        }
+        let parent = destination
+            .parent()
+            .ok_or("write-file error: missing directory")?;
+        // Pin the directory used for both the rename and its durability barrier.
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::{MetadataExt, PermissionsExt};
-            let target = &*file;
-            let temp = target.metadata().map_err(error)?;
-            if temp.uid() != info.uid() || temp.gid() != info.gid() {
-                std::os::unix::fs::fchown(target, Some(info.uid()), Some(info.gid()))
+        let parent_dir = {
+            use std::os::unix::fs::OpenOptionsExt;
+            fs::File::options()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY)
+                .open(parent)
+                .map_err(error)?
+        };
+        Self::open_at(
+            destination,
+            #[cfg(unix)]
+            parent_dir,
+        )
+    }
+
+    fn open_at(destination: PathBuf, #[cfg(unix)] parent_dir: fs::File) -> Result<Self, String> {
+        #[cfg(unix)]
+        let parent = &parent_dir;
+        #[cfg(unix)]
+        let existing = stage::existing(parent, &destination)?;
+        #[cfg(not(unix))]
+        let parent = destination.parent().unwrap();
+        #[cfg(not(unix))]
+        let existing = match fs::symlink_metadata(&destination) {
+            Ok(info) if info.is_file() => Some(
+                fs::File::options()
+                    .write(true)
+                    .open(&destination)
+                    .and_then(|f| f.metadata())
+                    .map_err(error)?,
+            ),
+            Ok(_) => return Err("write-file error: expected regular file".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(error(e)),
+        };
+
+        http_cancel::check()?;
+        #[cfg(unix)]
+        let stage = Stage::new(parent, destination.parent().unwrap())?;
+        #[cfg(not(unix))]
+        let stage = Stage::new(parent)?;
+        Ok(Self {
+            prepared: Prepared {
+                stage,
+                destination,
+                #[cfg(unix)]
+                parent: parent_dir,
+            },
+            existing,
+        })
+    }
+
+    pub(crate) fn append(&mut self, bytes: &[u8]) -> Result<(), String> {
+        for block in bytes.chunks(super::BLOCK) {
+            http_cancel::check()?;
+            self.prepared.stage.file.write_all(block).map_err(error)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(mut self) -> Result<Prepared, String> {
+        let file = &mut self.prepared.stage.file;
+        let existing = self.existing;
+        if let Some(info) = existing {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                let target = &*file;
+                let temp = target.metadata().map_err(error)?;
+                if temp.uid() != info.uid() || temp.gid() != info.gid() {
+                    std::os::unix::fs::fchown(target, Some(info.uid()), Some(info.gid()))
+                        .map_err(error)?;
+                }
+                target
+                    .set_permissions(fs::Permissions::from_mode(info.mode() & 0o777))
                     .map_err(error)?;
             }
-            target
-                .set_permissions(fs::Permissions::from_mode(info.mode() & 0o777))
-                .map_err(error)?;
+            #[cfg(not(unix))]
+            file.set_permissions(info.permissions()).map_err(error)?;
         }
-        #[cfg(not(unix))]
-        file.set_permissions(info.permissions()).map_err(error)?;
+        file.sync_all().map_err(error)?;
+        // Keep all preparation (including directory locking and linkat) off
+        // the handler. Once renamed, the caller must finish the sync barriers.
+        http_cancel::check()?;
+        #[cfg(target_os = "linux")]
+        self.prepared.stage.finish(
+            &self.prepared.parent,
+            self.prepared.destination.parent().unwrap(),
+        )?;
+        Ok(self.prepared)
     }
-    file.sync_all().map_err(error)?;
-    // Keep all preparation (including directory locking and linkat) off
-    // the handler. Once renamed, the caller must finish the sync barriers.
-    http_cancel::check()?;
-    #[cfg(target_os = "linux")]
-    stage.finish(parent, destination.parent().unwrap())?;
-    Ok(Prepared {
-        stage,
-        destination,
-        #[cfg(unix)]
-        parent: parent_dir,
-    })
+}
+
+fn prepare(path: String, content: String) -> Result<Prepared, String> {
+    let mut writer = Writer::open(path)?;
+    writer.append(content.as_bytes())?;
+    writer.finish()
 }
 
 impl Prepared {
-    fn commit(self) -> Result<(), String> {
+    pub(crate) fn commit(self) -> Result<(), String> {
         // Rename is the commit point. Never report cancellation after it.
         http_cancel::check()?;
         #[cfg(unix)]
@@ -210,7 +234,9 @@ mod tests {
         let pinned = fs::File::open(&link).unwrap();
         fs::remove_file(&link).unwrap();
         symlink(&second, &link).unwrap();
-        let prepared = prepare_at(link.join("target"), "new".into(), pinned).unwrap();
+        let mut writer = Writer::open_at(link.join("target"), pinned).unwrap();
+        writer.append(b"new").unwrap();
+        let prepared = writer.finish().unwrap();
         assert_eq!(fs::read_dir(&first).unwrap().count(), 2);
         assert_eq!(fs::read_dir(&second).unwrap().count(), 2);
         prepared.commit().unwrap();

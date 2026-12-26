@@ -1599,3 +1599,45 @@ async fn agent_apply_fixed_callback_can_store_a_callee_created_closure() {
     .await;
     assert_eq!(value, Value::Integer(9));
 }
+
+#[tokio::test]
+async fn streaming_json_lines_preserve_the_accumulator_and_filter_truthiness() {
+    let dir = std::env::temp_dir().join(format!("dlisp-stream-test-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("rows.jsonl");
+    for compiled in [false, true] {
+        let mut env = default_env();
+        let mut interpreter = Interpreter::new();
+        let def = parse(
+            r#"(defun pipeline (path)
+            (generate-json-lines (lambda (i) i) 5 path)
+            (filter-json-lines (lambda (i) i) path path)
+            (map-json-lines (lambda (x) {"v" x}) path path)
+            (reduce-json-lines (lambda (acc row) (conj acc (get row "v"))) [] path))"#,
+        )
+        .unwrap()
+        .remove(0);
+        interpreter.eval(def, &mut env).await.unwrap();
+        let mut function = env.borrow().get("pipeline").unwrap();
+        let Value::UserFunc { jit_code, .. } = &mut function else {
+            panic!()
+        };
+        assert!(jit_code.is_some());
+        if !compiled {
+            *jit_code = None;
+            env.borrow_mut().set("pipeline".into(), function);
+        }
+        let call = Value::List(vec![
+            Value::Symbol("pipeline".into()),
+            Value::String(path.to_str().unwrap().to_owned()),
+        ]);
+        let result = interpreter.eval(call, &mut env).await.unwrap();
+        assert_eq!(
+            result,
+            parse("[1 2 3 4]").unwrap().remove(0),
+            "compiled={compiled}"
+        );
+    }
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}

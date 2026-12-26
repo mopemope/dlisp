@@ -30,6 +30,7 @@
 
 高階操作（インタプリタ、JIT、AOT 共通）
 - `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`, `map-indexed`, `sort-by`, `update`, `map-keys`, `map-vals`
+- `reduce-json-lines`, `map-json-lines`, `filter-json-lines`, `generate-json-lines` はファイルを 1 行ずつ集計・変換・抽出・生成する。[ストリーミングの仕様](spec.md#json-lines-のストリーミング)と[スコア集計例](example-lisp/stream_json_lines.lisp)を参照
 - 全組み込み関数を JIT / AOT の直接呼び出しと高階操作に利用できる。使用例は[高階操作の仕様](spec.md#コレクションと高階操作)を参照
 
 非同期と例外:

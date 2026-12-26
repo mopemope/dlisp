@@ -234,6 +234,9 @@ impl AOTCompiler {
                 // signature before any body is lowered. Preserve the existing
                 // resolution order for builtins with dedicated lowering.
                 if !crate::codegen::COMPILED_BUILTINS.contains(&name.as_str())
+                    // Special forms take precedence only in call position.
+                    // A same-named function still needs its value ABI.
+                    || crate::forms::defun::is_codegen_special_form(&name)
                     || TRACKED_COMPILED_BUILTINS
                         .iter()
                         .any(|(builtin, _)| *builtin == name)

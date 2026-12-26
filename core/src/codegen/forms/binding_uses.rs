@@ -10,12 +10,30 @@ struct VariableUse {
     captured: bool,
 }
 
+#[derive(Default)]
+struct Uses {
+    variables: HashMap<String, VariableUse>,
+    streams_json: bool,
+}
+
+pub(crate) struct Symbols {
+    pub names: Vec<String>,
+    pub streams_json: bool,
+}
+
 pub(crate) fn free_variables(body: &[Value], args: &[String]) -> Vec<String> {
-    let mut uses = HashMap::new();
+    symbols(body, args).names
+}
+
+pub(crate) fn symbols(body: &[Value], args: &[String]) -> Symbols {
+    let mut uses = Uses::default();
     visit_body(body, &args.iter().cloned().collect(), false, &mut uses);
-    let mut names: Vec<_> = uses.into_keys().collect();
+    let mut names: Vec<_> = uses.variables.into_keys().collect();
     names.sort();
-    names
+    Symbols {
+        names,
+        streams_json: uses.streams_json,
+    }
 }
 
 /// Names from an enclosing scope whose value is both captured and assigned.
@@ -29,9 +47,10 @@ pub(super) fn loop_captures(body: &[Value]) -> HashSet<String> {
 }
 
 fn captured_names(body: &[Value], implicitly_written: bool) -> HashSet<String> {
-    let mut uses = HashMap::new();
+    let mut uses = Uses::default();
     visit_body(body, &HashSet::new(), false, &mut uses);
-    uses.into_iter()
+    uses.variables
+        .into_iter()
         .filter_map(|(name, usage)| {
             ((implicitly_written || usage.written) && usage.captured).then_some(name)
         })
@@ -45,7 +64,7 @@ pub(super) fn mutable_captures(
     sequential: bool,
 ) -> Vec<HashSet<String>> {
     let bound = HashSet::new();
-    let mut uses = HashMap::new();
+    let mut uses = Uses::default();
     visit_body(body, &bound, false, &mut uses);
 
     let mut shared = vec![HashSet::new(); bindings.len()];
@@ -58,7 +77,8 @@ pub(super) fn mutable_captures(
             // A binding shadows every later use of its name. In let*, its
             // own initializer can still use an earlier binding of that name.
             shared.extend(names.into_iter().filter(|name| {
-                uses.remove(name)
+                uses.variables
+                    .remove(name)
                     .is_some_and(|usage| usage.written && usage.captured)
             }));
             if sequential {
@@ -77,26 +97,16 @@ fn add_pattern_names(pattern: &Value, names: &mut impl Extend<String>) {
     }
 }
 
-fn visit_body(
-    body: &[Value],
-    bound: &HashSet<String>,
-    in_lambda: bool,
-    uses: &mut HashMap<String, VariableUse>,
-) {
+fn visit_body(body: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &mut Uses) {
     for expr in body {
         visit_expr(expr, bound, in_lambda, uses);
     }
 }
 
-fn visit_expr(
-    expr: &Value,
-    bound: &HashSet<String>,
-    in_lambda: bool,
-    uses: &mut HashMap<String, VariableUse>,
-) {
+fn visit_expr(expr: &Value, bound: &HashSet<String>, in_lambda: bool, uses: &mut Uses) {
     match expr {
         Value::Symbol(name) if !bound.contains(name) => {
-            uses.entry(name.clone()).or_default().captured |= in_lambda;
+            uses.variables.entry(name.clone()).or_default().captured |= in_lambda;
         }
         Value::List(list) => visit_list(list, bound, in_lambda, uses),
         Value::Vector(items) => visit_body(items, bound, in_lambda, uses),
@@ -110,12 +120,7 @@ fn visit_expr(
     }
 }
 
-fn visit_list(
-    list: &[Value],
-    bound: &HashSet<String>,
-    in_lambda: bool,
-    uses: &mut HashMap<String, VariableUse>,
-) {
+fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &mut Uses) {
     let Some((head, args)) = list.split_first() else {
         return;
     };
@@ -125,6 +130,15 @@ fn visit_list(
     };
     match (op.as_str(), args) {
         ("quote", _) => {}
+        // These special forms can block a local task, even though the
+        // operator itself is not a variable or a replaceable builtin.
+        (
+            "reduce-json-lines" | "map-json-lines" | "filter-json-lines" | "generate-json-lines",
+            _,
+        ) => {
+            uses.streams_json = true;
+            visit_body(args, bound, in_lambda, uses);
+        }
         ("defvar", args) => {
             if let Some(init) = args.get(1) {
                 visit_expr(init, bound, in_lambda, uses);
@@ -187,7 +201,7 @@ fn visit_list(
                 if let Value::Symbol(name) = target
                     && !bound.contains(name)
                 {
-                    let usage = uses.entry(name.clone()).or_default();
+                    let usage = uses.variables.entry(name.clone()).or_default();
                     usage.written = true;
                     usage.captured |= in_lambda;
                 }

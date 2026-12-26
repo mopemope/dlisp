@@ -9,6 +9,7 @@ pub mod dotimes;
 pub mod eval;
 pub mod higher_order;
 pub mod if_expr;
+pub(crate) mod json_lines;
 pub mod lambda;
 pub mod let_expr;
 pub mod let_star;

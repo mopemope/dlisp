@@ -323,6 +323,28 @@
 - `(json-lines-stringify xs)` は List / Vector の各要素を `json-stringify` で変換し、各行の末尾に LF を付ける。空の列と `nil` は空文字列になる。読み書きの変換エラーには 1 始まりの行番号が付く。
 - `(read-json-lines path)` はファイルを一括で読み、存在しなければ `nil` を返す。`(write-json-lines path xs)` は全行の変換に成功してから `write-file` に渡し、書き込みに成功すると `true` を返す。どちらもファイル全体をメモリ上で扱う。
 
+### JSON Lines のストリーミング
+
+次の高階操作は `require` なしで interpreter / JIT / AOT から呼び出せる。引数は左から右に 1 回ずつ評価し、コールバックは入力順に 1 件ずつ実行する。これらは特殊形式なので、関数値が必要な場所ではラムダで包む。同じ名前のユーザー関数がある場合も、呼び出しの先頭では特殊形式が優先され、関数値の位置ではユーザー関数を参照する。
+
+全行の配列は作らない。必要なメモリは入出力バッファ、最大レコードのサイズ、集計値、コールバックが保持するデータに依存する。
+
+- `(reduce-json-lines f init path)` は各行で `(f acc row)` を呼び、最後の集計値を返す。空ファイルでは初期値を返す。集計値がクロージャを含む可能性がある場合、JIT と評価器の境界では副作用の開始前に評価器を選ぶ。
+- `(map-json-lines f input output)` は各行の `(f row)` を 1 件ずつ書く。戻り値が `nil` の場合も JSON の null を書く。
+- `(filter-json-lines pred input output)` は `(pred row)` が真のレコードだけを JSON に変換し直して書く。空白やキーの順序は保持しない。
+- `(generate-json-lines f count output)` は 0 から指定件数未満の各整数について `(f i)` の結果を書く。件数は非負整数。
+
+読み取りは UTF-8 の LF / CRLF 区切りで、末尾の改行は省略できる。入力ファイルの不存在、空行、不正な JSON は例外になる。変換規則は `json-parse` と `json-stringify` と同じ。変換エラーには 1 始まりの入力行番号が付き、生成では出力行番号になる。コールバックが投げた値はそのまま伝播し、以降の行は処理しない。すでに行ったコールバックの副作用は残る。
+
+書き込みを行う 3 形式は出力件数を返し、各レコードの末尾に LF を付ける。0 件なら空ファイルを作る。保存先は通常ファイル用のパスに限り、一時ファイルのため出力サイズ相当のディスク空き容量が必要。入力と同じパスも指定できる。全行の処理後に `write-file` と同じ方式で置き換える。置換前の失敗やキャンセルでは既存の保存先を変更しない。置換後の同期エラーの扱いも `write-file` と同じ。ローカルタスクが並行する場合は、同期 I/O が他のタスクを止めないように評価器の協調実行を使う。
+
+```lisp
+(generate-json-lines (lambda (i) i) 100000 "numbers.jsonl")
+(filter-json-lines (lambda (n) (= (mod n 2) 0)) "numbers.jsonl" "even.jsonl")
+(map-json-lines (lambda (n) (* n 2)) "even.jsonl" "double.jsonl")
+(reduce-json-lines + 0 "double.jsonl")
+```
+
 ## JIT / AOT
 - `defun` された関数は interpreter path と JIT path の両方を持ち得る
 - JIT 実行では boxed runtime value ABI を使って interpreter の `Value` と相互変換する
