@@ -602,8 +602,10 @@ impl SpecialForm for MapValsForm {
     }
 }
 
+use crate::forms::json_lines::JsonLinesForm;
 use crate::forms::loop_expr::{LoopForm, RecurForm};
 use crate::forms::try_catch::TryCatchForm;
+use dlisp_runtime::json::stream::Operation;
 
 /// Builds the default special form registry used by `Interpreter::new`.
 ///
@@ -628,6 +630,10 @@ pub fn standard_registry() -> FormRegistry {
     reg.register("map", MapForm);
     reg.register("filter", FilterForm);
     reg.register("reduce", ReduceForm);
+    reg.register("reduce-json-lines", JsonLinesForm(Operation::Reduce));
+    reg.register("map-json-lines", JsonLinesForm(Operation::Map));
+    reg.register("filter-json-lines", JsonLinesForm(Operation::Filter));
+    reg.register("generate-json-lines", JsonLinesForm(Operation::Generate));
     reg.register("some", SomeForm);
     reg.register("every", EveryForm);
     reg.register("find", FindForm);

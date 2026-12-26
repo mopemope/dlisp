@@ -1514,8 +1514,11 @@ fn aot_forward_function_values_use_the_declared_signature() {
         fs::write(
             &source,
             r#"(defun caller () (map inc [1 2]))
+               (defun special-name () (map generate-json-lines [1 2]))
                (defun inc (x) (+ x 1))
-               (print (caller))"#,
+               (defun generate-json-lines (n) (+ n 10))
+               (print (caller))
+               (print (special-name))"#,
         )
         .unwrap();
         source_command(&source, mode, &dir)
@@ -1523,7 +1526,7 @@ fn aot_forward_function_values_use_the_declared_signature() {
             .timeout(Duration::from_secs(5))
             .assert()
             .success()
-            .stdout("[2 3]\n")
+            .stdout("[2 3]\n[11 12]\n")
             .stderr("");
     }
 }
@@ -3947,6 +3950,144 @@ fn json_lines_round_trip_and_fail_before_replacing_a_file() {
         assert_eq!(
             fs::read_to_string(dir.path().join("out")).unwrap(),
             "null\nfalse\n0\n"
+        );
+    }
+}
+
+#[test]
+fn streaming_json_lines_generate_transform_filter_and_fold() {
+    run_case_in_modes(
+        r#"(print (generate-json-lines (lambda (i) (- i 2)) 6 "numbers"))
+           (print (reduce-json-lines + 0 "numbers"))
+           (print (map-json-lines abs "numbers" "numbers"))
+           (let ((min 1))
+             (print (filter-json-lines (lambda (x) (> x min)) "numbers" "out")))
+           (print (reduce-json-lines + 0 "out"))
+           (print (generate-json-lines (lambda (i) (throw :unexpected)) 0 "out"))
+           (print [(reduce-json-lines + 42 "out") (= (read-file "out") "")])
+           (print (try (generate-json-lines abs -1 "out") (catch e (error-value e))))
+           (print (try (filter-json-lines number? nil "out") (catch e (error-value e))))
+           (print (try (map-json-lines abs "missing" "out") (catch e :missing)))
+           (print (= (read-file "out") ""))"#,
+        concat!(
+            "6\n3\n6\n3\n7\n0\n[42 true]\n",
+            "generate-json-lines requires a non-negative integer count\n",
+            "filter-json-lines requires a string input path\n:missing\ntrue\n"
+        ),
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn streaming_json_lines_process_records_before_eof_and_do_not_publish_after_errors() {
+    let body = r#"
+       (print (map-json-lines (lambda (x) x) "mixed" "copy"))
+       (print (filter-json-lines (lambda (x) (not (nil? x))) "mixed" "present"))
+       (let ((seen (atom 0)))
+         (print (try (map-json-lines
+                        (lambda (x) (do (reset! seen (+ 1 (deref seen))) x))
+                        "bad" "existing")
+                     (catch e (string-starts-with? (error-value e) "json-lines-parse line 3:"))))
+         (print (deref seen)))
+       (print (try (reduce-json-lines (lambda (a x) (throw :stop)) 0 "bad")
+                   (catch e (error-value e))))
+       (print (try (filter-json-lines (lambda (x) (throw :no)) "mixed" "existing")
+                   (catch e (error-value e))))
+       (print (try (generate-json-lines (lambda (i) (if (= i 2) :bad i)) 4 "new")
+                   (catch e (string-starts-with? (error-value e) "json-lines-stringify line 3:"))))
+       (print (try (map-json-lines (lambda (x) x) "invalid" "invalid")
+                   (catch e (error-value e))))"#;
+    for mode in ["interpreter", "checked-jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let wide = "猫".repeat(30000);
+        fs::write(
+            root.join("mixed"),
+            format!("null\r\nfalse\r\n0\r\n\"{wide}\""),
+        )
+        .unwrap();
+        fs::write(root.join("bad"), format!("\"{wide}\"\n2\n \n4\n")).unwrap();
+        fs::write(root.join("existing"), b"saved").unwrap();
+        fs::write(root.join("invalid"), b"1\n\xff\n").unwrap();
+        let output = program_command(body, mode, &dir)
+            .current_dir(root)
+            .env("XDG_STATE_HOME", root.join("state"))
+            .timeout(Duration::from_secs(10))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{mode}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            if mode == "checked-jit" {
+                "JIT main: compiled\n"
+            } else {
+                ""
+            }
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "4\n3\ntrue\n2\n:stop\n:no\ntrue\njson-lines-parse line 2: invalid UTF-8\n",
+            "{mode}"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("copy")).unwrap(),
+            format!("null\nfalse\n0\n\"{wide}\"\n")
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("present")).unwrap(),
+            format!("false\n0\n\"{wide}\"\n")
+        );
+        assert_eq!(fs::read(root.join("existing")).unwrap(), b"saved");
+        assert_eq!(fs::read(root.join("invalid")).unwrap(), b"1\n\xff\n");
+        assert!(!root.join("new").exists());
+        assert!(!fs::read_dir(root).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".dlisp-write-")));
+    }
+}
+
+#[test]
+fn streaming_json_lines_spawn_resolves_the_callee_as_a_value() {
+    for mode in ["interpreter", "checked-jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("spawn.lisp");
+        let body = r#"(let ((ch (chan)))
+                        (spawn generate-json-lines (lambda (i) (send ch i) i) 1 "target")
+                        (print (recv ch)))"#;
+        let program = if mode == "interpreter" {
+            body.to_string()
+        } else {
+            format!("(defun main () {body})")
+        };
+        fs::write(
+            &source,
+            format!("(defun generate-json-lines (f n path) (f 37))\n{program}"),
+        )
+        .unwrap();
+        fs::write(dir.path().join("target"), b"old").unwrap();
+        let output = source_command(&source, mode, &dir)
+            .current_dir(dir.path())
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .timeout(Duration::from_secs(10))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{mode}: {output:?}");
+        assert_eq!(output.stdout, b"37\n", "{mode}");
+        if mode == "checked-jit" {
+            assert!(
+                String::from_utf8_lossy(&output.stderr)
+                    .lines()
+                    .any(|l| l == "JIT main: compiled"),
+                "{output:?}"
+            );
+        }
+        assert_eq!(
+            fs::read(dir.path().join("target")).unwrap(),
+            b"old",
+            "{mode}"
         );
     }
 }

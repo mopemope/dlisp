@@ -208,6 +208,30 @@ pub fn compile_builtin<M: Module>(
             list,
             ctx.builtins.funcs.dlisp_reduce,
         ),
+        "reduce-json-lines" => compile_ternary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_reduce_json_lines,
+        ),
+        "map-json-lines" => compile_ternary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_map_json_lines,
+        ),
+        "filter-json-lines" => compile_ternary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_filter_json_lines,
+        ),
+        "generate-json-lines" => compile_ternary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_generate_json_lines,
+        ),
         "some" => {
             compile_binary_builtin_with_throw_escape(ctx, op, list, ctx.builtins.funcs.dlisp_some)
         }

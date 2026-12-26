@@ -640,3 +640,137 @@ fn spliced_nil_predicate_preserves_argument_effects() {
         );
     }
 }
+
+#[test]
+fn streaming_json_lines_propagate_blocking_io_to_callers() {
+    let dir = TempDir::new().unwrap();
+    let source = r#"
+        (defun emit () (let ((quote (generate-json-lines abs 3 "rows"))) quote))
+        (defun pipeline () (emit))
+        (let ((finished (chan)))
+          (spawn (lambda () (send finished 1)))
+          (print (pipeline))
+          (recv finished))
+    "#;
+    let output = run(&dir, source, &["--explain-jit"], &[]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"3\n");
+    let log = String::from_utf8(output.stderr).unwrap();
+    for name in ["emit", "pipeline"] {
+        assert!(
+            log.contains(&format!(
+                "JIT {name}: compiled (interpreter boundary: blocking script I/O with local tasks)"
+            )),
+            "{log}"
+        );
+    }
+}
+
+#[test]
+fn streaming_json_lines_track_closures_from_earlier_records() {
+    for (source, name) in [
+        (
+            r#"(defun saved ()
+              (let ((out nil))
+                (reduce-json-lines (lambda (acc row) (setq out acc) (lambda () row)) nil "in")
+                out))
+            (print ((saved)))"#,
+            "saved",
+        ),
+        (
+            r#"(defun raised ()
+              (reduce-json-lines
+                (lambda (acc row) (if (= row 2) (throw acc) (lambda () row)))
+                nil "in")
+              0)
+            (print (try (raised) (catch e ((error-value e)))))"#,
+            "raised",
+        ),
+        (
+            r#"(defun called ()
+              (let ((out nil))
+                (reduce-json-lines
+                  (lambda (acc row)
+                    (if (= row 2) (acc) (lambda () (setq out (lambda () row)))))
+                  nil "in")
+                out))
+            (print ((called)))"#,
+            "called",
+        ),
+        (
+            r#"(defun initial ()
+              (let ((out nil))
+                (reduce-json-lines (lambda (acc row) (acc) acc)
+                  (lambda () (setq out (lambda () 1))) "in")
+                out))
+            (print ((initial)))"#,
+            "initial",
+        ),
+        (
+            r#"(defun nested ()
+              (let ((out nil))
+                (let ((g (lambda ()
+                           (reduce-json-lines (lambda (acc row) (setq out acc) (lambda () row)) nil "in")
+                           0)))
+                  (try (g) (catch e nil))
+                  out)))
+            (print ((nested)))"#,
+            "nested",
+        ),
+        (
+            r#"(defun collect (f) (reduce-json-lines f nil "in") nil)
+               (defun indirect ()
+                 (let ((out nil))
+                   (try (collect (lambda (acc row) (setq out acc) (lambda () row))) (catch e nil))
+                   out))
+               (print ((indirect)))"#,
+            "indirect",
+        ),
+        (
+            r#"(defun selected (flag)
+                 (let ((out nil))
+                   (let* ((g (lambda ()
+                               (reduce-json-lines
+                                 (lambda (acc row) (setq out acc) (lambda () row)) nil "in")
+                               0))
+                          (run (if flag g (lambda () 7))))
+                     (run)
+                     out)))
+               (print ((selected true)))"#,
+            "selected",
+        ),
+        (
+            r#"(defun dynamic (flag)
+                 (let ((out nil))
+                   (let ((run (if flag (lambda (cb) (reduce-json-lines cb nil "in"))
+                                       (lambda (cb) 0))))
+                     (try (run (lambda (acc row) (setq out acc) (lambda () row))) (catch e nil))
+                     out)))
+               (print ((dynamic true)))"#,
+            "dynamic",
+        ),
+        (
+            r#"(defun collect (f) (reduce-json-lines f nil "in") nil)
+               (defun selected-helper (flag)
+                 (let ((out nil))
+                   (let ((run (if flag collect (lambda (cb) 0))))
+                     (try (run (lambda (acc row) (setq out acc) (lambda () row))) (catch e nil))
+                     out)))
+               (print ((selected-helper true)))"#,
+            "selected-helper",
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("in"), b"1\n2\n").unwrap();
+        let output = run(&dir, source, &["--explain-jit"], &[]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"1\n");
+        let log = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            log.contains(&format!(
+                "JIT {name}: compiled (interpreter boundary: closure-bearing return)"
+            )),
+            "{log}"
+        );
+    }
+}

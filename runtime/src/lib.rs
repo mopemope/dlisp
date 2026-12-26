@@ -72,8 +72,9 @@ pub use higher_order::{
 pub use http_cancel::dlisp_loop_checkpoint;
 pub use io::{dlisp_read_file, dlisp_read_line, dlisp_read_stdin, dlisp_write_file};
 pub use json::{
-    dlisp_json_parse, dlisp_json_parse_function, dlisp_json_stringify,
-    dlisp_json_stringify_function,
+    dlisp_filter_json_lines, dlisp_generate_json_lines, dlisp_json_parse,
+    dlisp_json_parse_function, dlisp_json_stringify, dlisp_json_stringify_function,
+    dlisp_map_json_lines, dlisp_reduce_json_lines,
 };
 pub use lists::{
     dlisp_append, dlisp_butlast, dlisp_car, dlisp_cdr, dlisp_drop, dlisp_flatten, dlisp_last,
