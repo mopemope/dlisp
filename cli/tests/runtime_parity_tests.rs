@@ -3775,6 +3775,29 @@ fn builtin_callbacks_preserve_local_shadowing_and_sort_order() {
 }
 
 #[test]
+fn extrema_preserve_singletons_and_reject_unordered_comparisons() {
+    run_case_in_modes(
+        r#"(print (try (min "bad") (catch e (error-value e))))
+           (print (try (apply max [nil]) (catch e (error-value e))))
+           (print (try (min 1 false) (catch e (error-value e))))
+           (let ((nan (pow -1.0 0.5)))
+             (print (try (min nan 1) (catch e (error-value e))))
+             (print (try (max 1 nan) (catch e (error-value e))))
+             (print (try (apply max [2 1 nan]) (catch e (error-value e))))
+             (print (min nan)))
+           (print [(min 7) (type-of (max 7.0)) (max 1 3 2 4)])"#,
+        concat!(
+            "bad\nnil\n",
+            "Arguments to min must be numbers\n",
+            "min cannot order NaN\nmax cannot order NaN\nmax cannot order NaN\nNaN\n",
+            "[7 float 4]\n",
+        ),
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
 fn numeric_comparisons_preserve_distinct_values_on_all_paths() {
     run_case_in_modes(
         r#"(let ((i 9007199254740993) (f 9007199254740992.0))

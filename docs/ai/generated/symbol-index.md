@@ -260,7 +260,7 @@ Registered into the default environment.
 - `dlisp_dissoc` — runtime/src/maps.rs:280
 - `dlisp_div` — runtime/src/arith.rs:108
 - `dlisp_drop` — runtime/src/lists.rs:371
-- `dlisp_eq` — runtime/src/cmp.rs:199
+- `dlisp_eq` — runtime/src/cmp.rs:210
 - `dlisp_error_p` — runtime/src/errors.rs:131
 - `dlisp_error_value` — runtime/src/errors.rs:143
 - `dlisp_every` — runtime/src/higher_order.rs:283
@@ -280,8 +280,8 @@ Registered into the default environment.
 - `dlisp_generate_tsv` — runtime/src/records.rs:269
 - `dlisp_get` — runtime/src/collections.rs:10
 - `dlisp_getenv` — runtime/src/sys.rs:90
-- `dlisp_gt` — runtime/src/cmp.rs:183
-- `dlisp_gte` — runtime/src/cmp.rs:207
+- `dlisp_gt` — runtime/src/cmp.rs:194
+- `dlisp_gte` — runtime/src/cmp.rs:218
 - `dlisp_http2_next` — runtime/src/net.rs:970
 - `dlisp_http2_reply` — runtime/src/net.rs:976
 - `dlisp_http3_listen` — runtime/src/net.rs:916
@@ -304,7 +304,7 @@ Registered into the default environment.
 - `dlisp_is_dir` — runtime/src/io.rs:59
 - `dlisp_is_empty` — runtime/src/predicates.rs:72
 - `dlisp_is_file` — runtime/src/io.rs:66
-- `dlisp_is_truthy` — runtime/src/cmp.rs:235
+- `dlisp_is_truthy` — runtime/src/cmp.rs:246
 - `dlisp_json_parse` — runtime/src/json.rs:132
 - `dlisp_json_parse_function` — runtime/src/json.rs:243
 - `dlisp_json_stringify` — runtime/src/json.rs:143
@@ -315,8 +315,8 @@ Registered into the default environment.
 - `dlisp_list_dir` — runtime/src/io.rs:73
 - `dlisp_list_p` — runtime/src/predicates.rs:15
 - `dlisp_loop_checkpoint` — runtime/src/http_cancel.rs:257
-- `dlisp_lt` — runtime/src/cmp.rs:191
-- `dlisp_lte` — runtime/src/cmp.rs:215
+- `dlisp_lt` — runtime/src/cmp.rs:202
+- `dlisp_lte` — runtime/src/cmp.rs:226
 - `dlisp_main` — runtime/src/task.rs:99
 - `dlisp_make_bool` — runtime/src/constructors.rs:215
 - `dlisp_make_closure` — runtime/src/constructors.rs:54
@@ -345,7 +345,7 @@ Registered into the default environment.
 - `dlisp_merge` — runtime/src/maps.rs:312
 - `dlisp_mod` — runtime/src/arith.rs:115
 - `dlisp_mul` — runtime/src/arith.rs:101
-- `dlisp_neq` — runtime/src/cmp.rs:223
+- `dlisp_neq` — runtime/src/cmp.rs:234
 - `dlisp_nil_p` — runtime/src/predicates.rs:8
 - `dlisp_number_p` — runtime/src/predicates.rs:26
 - `dlisp_number_to_string` — runtime/src/strings.rs:328
