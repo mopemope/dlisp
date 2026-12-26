@@ -2,7 +2,9 @@
 import importlib.util
 from pathlib import Path
 import struct
+import tempfile
 import unittest
+from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location(
@@ -13,6 +15,24 @@ spec.loader.exec_module(power_loss)
 
 
 class PowerLossTests(unittest.TestCase):
+    def test_device_cache_uses_standalone_flock(self):
+        # Ubuntu's BusyBox has no flock applet. Build the guest tree with
+        # placeholder binaries and no external linker, strip or cpio.
+        with tempfile.TemporaryDirectory() as folder, patch.object(power_loss, "run"), \
+                patch.object(power_loss, "copy_dependencies") as deps:
+            root = Path(folder)
+            for name in ("ld-linux-x86-64.so.2", "libc.so.6", "libm.so.6", "libgcc_s.so.1",
+                         "libgc.so.1", "aot", "release", "busybox", "dlisp", "flock"):
+                (root / name).write_text(name)
+            power_loss.initramfs(root, root / "dlisp", root / "busybox", root, [], None,
+                                 flock=root / "flock")
+            guest = root / "root"
+            self.assertEqual((guest / "bin/flock").read_text(), "flock")
+            deps.assert_called_once_with(guest, root / "flock", root)
+            init = (guest / "init").read_text()
+            self.assertNotIn("busybox flock", init)
+            self.assertIn("/bin/flock", init)
+
     def test_stage_requires_staging_and_control_before_cut(self):
         complete = power_loss.complete
         self.assertFalse(complete(["STAGED"], "stage", "aot"))
@@ -75,8 +95,11 @@ class DeviceCacheTests(unittest.TestCase):
         lines = ["JIT main: compiled", "REJECTED"]
         with self.assertRaisesRegex(RuntimeError, "not rejected"):
             power_loss.complete(lines, "false-create", "jit")
-        lines.insert(0, "write-file error: untrusted storage")
-        self.assertTrue(power_loss.complete(lines, "false-create", "jit"))
+        evidence = ["JIT main: compiled", "write-file error: untrusted storage"]
+        for count in (1, 2, 3):
+            with self.assertRaisesRegex(RuntimeError, "not rejected"):
+                power_loss.complete(evidence * count + ["REJECTED"], "false-create", "jit")
+        self.assertTrue(power_loss.complete(evidence * 4 + ["REJECTED"], "false-create", "jit"))
 
     def test_rejects_missing_flush_and_ineffective_negative_control(self):
         write = self.write(0, self.marker)

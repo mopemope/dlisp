@@ -965,8 +965,19 @@ fn script_io_untrusted_storage_rejects_before_staging() {
             &dir,
         );
         cmd.current_dir(dir.path()).timeout(Duration::from_secs(10));
-        for devices in ["", "relative:/dev/null:/missing"] {
-            cmd.env("DLISP_TRUSTED_WRITE_DEVICES", devices)
+        let registry = dir.path().join("devices.json");
+        fs::write(&registry, "{").unwrap();
+        for (key, value) in [
+            ("DLISP_TRUSTED_WRITE_DEVICES", ""),
+            ("DLISP_TRUSTED_WRITE_DEVICES", "relative:/dev/null:/missing"),
+            ("DLISP_TRUSTED_WRITE_REGISTRY", ""),
+            ("DLISP_TRUSTED_WRITE_REGISTRY", "relative.json"),
+            ("DLISP_TRUSTED_WRITE_REGISTRY", "/missing"),
+            ("DLISP_TRUSTED_WRITE_REGISTRY", registry.to_str().unwrap()),
+        ] {
+            cmd.env_remove("DLISP_TRUSTED_WRITE_DEVICES")
+                .env_remove("DLISP_TRUSTED_WRITE_REGISTRY")
+                .env(key, value)
                 .assert()
                 .success()
                 .stdout("write-file error: untrusted storage\n".repeat(5))
