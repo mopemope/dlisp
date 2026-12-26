@@ -1,20 +1,7 @@
 use crate::ast::Value;
 
 pub fn lt(args: &[Value]) -> futures::future::LocalBoxFuture<'static, Result<Value, String>> {
-    let args = args.to_vec();
-    Box::pin(async move {
-        if args.len() != 2 {
-            return Err("< requires exactly 2 arguments".to_string());
-        }
-
-        match (&args[0], &args[1]) {
-            (Value::Integer(a), Value::Integer(b)) => Ok(Value::Bool(a < b)),
-            (Value::Float(a), Value::Float(b)) => Ok(Value::Bool(a < b)),
-            (Value::Integer(a), Value::Float(b)) => Ok(Value::Bool((*a as f64) < *b)),
-            (Value::Float(a), Value::Integer(b)) => Ok(Value::Bool(*a < (*b as f64))),
-            _ => Err("Arguments must be numbers".to_string()),
-        }
-    })
+    super::cmp::compare(args, "<", |a, b| a < b)
 }
 
 #[cfg(test)]

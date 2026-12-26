@@ -318,6 +318,31 @@ async fn script_io_jit_remains_available_after_local_tasks_and_unrelated_shadowi
 }
 
 #[tokio::test]
+async fn numeric_comparisons_agree_with_sort_in_interpreter_and_jit() {
+    let body = r#"(let ((i 9007199254740993) (f 9007199254740992.0))
+        [(> i f) (< f i) (<= i f) (>= f i) (= i f) (/= f i)
+         (= {:v [i]} {:v [f]}) (min i f) (apply max [f i])
+         (sort [i f]) (sort-by (lambda (x) x) [i f])
+         (< -9007199254740993 -9007199254740992.0)
+         (< 9223372036854775807 9223372036854775808.0)
+         (= -9223372036854775808 -9223372036854775808.0)
+         (> 0 -0.5) (< 0 0.5) (= -0.0 0) (min 1.0 1) (max 1 1.0)
+         (= 0 0.0000000000000001) (= 0.0 0.0000000000000001)])"#;
+    let expected = parse(
+        "[true true false false false true false
+         9007199254740992.0 9007199254740993
+         [9007199254740992.0 9007199254740993]
+         [9007199254740992.0 9007199254740993]
+         true true true true true true 1.0 1 false false]",
+    )
+    .unwrap()
+    .remove(0);
+    for compiled in [false, true] {
+        assert_eq!(probe(body, compiled).await, expected, "compiled={compiled}");
+    }
+}
+
+#[tokio::test]
 async fn arithmetic_errors_really_jit_and_match_pure_interpreter() {
     let cases = [
         ("(+ 1 \"x\")", "Arguments must be numbers"),

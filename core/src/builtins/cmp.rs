@@ -1,41 +1,40 @@
 use crate::ast::Value;
+use dlisp_runtime::cmp::Number;
+use futures::future::LocalBoxFuture;
 
-/// (>= a b): greater than or equal
-pub fn gte(args: &[Value]) -> futures::future::LocalBoxFuture<'static, Result<Value, String>> {
-    let args = args.to_vec();
-    Box::pin(async move {
-        if args.len() != 2 {
-            return Err(">= requires exactly 2 arguments".to_string());
-        }
-        match (&args[0], &args[1]) {
-            (Value::Integer(a), Value::Integer(b)) => Ok(Value::Bool(a >= b)),
-            (Value::Float(a), Value::Float(b)) => Ok(Value::Bool(a >= b)),
-            (Value::Integer(a), Value::Float(b)) => Ok(Value::Bool((*a as f64) >= *b)),
-            (Value::Float(a), Value::Integer(b)) => Ok(Value::Bool(*a >= (*b as f64))),
-            _ => Err("Arguments must be numbers".to_string()),
-        }
-    })
+fn number(value: &Value) -> Option<Number> {
+    match value {
+        Value::Integer(i) => Some(Number::Integer(*i)),
+        Value::Float(f) => Some(Number::Float(*f)),
+        _ => None,
+    }
 }
 
-/// (<= a b): less than or equal
-pub fn lte(args: &[Value]) -> futures::future::LocalBoxFuture<'static, Result<Value, String>> {
-    let args = args.to_vec();
-    Box::pin(async move {
-        if args.len() != 2 {
-            return Err("<= requires exactly 2 arguments".to_string());
-        }
-        match (&args[0], &args[1]) {
-            (Value::Integer(a), Value::Integer(b)) => Ok(Value::Bool(a <= b)),
-            (Value::Float(a), Value::Float(b)) => Ok(Value::Bool(a <= b)),
-            (Value::Integer(a), Value::Float(b)) => Ok(Value::Bool((*a as f64) <= *b)),
-            (Value::Float(a), Value::Integer(b)) => Ok(Value::Bool(*a <= (*b as f64))),
+pub(super) fn compare(
+    args: &[Value],
+    op: &str,
+    test: fn(Number, Number) -> bool,
+) -> LocalBoxFuture<'static, Result<Value, String>> {
+    let result = match args {
+        [a, b] => match (number(a), number(b)) {
+            (Some(a), Some(b)) => Ok(Value::Bool(test(a, b))),
             _ => Err("Arguments must be numbers".to_string()),
-        }
-    })
+        },
+        _ => Err(format!("{op} requires exactly 2 arguments")),
+    };
+    Box::pin(async move { result })
+}
+
+pub fn gte(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    compare(args, ">=", |a, b| a >= b)
+}
+
+pub fn lte(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    compare(args, "<=", |a, b| a <= b)
 }
 
 /// (/= a b): not equal
-pub fn neq(args: &[Value]) -> futures::future::LocalBoxFuture<'static, Result<Value, String>> {
+pub fn neq(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     let args = args.to_vec();
     Box::pin(async move {
         if args.len() != 2 {
@@ -46,78 +45,35 @@ pub fn neq(args: &[Value]) -> futures::future::LocalBoxFuture<'static, Result<Va
     })
 }
 
-/// (max a b ...)
-pub fn max(args: &[Value]) -> futures::future::LocalBoxFuture<'static, Result<Value, String>> {
+fn extreme(
+    args: &[Value],
+    name: &'static str,
+    better: fn(Number, Number) -> bool,
+) -> LocalBoxFuture<'static, Result<Value, String>> {
     let args = args.to_vec();
     Box::pin(async move {
-        if args.is_empty() {
-            return Err("max requires at least 1 argument".to_string());
-        }
-        let mut max_val = args[0].clone();
-        for arg in args.into_iter().skip(1) {
-            match (&max_val, &arg) {
-                (Value::Integer(a), Value::Integer(b)) => {
-                    if b > a {
-                        max_val = arg;
-                    }
-                }
-                (Value::Float(a), Value::Float(b)) => {
-                    if b > a {
-                        max_val = arg;
-                    }
-                }
-                (Value::Integer(a), Value::Float(b)) => {
-                    if *b > (*a as f64) {
-                        max_val = arg;
-                    }
-                }
-                (Value::Float(a), Value::Integer(b)) => {
-                    if (*b as f64) > *a {
-                        max_val = arg;
-                    }
-                }
-                _ => return Err("Arguments to max must be numbers".to_string()),
+        let mut args = args.into_iter();
+        let Some(mut best) = args.next() else {
+            return Err(format!("{name} requires at least 1 argument"));
+        };
+        for value in args {
+            let (Some(candidate), Some(current)) = (number(&value), number(&best)) else {
+                return Err(format!("Arguments to {name} must be numbers"));
+            };
+            if better(candidate, current) {
+                best = value;
             }
         }
-        Ok(max_val)
+        Ok(best)
     })
 }
 
-/// (min a b ...)
-pub fn min(args: &[Value]) -> futures::future::LocalBoxFuture<'static, Result<Value, String>> {
-    let args = args.to_vec();
-    Box::pin(async move {
-        if args.is_empty() {
-            return Err("min requires at least 1 argument".to_string());
-        }
-        let mut min_val = args[0].clone();
-        for arg in args.into_iter().skip(1) {
-            match (&min_val, &arg) {
-                (Value::Integer(a), Value::Integer(b)) => {
-                    if b < a {
-                        min_val = arg;
-                    }
-                }
-                (Value::Float(a), Value::Float(b)) => {
-                    if b < a {
-                        min_val = arg;
-                    }
-                }
-                (Value::Integer(a), Value::Float(b)) => {
-                    if *b < (*a as f64) {
-                        min_val = arg;
-                    }
-                }
-                (Value::Float(a), Value::Integer(b)) => {
-                    if (*b as f64) < *a {
-                        min_val = arg;
-                    }
-                }
-                _ => return Err("Arguments to min must be numbers".to_string()),
-            }
-        }
-        Ok(min_val)
-    })
+pub fn max(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    extreme(args, "max", |a, b| a > b)
+}
+
+pub fn min(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    extreme(args, "min", |a, b| a < b)
 }
 
 #[cfg(test)]

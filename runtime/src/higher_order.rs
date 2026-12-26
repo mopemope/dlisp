@@ -426,6 +426,7 @@ pub fn sort_values<T>(
 }
 
 pub fn sort_keyed<T>(items: &mut [(SortKey, T)]) -> Result<(), &'static str> {
+    use crate::cmp::compare_integer_float;
     use SortKey::{Float, Integer, Text};
     let text = matches!(items.first(), Some((Text(_), _)));
     if items
@@ -434,18 +435,12 @@ pub fn sort_keyed<T>(items: &mut [(SortKey, T)]) -> Result<(), &'static str> {
     {
         return Err(SORT_KEY_ERROR);
     }
-    // Avoid rounding adjacent large integers into a single f64 key.
-    fn mixed(i: i64, f: f64) -> std::cmp::Ordering {
-        (i as i128)
-            .cmp(&(f as i128))
-            .then_with(|| 0.0_f64.partial_cmp(&f.fract()).unwrap())
-    }
     items.sort_by(|(a, _), (b, _)| match (a, b) {
         (Text(x), Text(y)) => x.cmp(y),
         (Integer(x), Integer(y)) => x.cmp(y),
         (Float(x), Float(y)) => x.partial_cmp(y).unwrap(),
-        (Integer(x), Float(y)) => mixed(*x, *y),
-        (Float(x), Integer(y)) => mixed(*y, *x).reverse(),
+        (Integer(x), Float(y)) => compare_integer_float(*x, *y).unwrap(),
+        (Float(x), Integer(y)) => compare_integer_float(*y, *x).unwrap().reverse(),
         _ => unreachable!(),
     });
     Ok(())
