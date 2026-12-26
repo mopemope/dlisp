@@ -47,6 +47,17 @@ pub(crate) fn compare_integer_float(i: i64, f: f64) -> Option<Ordering> {
     }
 }
 
+/// A singleton passes through unchanged. Once a comparison is needed,
+/// reject unordered pairs instead of silently keeping the first operand.
+pub fn prefer_candidate(name: &str, candidate: Number, current: Number) -> Result<bool, String> {
+    match candidate.partial_cmp(&current) {
+        Some(Ordering::Greater) => Ok(name == "max"),
+        Some(Ordering::Less) => Ok(name == "min"),
+        Some(Ordering::Equal) => Ok(false),
+        None => Err(format!("{name} cannot order NaN")),
+    }
+}
+
 pub(crate) unsafe fn numbers(a: *mut DlispValue, b: *mut DlispValue) -> Option<(Number, Number)> {
     let number = |value: *mut DlispValue| unsafe {
         let value = value.as_ref()?;
