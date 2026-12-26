@@ -421,7 +421,19 @@ mod tests {
         assert_eq!(original[0].1, path.canonicalize().unwrap());
         assert_eq!(records(".local/state"), original);
         fs::rename(root.path().join("old"), root.path().join("moved")).unwrap();
-        cmd.env("XDG_STATE_HOME", root.path().join("new"));
+        cmd.env("XDG_STATE_HOME", root.path().join("new"))
+            .env_remove("DLISP_RECOVERY_STATE_DIRS");
+
+        // An empty directory occupying the same path must not invalidate
+        // the only accessible record for the temporarily absent parent.
+        let saved = root.path().join("saved");
+        fs::rename(&path, &saved).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(cmd.status().unwrap().success());
+        assert_eq!(records(".local/state"), original);
+        fs::remove_dir(&path).unwrap();
+        fs::rename(saved, &path).unwrap();
+
         assert!(cmd.status().unwrap().success());
         assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
         assert!(records(".local/state").is_empty());

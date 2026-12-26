@@ -44,7 +44,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgc-dev pkg-config build-essential \
-            qemu-system-x86 busybox-static cpio e2fsprogs kmod zstd
+            qemu-system-x86 busybox-static cpio e2fsprogs kmod zstd strace
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -53,5 +53,5 @@ jobs:
         run: |
           cargo build --locked --workspace
           cargo build --locked --release -p dlisp_runtime
-      - name: Verify acknowledged writes after guest power loss
+      - name: Verify committed writes and recovery after guest power loss
         run: bash scripts/ci-power-loss.sh
