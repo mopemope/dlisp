@@ -239,10 +239,10 @@ pub(super) unsafe fn dispatch(name: &str, args: &[Ptr]) -> Ptr {
                     let Some((candidate, current)) = crate::cmp::numbers(x, result) else {
                         return raise_message(&format!("Arguments to {name} must be numbers"));
                     };
-                    if (name == "max" && candidate > current)
-                        || (name == "min" && candidate < current)
-                    {
-                        result = x;
+                    match crate::cmp::prefer_candidate(name, candidate, current) {
+                        Ok(true) => result = x,
+                        Ok(false) => (),
+                        Err(error) => return raise_message(&error),
                     }
                 }
                 result

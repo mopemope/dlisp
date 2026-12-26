@@ -45,11 +45,7 @@ pub fn neq(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     })
 }
 
-fn extreme(
-    args: &[Value],
-    name: &'static str,
-    better: fn(Number, Number) -> bool,
-) -> LocalBoxFuture<'static, Result<Value, String>> {
+fn extreme(args: &[Value], name: &'static str) -> LocalBoxFuture<'static, Result<Value, String>> {
     let args = args.to_vec();
     Box::pin(async move {
         let mut args = args.into_iter();
@@ -60,7 +56,7 @@ fn extreme(
             let (Some(candidate), Some(current)) = (number(&value), number(&best)) else {
                 return Err(format!("Arguments to {name} must be numbers"));
             };
-            if better(candidate, current) {
+            if dlisp_runtime::cmp::prefer_candidate(name, candidate, current)? {
                 best = value;
             }
         }
@@ -69,11 +65,11 @@ fn extreme(
 }
 
 pub fn max(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
-    extreme(args, "max", |a, b| a > b)
+    extreme(args, "max")
 }
 
 pub fn min(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
-    extreme(args, "min", |a, b| a < b)
+    extreme(args, "min")
 }
 
 #[cfg(test)]
