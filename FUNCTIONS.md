@@ -121,11 +121,17 @@ Type / error:
 - `error?` / `error-value` / `type-of`(error 値)は全経路 compile 対応
 
 Concurrency:
+- `task`, `task-timeout`, `task?`, `await`, `join`, `cancel`, `task-status` で結果を待つタスクを管理する
+- `monotonic-ms`, `unix-ms`, `deadline-ms`, `remaining-ms` は時刻と期限をミリ秒単位で扱う
+- `gc-root-count` は Rust 側が保持する明示的な GC ルートの数を返す
+- `tcp-connect`, `http-fetch` は TCP、HTTP、HTTPS の接続を開始する。`http-format-headers` は応答用ヘッダーを検査して整形する
+- `utf8-encode`, `utf8-decode` は文字列と UTF-8 バイトベクターを相互変換する
+- `try-send`, `send-timeout`, `recv-timeout`, `select`, `chan-count` は [容量付きチャネルと期限](spec.md#並行実行) に対応する
 - `chan`, `send`, `recv`, `try-recv`, `close`, `channel?`
 - `atom`, `deref`, `reset!`, `atom?`
 - `ref`, `ref?`, `txn-snapshot`, `txn-commit!`。複数セルの更新には下記の dosync を使う
 
-上記の意味論: channel は unbounded FIFO で、send は配送可否を真偽で返し、recv は closed + drained で nil、close は冪等。atom は参照セルで、deref で読み reset! で書き換える(新しい値を返す)。詳細は spec.md 並行実行の節
+channel は FIFO で、容量を省略すると無制限。満杯のとき send は空きを待ち、配送可否を真偽で返す。recv は closed + drained で nil、close は冪等。atom は参照セルで、deref で読み reset! で書き換える(新しい値を返す)。詳細は spec.md 並行実行の節
 
 ## Bundled stdlib
 
@@ -133,7 +139,9 @@ Concurrency:
 
 `(require "./lib/foo.lisp")` のように file module も一度だけ読み込める。相対 path は呼び出し元ファイルのディレクトリ、REPL では current working directory を基準に解決する。
 
-`(require "http")` で HTTP サーバー用の関数を読み込む。
+`(require "http")` で HTTP サーバーとクライアントの関数を読み込む。
+
+- `http-get`, `http-post`, `http-post-json` で外部サービスを呼ぶ。`http-read-json` は要求と応答のバイト列を JSON として読む。`http-json-response` は JSON 応答を作る
 
 - 標準ライブラリの `websocket-select` と `websocket-protocol` はサブプロトコルを選択して応答に設定する。`websocket-deflate` は permessage-deflate の交渉を有効にする
 - `http-native-worker-limit` は専用ワーカーのプロセス上限を返す。`http-set-native-worker-limit` は 1〜256 の整数で上限を変更する
@@ -151,6 +159,7 @@ Concurrency:
 - どちらの検証も成功時は `true`、失敗時は理由を文字列で送出する
 
 `core` module:
+- `with-task` は本体を抜ける際に子をキャンセルして終了を待つ。`sleep-until`, `after-ms`, `every-ms` は期限待ち、遅延実行、定期実行に使う
 - `union`, `intersection`, `difference` は集合の和・積・差を返す
 - `swap!` は Atom を関数で更新する。`dosync` は複数の Ref の更新をまとめて確定する。低水準の `transact!` とあわせて [並行実行](spec.md#並行実行) を参照
 - `inc`, `dec`, `identity`, `constantly`, `second`, `third`

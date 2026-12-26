@@ -180,6 +180,7 @@ impl ScriptIoBindings {
                     }
                 }
                 Value::Vector(xs) | Value::List(xs) => work.extend(xs),
+                Value::Set(xs) => work.extend(xs.iter()),
                 Value::Map(_) | Value::MapLiteral(_) => {
                     work.extend(arg.map_entries().flat_map(|(k, v)| [k, v]))
                 }
@@ -201,7 +202,16 @@ impl ScriptIoBindings {
         } else if used.builtins.iter().chain(&callbacks).any(|&name| {
             matches!(
                 name,
-                "json-parse"
+                "send"
+                    | "send-timeout"
+                    | "recv-timeout"
+                    | "select"
+                    | "await"
+                    | "join"
+                    | "tcp-connect"
+                    | "http-fetch"
+                    | "sleep"
+                    | "json-parse"
                     | "exec"
                     | "sh"
                     | "json-stringify"

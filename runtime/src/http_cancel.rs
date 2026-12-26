@@ -11,13 +11,35 @@ pub(crate) const STEP: Duration = Duration::from_millis(10);
 pub const CANCELLED: &str = "HTTP handler cancelled";
 
 pub(crate) enum Source {
+    Job(Option<Arc<Request>>),
     // Children can outlive tcp-close. Only the transport owns the probe socket.
     Tcp(Weak<Peer>),
     // The sender lives in the transport future until it finishes or is dropped.
     Stream(watch::Receiver<Arc<Server>>),
 }
 
+// Only active ancestors need a live handle. The immutable deadline survives
+// their completion and cancellation stays observable after the result is freed.
+enum Signal {
+    Active(crate::jobs::Job),
+    Finished(bool),
+}
+struct Watch {
+    signal: Mutex<Signal>,
+}
+impl Watch {
+    fn cancelled(&self) -> bool {
+        match &*self.signal.lock().unwrap() {
+            Signal::Active(job) => job.cancelled(),
+            Signal::Finished(cancelled) => *cancelled,
+        }
+    }
+}
+
 pub(crate) struct Request {
+    id: u64,
+    jobs: Vec<Arc<Watch>>,
+    deadline: Option<Instant>,
     source: Source,
     start: Instant,
     timeout: Mutex<Duration>,
@@ -27,13 +49,21 @@ pub(crate) struct Request {
 impl Request {
     pub fn new(source: Source) -> Arc<Self> {
         let timeout = match &source {
+            Source::Job(..) => Duration::ZERO,
             Source::Tcp(peer) => peer
                 .upgrade()
                 .map(|p| p.server.timeouts().request)
                 .unwrap_or_default(),
             Source::Stream(rx) => rx.borrow().timeouts().request,
         };
+        let parent = current();
+        let mut jobs = parent.as_ref().map(|p| p.jobs.clone()).unwrap_or_default();
+        jobs.retain(|w| !matches!(*w.signal.lock().unwrap(), Signal::Finished(false)));
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Arc::new(Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            jobs,
+            deadline: parent.and_then(|p| p.deadline),
             source,
             start: Instant::now(),
             timeout: Mutex::new(timeout),
@@ -45,6 +75,12 @@ impl Request {
         match &self.source {
             Source::Tcp(peer) => peer.upgrade().map(|peer| peer.server.native.clone()),
             Source::Stream(rx) => Some(rx.borrow().native.clone()),
+            Source::Job(Some(parent)) => parent.budget(),
+            Source::Job(None) => {
+                static BUDGET: std::sync::LazyLock<Arc<crate::native::Budget>> =
+                    std::sync::LazyLock::new(|| Arc::new(crate::native::Budget::new()));
+                Some(BUDGET.clone())
+            }
         }
     }
 
@@ -67,19 +103,35 @@ impl Request {
         !timeout.is_zero() && self.start.elapsed() >= timeout
     }
 
+    pub(crate) fn message(&self) -> &'static str {
+        if matches!(self.source, Source::Job(_)) {
+            "task cancelled"
+        } else {
+            CANCELLED
+        }
+    }
+
+    fn job_cancelled(&self) -> bool {
+        self.deadline.is_some_and(|d| Instant::now() >= d)
+            || self.jobs.iter().any(|w| w.cancelled())
+    }
+
     // An HTTP/1.1 client may half-close after sending a complete request
     // and still expect a response. Treat EOF as cancellation at wait points.
     pub fn can_dispatch(&self) -> bool {
+        if self.job_cancelled() {
+            return false;
+        }
         match &self.source {
             Source::Tcp(peer) => peer
                 .upgrade()
                 .is_some_and(|p| !p.server.cancelled(Duration::ZERO)),
-            Source::Stream(_) => !self.cancelled(),
+            Source::Job(..) | Source::Stream(_) => !self.cancelled(),
         }
     }
 
     pub fn can_transfer(&self, socket: &std::net::TcpStream) -> bool {
-        if self.finished.load(Ordering::Acquire) {
+        if self.finished.load(Ordering::Acquire) || self.job_cancelled() {
             return false;
         }
         // A half-closed HTTP/1.1 peer may still consume its immediate
@@ -90,14 +142,16 @@ impl Request {
                     && !peer.server.cancelled(Duration::ZERO)
                     && (!peer.disconnected() || peer.same_connection(socket))
             }),
-            Source::Stream(_) => !self.cancelled(),
+            Source::Job(..) | Source::Stream(_) => !self.cancelled(),
         }
     }
 
     pub fn cancelled(&self) -> bool {
         self.finished.load(Ordering::Acquire)
             || self.expired()
+            || self.job_cancelled()
             || match &self.source {
+                Source::Job(parent) => parent.as_ref().is_some_and(|p| p.cancelled()),
                 Source::Tcp(peer) => peer
                     .upgrade()
                     .is_none_or(|p| p.server.cancelled(Duration::ZERO) || p.disconnected()),
@@ -133,14 +187,17 @@ impl Drop for Token {
 }
 
 struct Active {
+    pool_watch: Option<tokio::task::JoinHandle<()>>,
     owner: Option<i64>,
-    token: Arc<Token>,
+    token: Option<Arc<Token>>,
     request: Arc<Request>,
 }
 
 impl Drop for Active {
     fn drop(&mut self) {
-        if self.owner.is_some() {
+        if let Some(watch) = &self.pool_watch {
+            watch.abort();
+        } else if self.owner.is_some() {
             self.request.finished.store(true, Ordering::Release);
         }
     }
@@ -158,8 +215,12 @@ pub async fn task_scope<F: Future>(work: F) -> F::Output {
     }
 }
 
-fn stack<T>(f: impl Fn(&Stack) -> T) -> T {
-    TASK.try_with(&f).unwrap_or_else(|_| THREAD.with(f))
+fn stack<T>(f: impl FnOnce(&Stack) -> T) -> T {
+    if TASK.try_with(|_| ()).is_ok() {
+        TASK.with(f)
+    } else {
+        THREAD.with(f)
+    }
 }
 
 // Capture now, before spawn_local/spawn_blocking moves execution to a
@@ -167,8 +228,9 @@ fn stack<T>(f: impl Fn(&Stack) -> T) -> T {
 fn inherited_stack() -> Stack {
     let child = Stack::default();
     stack(|s| {
-        if let Some(active) = s.borrow().last() {
+        if let Some(active) = s.borrow().last().filter(|a| a.pool_watch.is_none()) {
             child.borrow_mut().push(Active {
+                pool_watch: None,
                 owner: None,
                 token: active.token.clone(),
                 request: active.request.clone(),
@@ -176,6 +238,59 @@ fn inherited_stack() -> Stack {
         }
     });
     child
+}
+
+// Capture a parent at submission, before moving to another runtime thread.
+// Keep the HTTP token alive while allowing a child to have a shorter deadline.
+pub(crate) struct JobScope {
+    request: Arc<Request>,
+    token: Option<Arc<Token>>,
+}
+impl JobScope {
+    pub(crate) fn new(job: crate::jobs::Job, timeout: Option<u64>) -> Self {
+        let token = stack(|s| s.borrow().last().and_then(|a| a.token.clone()));
+        let http = current().and_then(|r| match &r.source {
+            Source::Job(parent) => parent.clone(),
+            _ => Some(r),
+        });
+        let mut request = Request::new(Source::Job(http));
+        let r = Arc::get_mut(&mut request).unwrap();
+        if let Some(due) = timeout.and_then(|ms| r.start.checked_add(Duration::from_millis(ms))) {
+            r.deadline = Some(r.deadline.map_or(due, |old| old.min(due)));
+        }
+        r.jobs.push(Arc::new(Watch {
+            signal: Mutex::new(Signal::Active(job)),
+        }));
+        Self { request, token }
+    }
+    pub(crate) fn finish(&self, cancelled: bool) {
+        *self.request.jobs.last().unwrap().signal.lock().unwrap() = Signal::Finished(cancelled);
+    }
+    pub(crate) fn cancelled(&self) -> bool {
+        self.request.cancelled()
+    }
+    fn context(&self) -> Stack {
+        RefCell::new(vec![Active {
+            pool_watch: None,
+            owner: None,
+            request: self.request.clone(),
+            token: self.token.clone(),
+        }])
+    }
+    pub(crate) async fn run<T>(&self, work: impl Future<Output = T>) -> T {
+        TASK.scope(self.context(), work).await
+    }
+    pub(crate) fn sync<T>(&self, work: impl FnOnce() -> T) -> T {
+        TASK.sync_scope(self.context(), work)
+    }
+}
+
+pub fn in_job() -> bool {
+    current().is_some_and(|r| !r.jobs.is_empty())
+}
+
+pub(crate) fn scope_id() -> u64 {
+    current().map_or(0, |r| r.id)
 }
 
 pub fn spawned_task(work: impl Future<Output = ()>) -> impl Future<Output = ()> {
@@ -197,11 +312,39 @@ pub(crate) fn spawned_worker(work: impl FnOnce()) -> impl FnOnce() {
     }
 }
 
-pub(crate) fn enter(owner: i64, token: i64, request: Arc<Request>) {
+// A pool must finish handing off each claimed connection and join all
+// workers even when its owner is cancelled. Route cancellation to the
+// transport instead of interrupting queue operations and cleanup.
+pub(crate) fn supervise_pool(
+    owner: i64,
+    stop: impl FnOnce() + Send + 'static,
+) -> Result<(), String> {
+    let Some(request) = current() else {
+        return Ok(());
+    };
+    let parent = request.clone();
+    let driver = crate::http2::DRIVER.as_ref().map_err(|e| e.to_string())?;
+    let watch = driver.spawn(async move {
+        cancelled(Some(parent)).await;
+        stop();
+    });
     stack(|s| {
         s.borrow_mut().push(Active {
             owner: Some(owner),
-            token: Arc::new(Token(token)),
+            pool_watch: Some(watch),
+            token: None,
+            request,
+        })
+    });
+    Ok(())
+}
+
+pub(crate) fn enter(owner: i64, token: i64, request: Arc<Request>) {
+    stack(|s| {
+        s.borrow_mut().push(Active {
+            pool_watch: None,
+            owner: Some(owner),
+            token: Some(Arc::new(Token(token))),
             request: request.clone(),
         })
     });
@@ -217,14 +360,19 @@ pub(crate) fn leave(owner: i64) {
 }
 
 pub(crate) fn current() -> Option<Arc<Request>> {
-    IO.try_with(Arc::clone)
-        .ok()
-        .or_else(|| stack(|s| s.borrow().last().map(|a| a.request.clone())))
+    IO.try_with(Arc::clone).ok().or_else(|| {
+        stack(|s| {
+            s.borrow()
+                .last()
+                .filter(|a| a.pool_watch.is_none())
+                .map(|a| a.request.clone())
+        })
+    })
 }
 
 pub fn check() -> Result<(), String> {
-    if current().is_some_and(|r| r.cancelled()) {
-        Err(CANCELLED.into())
+    if let Some(r) = current().filter(|r| r.cancelled()) {
+        Err(r.message().into())
     } else {
         Ok(())
     }
@@ -238,7 +386,7 @@ pub async fn sleep(duration: Duration) -> Result<(), String> {
     let start = Instant::now();
     loop {
         if request.cancelled() {
-            return Err(CANCELLED.into());
+            return Err(request.message().into());
         }
         let left = duration.saturating_sub(start.elapsed());
         if left.is_zero() {
@@ -260,8 +408,10 @@ pub extern "C" fn dlisp_loop_checkpoint() -> *mut crate::value::DlispValue {
         ticks.set(n);
         n
     });
-    if tick == 0 && current().is_some_and(|r| r.cancelled()) {
-        return crate::errors::raise_message(CANCELLED);
+    if tick == 0
+        && let Some(r) = current().filter(|r| r.cancelled())
+    {
+        return crate::errors::raise_message(r.message());
     }
     std::ptr::null_mut()
 }
@@ -300,7 +450,7 @@ pub async fn loop_checkpoint(ticks: &mut u8) -> Result<(), String> {
     {
         tokio::task::yield_now().await;
         if request.cancelled() {
-            return Err(CANCELLED.into());
+            return Err(request.message().into());
         }
     }
     Ok(())
@@ -317,11 +467,12 @@ pub fn blocking<F: FnOnce() -> T, T>(work: F) -> impl FnOnce() -> T {
     }
 }
 
-pub(crate) async fn cancelled(request: Option<Arc<Request>>) {
+pub(crate) async fn cancelled(request: Option<Arc<Request>>) -> &'static str {
     if let Some(request) = request {
         while !request.cancelled() {
             tokio::time::sleep(STEP).await;
         }
+        request.message()
     } else {
         std::future::pending().await
     }
@@ -338,7 +489,7 @@ pub(crate) fn wait_io<F: Future>(work: F) -> Result<F::Output, String> {
     futures::executor::block_on(async {
         tokio::select! {
             biased;
-            _ = cancelled(Some(request))=>Err(CANCELLED.into()),
+            message = cancelled(Some(request))=>Err(message.into()),
             output=work=>Ok(output),
         }
     })
@@ -350,7 +501,7 @@ pub(crate) fn receive<T>(rx: &std::sync::mpsc::Receiver<T>) -> Result<Option<T>,
     };
     loop {
         if request.cancelled() {
-            return Err(CANCELLED.into());
+            return Err(request.message().into());
         }
         match rx.recv_timeout(STEP) {
             Ok(value) => return Ok(Some(value)),

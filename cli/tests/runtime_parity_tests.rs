@@ -4754,3 +4754,15 @@ fn reverse_order_transfers_and_atomic_increments_survive_contention() {
         }
     }
 }
+
+#[path = "runtime_parity_tests/client.rs"]
+mod client;
+
+#[path = "runtime_parity_tests/channels.rs"]
+mod channels;
+
+#[path = "runtime_parity_tests/service_http.rs"]
+mod service_http;
+
+#[path = "runtime_parity_tests/jobs.rs"]
+mod jobs;

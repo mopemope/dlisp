@@ -106,3 +106,84 @@ mod tests {
         .unwrap();
     }
 }
+
+// A Rust heap object (including a suspended future) is not scanned by
+// Boehm. Keep one traced slot alive until the last Rust owner goes away.
+use crate::value::DlispValue;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+unsafe extern "C" {
+    fn GC_malloc_uncollectable(size: usize) -> *mut c_void;
+    fn GC_free(p: *mut c_void);
+}
+static ROOTS: AtomicUsize = AtomicUsize::new(0);
+pub fn root_count() -> usize {
+    ROOTS.load(Ordering::Relaxed)
+}
+
+#[derive(Debug)]
+struct Slot(usize);
+impl Drop for Slot {
+    fn drop(&mut self) {
+        dlisp_gc_init();
+        unsafe { GC_free(self.0 as *mut c_void) };
+        ROOTS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// An owning reference to a traced value. Identity is the value address,
+/// not the address of the separately allocated root slot.
+#[derive(Debug, Clone)]
+pub struct Root {
+    address: usize,
+    _slot: Arc<Slot>,
+}
+impl Root {
+    /// # Safety
+    /// The pointer must refer to a live Boehm object during construction.
+    pub unsafe fn new(value: *mut DlispValue) -> Self {
+        dlisp_gc_init();
+        unsafe {
+            let slot =
+                GC_malloc_uncollectable(std::mem::size_of::<usize>()).cast::<*mut DlispValue>();
+            if slot.is_null() {
+                std::alloc::handle_alloc_error(std::alloc::Layout::new::<usize>());
+            }
+            slot.write(value);
+            ROOTS.fetch_add(1, Ordering::Relaxed);
+            Self {
+                address: value as usize,
+                _slot: Arc::new(Slot(slot as usize)),
+            }
+        }
+    }
+    pub fn ptr(&self) -> *mut DlispValue {
+        self.address as *mut DlispValue
+    }
+    pub fn address(&self) -> u64 {
+        self.address as u64
+    }
+}
+impl PartialEq for Root {
+    fn eq(&self, other: &Self) -> bool {
+        self.address == other.address
+    }
+}
+impl Eq for Root {}
+impl PartialOrd for Root {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Root {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.address.cmp(&other.address)
+    }
+}
+impl std::hash::Hash for Root {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.address.hash(h)
+    }
+}

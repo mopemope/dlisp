@@ -102,10 +102,22 @@
 (defun http-response (status body)
   (hash-map :status status :body body))
 
+(defun http-json-response (status value)
+  (assoc (http-response status (json-stringify value))
+         :headers {"Content-Type" "application/json"}))
+
+(defun http-read-json (request)
+  (try (json-parse (utf8-decode (get request :body)))
+       (catch err (throw :http-invalid-json))))
+
 (defun http-reason (code)
-  (get (hash-map 200 "OK" 201 "Created" 400 "Bad Request" 404 "Not Found"
-                 411 "Length Required" 413 "Content Too Large" 417 "Expectation Failed"
-                 500 "Internal Server Error" 504 "Gateway Timeout") code))
+  (get (hash-map 200 "OK" 201 "Created" 202 "Accepted" 204 "No Content"
+                 400 "Bad Request" 401 "Unauthorized" 403 "Forbidden" 404 "Not Found"
+                 405 "Method Not Allowed" 409 "Conflict" 411 "Length Required"
+                 413 "Content Too Large" 415 "Unsupported Media Type" 417 "Expectation Failed"
+                 422 "Unprocessable Content" 429 "Too Many Requests"
+                 500 "Internal Server Error" 502 "Bad Gateway"
+                 503 "Service Unavailable" 504 "Gateway Timeout") code))
 
 (defun http-body? (data)
   (or (string? data)
@@ -117,6 +129,15 @@
   (let ((alternative (http-alt-svc client)))
     (when alternative (tcp-write-line client (str "Alt-Svc: " alternative)))))
 
+(defun http-response-head (client response default-type)
+  ;; Validate all fields before writing the status line.
+  (let ((fields (get response :headers {})))
+    (let ((text (try (if default-type (http-format-headers fields default-type)
+                                      (http-format-headers fields))
+                     (catch err (throw 500)))))
+      (http-status-line client (get response :status))
+      (unless (= text "") (tcp-write client text)))))
+
 (defun http-send-buffered (client response persistent)
   (unless (map? response) (throw 500))
   (let ((status (get response :status)) (body (get response :body))
@@ -124,11 +145,10 @@
     (unless (and (http-reason status)
                  (if chunked (and (vector? body) (every http-body? body)) (http-body? body)))
       (throw 500))
-    (http-status-line client status)
-    (tcp-write-line client
+    (http-response-head client response
       (if (if chunked (some (lambda (part) (vector? part)) body) (vector? body))
-          "Content-Type: application/octet-stream"
-          "Content-Type: text/plain; charset=utf-8"))
+          "application/octet-stream"
+          "text/plain; charset=utf-8"))
     (tcp-write-line client
       (if chunked "Transfer-Encoding: chunked"
           (str "Content-Length: " (if (vector? body) (count body) (string-byte-length body)))))
@@ -150,23 +170,27 @@
 (defun http-send (client response persistent)
   (unless (map? response) (throw 500))
   (let ((producer (get response :producer)) (status (get response :status)))
-    (if producer
-        (progn
-          (unless (http-reason status) (throw 500))
-          (http-status-line client status)
-          (tcp-write-line client "Content-Type: application/octet-stream")
-          (tcp-write-line client "Transfer-Encoding: chunked")
-          (tcp-write-line client (if persistent "Connection: keep-alive" "Connection: close"))
-          (tcp-write-line client "")
-          ;; No second status line or successful terminator after a failed callback.
-          (let ((out (http-stream-open client)))
-            (try
-              (http-produce out producer)
-              (tcp-close out)
-              (catch err
-                (try (tcp-close out) (catch closed nil))
-                (throw "response interrupted")))))
-        (http-send-buffered client response persistent))))
+    (cond
+      ((= status 204)
+        (unless (http-reason status) (throw 500))
+        (http-response-head client response nil)
+        (tcp-write-line client (if persistent "Connection: keep-alive" "Connection: close"))
+        (tcp-write-line client ""))
+      (producer
+        (unless (http-reason status) (throw 500))
+        (http-response-head client response "application/octet-stream")
+        (tcp-write-line client "Transfer-Encoding: chunked")
+        (tcp-write-line client (if persistent "Connection: keep-alive" "Connection: close"))
+        (tcp-write-line client "")
+        ;; No second status line or successful terminator after a failed callback.
+        (let ((out (http-stream-open client)))
+          (try
+            (http-produce out producer)
+            (tcp-close out)
+            (catch err
+              (try (tcp-close out) (catch closed nil))
+              (throw "response interrupted")))))
+      (true (http-send-buffered client response persistent)))))
 
 (defun http-write-response (client response)
   (http-send client response false))
@@ -224,7 +248,9 @@
     (let ((response (try
                       (when (http-cancel token "dispatch")
                         (handler (assoc request :cancel-token token)))
-                      (catch err nil))))
+                      (catch err
+                        (when (= (error-value err) :http-invalid-json)
+                          (http-response 400 (http-reason 400)))))))
       (if (http-cancel token "expired")
           (progn
             (http-cancel handle "end")
@@ -288,6 +314,7 @@
                                       (assoc base :body (nth fields 3))))))
             (unless (map? response) (throw 500))
             (let ((status (get response :status)) (body (get response :body))
+                  (headers (get response :headers {}))
                   (callback (get response :websocket)))
               (cond
                 (callback (if (= (nth fields 0) "CONNECT")
@@ -295,11 +322,12 @@
                                    (catch bad (http2-reply stream 400 ["Bad Request"])))
                               (http2-reply stream 400 ["Bad Request"])))
                 ((not (http-reason status)) (throw 500))
+                ((= status 204) (http2-reply stream status [] headers))
                 ((get response :producer)
-                  (progn (http2-reply stream status "stream")
+                  (progn (http2-reply stream status "stream" headers)
                          (http-produce stream (get response :producer))))
                 (true (http2-reply stream status
-                        (if (get response :chunked false) body (vector body))))))))))
+                        (if (get response :chunked false) body (vector body)) headers))))))))
     (catch err (http2-reply stream 500 ["Internal Server Error"]))))
 
 (defun http2-process (stream handler)
@@ -430,7 +458,7 @@
   (when (http-cancel (get request :cancel-token) ms)
     (throw "HTTP handler cancelled")))
 
-(defun http-run (listener handler pool)
+(defun http-run-pool (listener handler pool)
   (let ((failure (try (progn (http-accept listener handler pool) nil)
                       (catch err
                         (let ((failed (try (tcp-close listener) (catch closed false))))
@@ -438,8 +466,20 @@
     ;; Connection workers can submit streams until they exit.
     (http-stop-pool pool 1 "join-client")
     (http-stop-pool pool 2 "join-stream")
-    (http-pool (nth pool 0) "finish")
     (when failure (throw failure))))
+
+(defun http-run (listener handler pool)
+  (let ((service (nth pool 0)))
+    (try
+      (progn (http-cancel service "pool")
+             (http-run-pool listener handler pool))
+      (catch err
+        (http-cancel service "end")
+        (http-pool service "finish")
+        (throw (error-value err))))
+    (http-cancel service "end")
+    (http-pool service "finish")
+    nil))
 
 (defun http-serve-with (listener handler options)
   (let ((service (http-configure listener "start" options)))
@@ -450,3 +490,19 @@
   (http-serve-with listener handler (hash-map :stream-path path)))
 
 (defun http-serve (listener handler) (http-serve-with listener handler (hash-map)))
+
+;; http-fetch leaves response bodies untouched, including binary payloads.
+(defun http-get (url options)
+  (http-fetch url (assoc options :method "GET")))
+
+(defun http-post (url body options)
+  (http-fetch url (assoc (assoc options :method "POST") :body body)))
+
+(defun http-post-json (url value options)
+  (let ((headers (get options :headers {})))
+    (let ((other (reduce (lambda (m k)
+                           (if (and (string? k) (= (string-lower k) "content-type"))
+                               (dissoc m k) m))
+                         headers (keys headers))))
+      (http-post url (json-stringify value)
+        (assoc options :headers (assoc other "content-type" "application/json"))))))

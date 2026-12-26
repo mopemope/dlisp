@@ -51,7 +51,7 @@ pub async fn command_output(
     let mut err = child.0.stderr.take().unwrap();
     let result = tokio::select! {
         biased;
-        _ = crate::http_cancel::cancelled(Some(request)) => Err(crate::http_cancel::CANCELLED.to_string()),
+        message = crate::http_cancel::cancelled(Some(request)) => Err(message.to_string()),
         result = async {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();

@@ -619,3 +619,38 @@
                    ,(vector (apply vector names) result))))
             (throw "duplicate dosync binding")))
       (throw "dosync requires ((name ref) ...)")))
+
+(defun sleep-until (deadline)
+  (sleep (remaining-ms deadline))
+  nil)
+
+(defun after-ms (ms f &rest args)
+  (let ((deadline (deadline-ms ms)))
+    (task (lambda ()
+            (sleep-until deadline)
+            (apply f args)))))
+
+(defun every-ms (ms f &rest args)
+  (if (and (= (type-of ms) "integer") (> ms 0))
+      (task (lambda ()
+              (while true
+                (sleep ms)
+                (apply f args))))
+      (throw "every-ms requires a positive integer interval")))
+
+;; The body receives the handle. Always request cancellation and wait
+;; for cleanup before returning or propagating an exception.
+(defun call-with-task (child body)
+  (let ((result (try (body child)
+                     (catch e
+                       (cancel child)
+                       (join child)
+                       (throw (error-value e))))))
+    (cancel child)
+    (join child)
+    result))
+
+(defmacro with-task (binding &rest body)
+  (if (and (list? binding) (>= (count binding) 2) (symbol? (first binding)))
+      `(call-with-task (task ,@(rest binding)) (lambda (,(first binding)) ,@body))
+      (throw "with-task requires (name function args...)")))

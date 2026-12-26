@@ -123,6 +123,16 @@ ws.onmessage = event => { console.log(event.data); ws.close() }
 
 サンプルではサーバーの優先順で `echo.v2`、次に `echo.v1` を選びます。接続後に `ws.protocol` で結果を確認できます。相手が対応していれば `/ws` と `/ws-stream` で permessage-deflate も使います。
 
+### 別の DLisp プロセスから JSON を送る
+
+上のサーバーを起動したまま、別の端末で実行します。[クライアント例](example-lisp/service_request.lisp) は期限付きタスクから JSON を POST し、応答のステータスと商品名を表示します。
+
+```sh
+target/debug/dlisp example-lisp/service_request.lisp http://127.0.0.1:8080/echo
+```
+
+`200` と `猫` が順に表示されます。[HTTP クライアント](spec.md#http-クライアント) と [結果付きタスク](spec.md#結果付きタスク) でオプションを確認できます。
+
 ### HTTP/3 で起動する
 
 証明書と秘密鍵を用意し、UDP ポートを指定します。別の端末から HTTP/3 対応版の curl で確認できます。以下は localhost 用の証明書を使う例です。

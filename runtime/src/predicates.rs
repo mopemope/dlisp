@@ -128,6 +128,7 @@ pub unsafe extern "C" fn dlisp_type_of(val: *mut DlispValue) -> *mut DlispValue 
                 }
                 ValueType::Channel => "channel",
                 ValueType::Atom => "atom",
+                ValueType::Task => "task",
                 ValueType::Ref => "ref",
                 ValueType::NativePtr => "native_ptr",
                 ValueType::Error => "error",

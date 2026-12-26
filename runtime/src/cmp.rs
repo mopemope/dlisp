@@ -176,6 +176,7 @@ unsafe fn compare_values(
                     })
             }
             (ValueType::Channel, ValueType::Channel)
+            | (ValueType::Task, ValueType::Task)
             | (ValueType::Ref, ValueType::Ref)
             | (ValueType::Atom, ValueType::Atom) => (*a).opaque_ptr() == (*b).opaque_ptr(),
             (ValueType::Error, ValueType::Error) if strict => compare_values(

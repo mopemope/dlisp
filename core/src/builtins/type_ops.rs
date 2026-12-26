@@ -129,6 +129,7 @@ pub fn type_of(args: &[Value]) -> futures::future::LocalBoxFuture<'static, Resul
             Value::Map(_) | Value::MapLiteral(_) => "map",
             Value::Nil => "nil",
             Value::Channel(_) => "channel",
+            Value::Task(_) => "task",
             Value::Ref(_) => "ref",
             Value::Atom(_) => "atom",
         };

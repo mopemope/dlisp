@@ -15,7 +15,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 pub(crate) enum Socket {
-    Service(Arc<Server>),
+    Service(Arc<Server>, i64),
     Cancellation(Arc<crate::http_cancel::Request>),
     ChunkWriter(Mutex<Option<Arc<Socket>>>),
     WsParts(bool, Mutex<Box<crate::websocket::Parts>>),
@@ -134,6 +134,7 @@ pub struct Request {
 }
 
 pub enum Arg {
+    Headers(Vec<(String, String)>),
     Parts(Vec<Arg>),
     Text(String),
     Bytes(Vec<u8>),
@@ -195,6 +196,34 @@ pub fn call(name: &str, args: &[Arg]) -> Result<Output, String> {
         } else {
             format!("{name}: {error}")
         }
+    })
+}
+
+fn attach_stream(
+    stream: std::net::TcpStream,
+    server: Arc<Server>,
+    config: Option<Arc<rustls::ServerConfig>>,
+    advertisement: Option<crate::http3::Advertisement>,
+) -> Result<Output, String> {
+    let io_error = |e: std::io::Error| e.to_string();
+    stream.set_nonblocking(false).map_err(io_error)?;
+    let timeout = Some(server.timeouts().io);
+    stream.set_read_timeout(timeout).map_err(io_error)?;
+    stream.set_write_timeout(timeout).map_err(io_error)?;
+    let peer = server.attach(Some(&stream))?;
+    if let Some(config) = config {
+        return insert(Socket::Tls(
+            Mutex::new(State::Fresh(stream, config)),
+            advertisement,
+            peer,
+        ));
+    }
+    insert(Socket::Stream {
+        peer,
+        reader: Mutex::new(BufReader::new(Transport(
+            stream.try_clone().map_err(io_error)?,
+        ))),
+        writer: Mutex::new(Transport(stream)),
     })
 }
 
@@ -284,25 +313,28 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                     Err(e) => return Err(e.to_string()),
                 }
             };
-            stream.set_nonblocking(false).map_err(io_error)?;
-            let timeout = Some(server.timeouts().io);
-            stream.set_read_timeout(timeout).map_err(io_error)?;
-            stream.set_write_timeout(timeout).map_err(io_error)?;
-            let peer = server.attach(Some(&stream))?;
-            if let Some(config) = config {
-                return insert(Socket::Tls(
-                    Mutex::new(State::Fresh(stream, config)),
-                    advertisement,
-                    peer,
-                ));
-            }
-            insert(Socket::Stream {
-                peer,
-                reader: Mutex::new(BufReader::new(Transport(
-                    stream.try_clone().map_err(io_error)?,
-                ))),
-                writer: Mutex::new(Transport(stream)),
-            })
+            attach_stream(stream, server, config, advertisement)
+        }
+        ("tcp-connect", [Text(address), Int(ms @ 1..=86_400_000)]) => {
+            crate::http_cancel::check()?;
+            // Drive asynchronous DNS and all address attempts under a single
+            // deadline, even when a JIT call blocks its current-thread runtime.
+            let _driver = crate::http2::DRIVER
+                .as_ref()
+                .map_err(|e| e.to_string())?
+                .enter();
+            let stream = crate::http_cancel::wait_io(async {
+                tokio::time::timeout(
+                    Duration::from_millis(*ms as u64),
+                    tokio::net::TcpStream::connect(address.as_str()),
+                )
+                .await
+                .map_err(|_| "timeout")?
+                .and_then(tokio::net::TcpStream::into_std)
+                .map_err(io_error)
+            })??;
+            crate::http_cancel::check()?;
+            attach_stream(stream, Server::new(), None, None)
         }
         (
             "http-settings",
@@ -347,7 +379,7 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                 path,
             )?;
             if start {
-                insert(Socket::Service(server.clone()))
+                insert(Socket::Service(server.clone(), *id))
             } else {
                 Ok(Output::Success)
             }
@@ -361,7 +393,7 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
         )),
         ("http-pool", [Int(id), Text(op)]) => {
             let socket = lookup(*id)?;
-            let Socket::Service(server) = socket.as_ref() else {
+            let Socket::Service(server, _) = socket.as_ref() else {
                 return Err("expected service".into());
             };
             if op == "finish" {
@@ -369,6 +401,21 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                 return Ok(Output::Success);
             }
             Ok(server.pool(op)?.map_or(Output::Eof, Output::Int))
+        }
+        ("http-cancel", [Int(id), Text(mode)]) if mode == "pool" => {
+            let socket = lookup(*id)?;
+            let Socket::Service(server, listener) = socket.as_ref() else {
+                return Err("expected service".into());
+            };
+            let listener = *listener;
+            let server = server.clone();
+            crate::http_cancel::supervise_pool(*id, move || {
+                // IDs are never reused. A concurrently closed listener may
+                // already be gone, but its active requests still need a stop.
+                let _ = dispatch("tcp-close", &[Int(listener)]);
+                server.force_stop();
+            })?;
+            Ok(Output::Success)
         }
         ("http-cancel", [Int(id), Text(mode)]) if mode == "begin" => {
             use crate::http_cancel::{Request, Source};
@@ -412,7 +459,7 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
             let socket = lookup(*id)?;
             let duration = Duration::from_millis(*ms as u64);
             let cancelled = match socket.as_ref() {
-                Socket::Service(server) => server.cancelled(duration),
+                Socket::Service(server, _) => server.cancelled(duration),
                 Socket::Cancellation(r) => r.wait(duration),
                 _ => return Err("expected request token".into()),
             };
@@ -600,17 +647,29 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
             }
             _ => Err("expected HTTP/1.1 body".into()),
         },
+        ("http-format-headers", [Arg::Headers(fields)]) => {
+            crate::http::format_headers(fields, None)
+        }
+        ("http-format-headers", [Arg::Headers(fields), Text(default_type)]) => {
+            crate::http::format_headers(fields, Some(default_type))
+        }
         ("http2-next" | "http2-reply", [Int(id), rest @ ..]) => {
+            let (rest, headers) = match (name, rest) {
+                ("http2-reply", [args @ .., Arg::Headers(fields)]) => {
+                    (args, crate::http::response_headers(fields)?)
+                }
+                _ => (rest, http::HeaderMap::new()),
+            };
             let socket = lookup(*id)?;
             if let Socket::Exchange(exchange) = socket.as_ref() {
                 let mut stream = exchange.lock().unwrap();
                 return match (name, rest) {
                     ("http2-next", []) => stream.request(),
                     ("http2-reply", [Int(status), Text(mode)]) if mode == "stream" => {
-                        stream.begin(*status)
+                        stream.begin(*status, headers)
                     }
                     ("http2-reply", [Int(status), Arg::Parts(parts)]) => {
-                        stream.reply(*status, parts)
+                        stream.reply(*status, parts, headers)
                     }
                     _ => Err("invalid stream arguments".into()),
                 };
@@ -625,7 +684,9 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
             match (name, rest) {
                 ("http2-next", []) => session.next(false),
                 ("http2-next", [Text(mode)]) if mode == "stream" => session.next(true),
-                ("http2-reply", [Int(status), Arg::Parts(parts)]) => session.reply(*status, parts),
+                ("http2-reply", [Int(status), Arg::Parts(parts)]) => {
+                    session.reply(*status, parts, headers)
+                }
                 _ => Err("invalid HTTP/2 arguments".into()),
             }
         }
@@ -711,7 +772,7 @@ fn dispatch(name: &str, args: &[Arg]) -> Result<Output, String> {
                 let mut table = TABLE.lock().unwrap();
                 if matches!(
                     table.sockets.get(id).map(Arc::as_ref),
-                    Some(Socket::Service(_) | Socket::Cancellation(_))
+                    Some(Socket::Service(..) | Socket::Cancellation(_))
                 ) {
                     return Err("cannot close HTTP service as socket".into());
                 }
@@ -768,7 +829,21 @@ unsafe fn compiled(name: &str, args: *mut DlispValue) -> *mut DlispValue {
         .into_iter()
         .enumerate()
         .map(|(i, ptr)| unsafe {
-            if name == "http2-reply"
+            if matches!((name, i), ("http-format-headers", 0) | ("http2-reply", 3))
+                && ptr.as_ref().is_some_and(|v| v.type_ == ValueType::Map)
+            {
+                let text = |value: *mut DlispValue| {
+                    let v = value.as_ref()?;
+                    if v.type_ != ValueType::String || v.payload.str_val.is_null() {
+                        return None;
+                    }
+                    Some(CStr::from_ptr(v.payload.str_val).to_str().ok()?.to_owned())
+                };
+                crate::maps::map_entries((*ptr).payload.map_val)
+                    .map(|(key, value)| Some((text(key)?, text(value)?)))
+                    .collect::<Option<Vec<_>>>()
+                    .map_or(Arg::Other, Arg::Headers)
+            } else if name == "http2-reply"
                 && i == 2
                 && ptr.as_ref().is_some_and(|v| v.type_ == ValueType::Vector)
             {
@@ -828,6 +903,13 @@ unsafe fn compiled(name: &str, args: *mut DlispValue) -> *mut DlispValue {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_tcp_listen(args: *mut DlispValue) -> *mut DlispValue {
     unsafe { compiled("tcp-listen", args) }
+}
+
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_tcp_connect(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("tcp-connect", args) }
 }
 
 /// # Safety
@@ -979,6 +1061,12 @@ pub unsafe extern "C" fn dlisp_http2_reply(args: *mut DlispValue) -> *mut DlispV
 /// # Safety
 /// `args` must be null or a valid runtime argument list.
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_http_format_headers(args: *mut DlispValue) -> *mut DlispValue {
+    unsafe { compiled("http-format-headers", args) }
+}
+/// # Safety
+/// `args` must be null or a valid runtime argument list.
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_tls_listen(args: *mut DlispValue) -> *mut DlispValue {
     unsafe { compiled("tls-listen", args) }
 }
@@ -1062,7 +1150,7 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn cancellation_token_cannot_be_closed_as_socket() {
-    let Output::Int(id) = insert(Socket::Service(Server::new())).unwrap() else {
+    let Output::Int(id) = insert(Socket::Service(Server::new(), -1)).unwrap() else {
         unreachable!()
     };
     assert!(call("tcp-close", &[Arg::Int(id)]).is_err());

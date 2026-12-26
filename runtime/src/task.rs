@@ -2,7 +2,7 @@ use std::ffi::c_void;
 
 use tokio::runtime::Runtime;
 
-use crate::constructors::dlisp_make_int;
+use crate::constructors::dlisp_make_nil;
 use crate::gc::{GC_call_with_stack_base, dlisp_gc_init};
 use crate::value::{DlispValue, ValueType};
 
@@ -126,16 +126,9 @@ pub unsafe extern "C" fn dlisp_spawn(closure_ptr: *mut DlispValue) {
     };
     let closure_data = unsafe { &*closure_data_ptr };
 
-    // Pin the closure wrapper and its data block for process lifetime:
-    // between this call and the blocking thread's first GC registration,
-    // only non-scanned memory (tokio task state holding the addresses as
-    // usize values) mentions them, so the collector could reclaim them in
-    // that window. Same trade-off as channel/atom pinning: closures spawned
-    // in unbounded loops grow the registry.
-    crate::concurrency::pin_handle(closure_ptr);
-    // The registry only needs the address rooted; the closure record is a
-    // GC block of its own shape, so cast it to the registry's element type.
-    crate::concurrency::pin_handle(closure_data_ptr.cast::<DlispValue>());
+    // One traced root covers the wrapper, closure record and captured
+    // environment, including the interval before worker registration.
+    let root = unsafe { crate::gc::Root::new(closure_ptr) };
 
     let (func_ptr_val, env_ptr_val) = if crate::builtin_values::name(closure_data).is_some() {
         (
@@ -156,6 +149,7 @@ pub unsafe extern "C" fn dlisp_spawn(closure_ptr: *mut DlispValue) {
 
         with_gc_registered(|| unsafe {
             let _res = GC_call_with_stack_base(run_closure_wrapper, local_closure_ptr);
+            drop(root);
         });
     }));
 }
@@ -171,19 +165,20 @@ extern "C" fn call_spawned_builtin(closure: *mut c_void) -> i64 {
 pub unsafe extern "C" fn dlisp_sleep(val: *mut DlispValue) -> *mut DlispValue {
     unsafe {
         if (*val).type_ != ValueType::Int {
-            eprintln!("Type Error: sleep requires integer");
-            std::process::abort();
+            return crate::errors::raise_message("sleep argument must be an integer");
         }
-        let ms = (*val).payload.int_val as u64;
+        let Ok(ms) = u64::try_from((*val).payload.int_val) else {
+            return crate::errors::raise_message("sleep duration cannot be negative");
+        };
         let delay = std::time::Duration::from_millis(ms);
         if let Some(request) = crate::http_cancel::current() {
             if request.wait(delay) {
-                return crate::errors::raise_message(crate::http_cancel::CANCELLED);
+                return crate::errors::raise_message(request.message());
             }
         } else {
             std::thread::sleep(delay);
         }
-        dlisp_make_int(0) // return nil
+        dlisp_make_nil()
     }
 }
 
