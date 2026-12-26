@@ -958,7 +958,9 @@ fn script_io_untrusted_storage_rejects_before_staging() {
         let mut cmd = program_command(
             r#"(try (write-file "target" "new") (catch e (print (error-value e))))
                (try (write-file "missing" "new") (catch e (print (error-value e))))
-               (try (generate-json-lines abs 1 "target") (catch e (print (error-value e))))"#,
+               (try (generate-json-lines abs 1 "target") (catch e (print (error-value e))))
+               (try (generate-csv (lambda (i) [i]) 1 "target") (catch e (print (error-value e))))
+               (try (map-tsv (lambda (row) row) "target" "missing") (catch e (print (error-value e))))"#,
             mode,
             &dir,
         );
@@ -967,7 +969,7 @@ fn script_io_untrusted_storage_rejects_before_staging() {
             cmd.env("DLISP_TRUSTED_WRITE_DEVICES", devices)
                 .assert()
                 .success()
-                .stdout("write-file error: untrusted storage\n".repeat(3))
+                .stdout("write-file error: untrusted storage\n".repeat(5))
                 .stderr(if mode == "checked-jit" {
                     "JIT main: compiled\n"
                 } else {
