@@ -228,6 +228,44 @@
                               nil xs)))
       (throw "string-join requires a string separator")))
 
+(defun read-lines (path)
+  (let ((text (read-file path)))
+    (if (nil? text) nil (string-lines text))))
+
+(defun json-lines-parse (text)
+  (apply vector
+         (map-indexed
+           (lambda (i line)
+             (try (json-parse line)
+                  (catch err
+                    (let ((message (error-value err)))
+                      (throw (if (= message "HTTP handler cancelled") message
+                                 (format "json-lines-parse line {}: {}" (+ i 1) message)))))))
+           (string-lines text))))
+
+;; String literals preserve source line endings. Take only the final LF
+;; even when this module was checked out with CRLF.
+(defun json-lines-stringify (xs)
+  (let* ((newline "
+")
+         (lf (char-at newline (- (string-length newline) 1))))
+    (apply str
+           (map-indexed
+             (lambda (i value)
+               (try (str (json-stringify value) lf)
+                    (catch err
+                      (let ((message (error-value err)))
+                        (throw (if (= message "HTTP handler cancelled") message
+                                   (format "json-lines-stringify line {}: {}" (+ i 1) message)))))))
+             xs))))
+
+(defun read-json-lines (path)
+  (let ((text (read-file path)))
+    (if (nil? text) nil (json-lines-parse text))))
+
+(defun write-json-lines (path xs)
+  (write-file path (json-lines-stringify xs)))
+
 (defun sum (xs)
   (reduce + 0 xs))
 

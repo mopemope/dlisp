@@ -127,6 +127,10 @@
 - AOT は静的に解決した依存を同梱し、初期化はバイナリ実行時に行う。追跡できない import や未対応のモジュール式はコンパイル時にエラーになる。
 
 ## 文字列
+- `(string-lines text)` は LF または CRLF で区切った行を List で返す。途中の空行と単独の CR は残し、末尾の改行に続く空要素は追加しない。空入力は空 List。
+- `(string-split-whitespace text)` は連続する Unicode 空白を区切りとし、空でない部分を List で返す。空白だけなら空 List。
+- `(string-split-once text separator)` は最初に一致した区切り文字列の前後を 2 要素の List で返す。不一致は `nil`。空の区切りは先頭に一致する。
+- `(string-strip-prefix text prefix)` と `(string-strip-suffix text suffix)` は一致する接頭辞または接尾辞を 1 回取り除く。不一致は `nil`、全体が一致すれば空文字列。
 - `substring` は文字単位で開始位置を含み、終了位置を含まない。引数の個数・型の誤りや範囲外の位置は `try` で捕捉できる
 - `string-append` は引数がなければ空文字列を返す。引数に文字列以外の値があれば、引数が一つでもエラーになる
 - `str` は各引数を文字列に変換し、区切りを入れず順に連結する。引数がなければ空文字列を返す
@@ -211,6 +215,9 @@
   - Unix のスクリプト・REPL・テスト・AOT 実行時には、ユーザーコードの前に同じユーザーの回収記録を確認する。記録先は `XDG_STATE_HOME` と `$HOME/.local/state` の両方の「dlisp/pending-writes」（0700）。未設定・相対パスは無視する。ホーム側の記録があれば状態ディレクトリを移動しても起動時に回収できる。旧版からの移行やホームの変更時には `DLISP_RECOVERY_STATE_DIRS` に以前の状態ディレクトリの絶対パスをコロン区切りで指定すると、起動時の回収対象に加わる。参照しなくなった場所の記録はその場所を再度確認するまで残り得る。記録は保存先の親へのシンボリックリンクで、一時ディレクトリのデバイス番号・inode・予約名を含む。所有者・権限・識別情報を確認し、ロックを取得できた場合だけ回収する。親が見つからない場合は一時的な未マウントを考慮し記録を残す。記録作成に失敗しても書き込みは続ける。保存先の移動や全記録先の変更、権限不足、電源断等で記録を利用できない場合は、同じ親への次回の書き込みでも回収を試みる。利用中のロックは待たずに飛ばす。列挙・削除に失敗した場合や Unix 以外で強制終了した場合は一時ファイルが残り得る。
 - `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `list-dir`, `delete-file`, `sh`, `exec` は interpreter / JIT / AOT で利用でき、型・OS エラーを `try` で捕捉できる
 - 不存在の場合、`read-file` は `nil`、`file-exists?` / `is-dir?` / `is-file?` / `delete-file` は `false`。それ以外の OS エラーは例外。`list-dir` の列挙順は保証しない。`delete-file` はディレクトリを再帰削除する
+- `(path-join path parts...)` は 1 個以上の文字列を実行環境のパス規則で連結する。途中で絶対パスを渡すと、それまでのパスを置き換える。ファイルにはアクセスせず、親ディレクトリ参照は解決しない。指定したディレクトリ内に収まる保証はない。`(path-absolute? path)` は絶対パスなら真。
+- `path-parent` は親ディレクトリを返す。単独のファイル名なら `"."`、ルートと空入力なら `nil`。`path-name` は末尾のファイル名、`path-stem` は最後の拡張子を除いた名前、`path-extension` は先頭のドットを除く拡張子を返す。対象がなければ `nil`。例として `".env"` の拡張子は `nil`、`"a."` の拡張子は空文字列。
+- `(require "core")` の `(read-lines path)` は `read-file` の結果を `string-lines` で分割する。ファイルがなければ `nil`、空ファイルは空 List。
 - `exec` は `sh` の別名。ローカルタスクが並行する場合、両方とも子プロセスの終了待ち中に他のタスクを実行できるよう JIT は協調実行に切り替える。
 - `sh` は単一文字列なら `sh -c`、複数文字列なら実行ファイルと引数として実行し、`{:status 整数 :stdout 文字列 :stderr 文字列}` を返す。終了コードが非ゼロでも map を返し、直接指定した実行ファイルが存在しない場合は status -1。シグナル終了も status -1
 - `read-file` の内容に NUL が含まれる場合は `read-file result contains NUL`、`sh` の stdout / stderr に NUL が含まれる場合は `sh output contains NUL`。いずれも全経路で捕捉可能エラーとなり、文字列を切り捨てない
@@ -256,7 +263,7 @@
 - ハンドラーとその応答コールバックの `sleep`、`recv`、`(http-cancellable-sleep request ms)` は待機中に約 10 ミリ秒以下の間隔で確認し、キャンセル時に同じ例外を送出する。サーバーは全ワーカーの復帰を待つ。
 - 要求内の `spawn` はその時点の要求を子孫タスクに継承する。起動後に変更した期限も共有する。応答終了時（正常終了を含む）にも残った子孫をキャンセルし、実行開始前にキャンセルされた子の本体は実行しない。引数は従来どおり呼び出し元で評価する。子の終了は親や兄弟をキャンセルしない。親は子の完了を待たず、子の例外は親に伝播しない。要求外の `spawn` は独立して動く。
 - 計算ループ（`loop` / `recur`、`while`、`dotimes`、`dolist`）では 256 回の反復を目安にキャンセルを確認し、同じ例外を送出する。ネイティブ処理も次の区切りで確認する。
-  - `apply` の引数展開、`sort-by` のキー計算、`map`、`map-indexed`、`filter`、`reduce`、`some`、`every`、`find`、`for-each`、`map-keys`、`map-vals`、`append`、`reverse`、`flatten`、`zip`、JSON の値変換、`string-split`、`string-replace`、`list-dir` の走査は約 256 ステップごと。コンパイル時はリストの `count`、`nth`、`last`、`butlast`、`take`、`drop` などの内部走査も対象。
+  - `apply` の引数展開、`sort-by` のキー計算、`map`、`map-indexed`、`filter`、`reduce`、`some`、`every`、`find`、`for-each`、`map-keys`、`map-vals`、`append`、`reverse`、`flatten`、`zip`、JSON の値変換、`string-lines`、`string-split-whitespace`、`path-join`、`string-split`、`string-replace`、`list-dir` の走査は約 256 ステップごと。コンパイル時はリストの `count`、`nth`、`last`、`butlast`、`take`、`drop` などの内部走査も対象。
   - 要求内のファイル読み取り、属性取得、ディレクトリ列挙、TLS 設定読み込み、JSON 解析・シリアライズ、ファイル書き込みの準備は専用ワーカーで実行する。処理枠や結果の待機も約 10 ミリ秒ごとにキャンセルを確認する。中断できない OS 呼び出しやライブラリ処理からは復帰を待たずに離れ、結果を破棄する。呼び出し自体は復帰まで枠を使う。任意の FFI、巨大な値の単一コピー、削除開始後の `delete-file` は強制停止しない。
   - Unix の `read-line`、`read-stdin` と FIFO 読み取りは入力待ちも中断する。標準入力の読みかけのバイト列は次の読み取りで利用できる。
   - 要求内の `write-file` は準備中に 64 KiB ごと、同期後、呼び出し元での rename 直前にキャンセルを確認する。反映前にキャンセルを検出すると既存ファイルは変わらず、新規ファイルも作成しない。最終確認後の rename や反映済みの変更は取り消さない。
@@ -309,6 +316,11 @@
 - JSON 入力の文字列やキーにある `\u0000` と、変換時に検出された NUL は `try` で捕捉できる。DLisp ソースの文字列リテラルに生の NUL を直接含めると、AOT ではコンパイル時にエラーになる
 - `json-parse` と `json-stringify` も、ユーザー定義が組み込みの束縛より優先される
 - `json-parse` と `json-stringify` は名前で参照し、`map` などの高階関数に渡せる
+
+### JSON Lines
+- `(require "core")` の `(json-lines-parse text)` は LF / CRLF 区切りの各行を `json-parse` で読み、Vector を返す。末尾の改行は省略可能。空入力は空 Vector。空行は不正な行として扱い、JSON の null は要素 `nil` として残す。
+- `(json-lines-stringify xs)` は List / Vector の各要素を `json-stringify` で変換し、各行の末尾に LF を付ける。空の列と `nil` は空文字列になる。読み書きの変換エラーには 1 始まりの行番号が付く。
+- `(read-json-lines path)` はファイルを一括で読み、存在しなければ `nil` を返す。`(write-json-lines path xs)` は全行の変換に成功してから `write-file` に渡し、書き込みに成功すると `true` を返す。どちらもファイル全体をメモリ上で扱う。
 
 ## JIT / AOT
 - `defun` された関数は interpreter path と JIT path の両方を持ち得る

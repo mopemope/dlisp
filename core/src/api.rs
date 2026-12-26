@@ -109,7 +109,12 @@ pub fn usage(name: &str) -> &'static str {
         | "string-trim-right" | "string->number" | "json-parse" => "text",
         "substring" => "text start end",
         "string-append" => "strings...",
-        "string-split" => "text separator",
+        "string-lines" | "string-split-whitespace" => "text",
+        "string-split" | "string-split-once" => "text separator",
+        "string-strip-prefix" => "text prefix",
+        "string-strip-suffix" => "text suffix",
+        "path-join" => "path parts...",
+        "path-parent" | "path-name" | "path-stem" | "path-extension" | "path-absolute?" => "path",
         "string-replace" => "text from to",
         "string-starts-with?" | "string-ends-with?" | "string-contains?" | "string-index-of" => {
             "text pattern"

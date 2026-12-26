@@ -24,6 +24,7 @@ pub mod sleep;
 pub mod string_ops;
 pub mod sub;
 pub mod sys;
+mod text;
 pub mod type_ops;
 pub mod vector;
 
@@ -295,6 +296,41 @@ pub fn install(env: &mut Environment) {
     env.set(
         "string-append".to_string(),
         Value::NativeFunc(string_ops::string_append),
+    );
+    env.set(
+        "string-lines".to_string(),
+        Value::NativeFunc(text::string_lines),
+    );
+    env.set(
+        "string-split-whitespace".to_string(),
+        Value::NativeFunc(text::string_split_whitespace),
+    );
+    env.set(
+        "string-split-once".to_string(),
+        Value::NativeFunc(text::string_split_once),
+    );
+    env.set(
+        "string-strip-prefix".to_string(),
+        Value::NativeFunc(text::string_strip_prefix),
+    );
+    env.set(
+        "string-strip-suffix".to_string(),
+        Value::NativeFunc(text::string_strip_suffix),
+    );
+    env.set("path-join".to_string(), Value::NativeFunc(text::path_join));
+    env.set(
+        "path-parent".to_string(),
+        Value::NativeFunc(text::path_parent),
+    );
+    env.set("path-name".to_string(), Value::NativeFunc(text::path_name));
+    env.set("path-stem".to_string(), Value::NativeFunc(text::path_stem));
+    env.set(
+        "path-extension".to_string(),
+        Value::NativeFunc(text::path_extension),
+    );
+    env.set(
+        "path-absolute?".to_string(),
+        Value::NativeFunc(text::path_absolute_p),
     );
     env.set(
         "string-split".to_string(),

@@ -14,6 +14,17 @@ pub fn compile_builtin<M: Module>(
     match op {
         // Use the same native adapters as function values. This preserves
         // runtime arity errors, left-to-right evaluation and throw sites.
+        "string-lines" => ctx.compile_indirect_call(op, list),
+        "string-split-whitespace" => ctx.compile_indirect_call(op, list),
+        "string-split-once" => ctx.compile_indirect_call(op, list),
+        "string-strip-prefix" => ctx.compile_indirect_call(op, list),
+        "string-strip-suffix" => ctx.compile_indirect_call(op, list),
+        "path-join" => ctx.compile_indirect_call(op, list),
+        "path-parent" => ctx.compile_indirect_call(op, list),
+        "path-name" => ctx.compile_indirect_call(op, list),
+        "path-stem" => ctx.compile_indirect_call(op, list),
+        "path-extension" => ctx.compile_indirect_call(op, list),
+        "path-absolute?" => ctx.compile_indirect_call(op, list),
         "abs" => ctx.compile_indirect_call(op, list),
         "pow" => ctx.compile_indirect_call(op, list),
         "min" => ctx.compile_indirect_call(op, list),

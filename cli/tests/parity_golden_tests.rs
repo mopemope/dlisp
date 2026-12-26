@@ -26,6 +26,7 @@ const GOLDEN_EXAMPLES: &[&str] = &[
     "fib.lisp",
     "hello.lisp",
     "higher_order_aot_test.lisp",
+    "json_lines.lisp",
     "keyword_aot_test.lisp",
     "loop_recur.lisp",
     "macros.lisp",
@@ -281,6 +282,13 @@ fn examples_match_interpreter_and_aot_output() {
         if name == "collection_pipeline.lisp" {
             assert_eq!(compiled.code, 0);
             assert_eq!(compiled.stdout, "[0 2]\n[3 nil 0]\n3\n");
+        }
+        if name == "json_lines.lisp" {
+            assert_eq!(compiled.code, 0);
+            assert_eq!(
+                compiled.stdout,
+                "[\"report\",\"csv\",\"run=42\"]\n[\"notes\",null,\"todo\"]\n"
+            );
         }
         if name == "stdlib_collections.lisp" {
             assert!(compiled
