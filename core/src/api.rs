@@ -55,7 +55,7 @@ pub fn usage(name: &str) -> &'static str {
         "format" => "template values...",
         "write-file" => "path text",
         "convert-records" => {
-            "from to input output [:header] [:columns selectors] [:rename names] [:filter predicate]"
+            "from to input output [:header] [:filter predicate] [:cast column type]... [:transform column f]... [:compute name-or-append f]... [:columns selectors] [:rename names]"
         }
         "tcp-listen" => "address",
         "http-alt-svc" => "client",

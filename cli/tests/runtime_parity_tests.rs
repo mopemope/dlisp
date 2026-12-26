@@ -4367,7 +4367,7 @@ fn streaming_conversion_validates_arguments_and_never_publishes_partial_output()
                 "convert-records formats must be :csv, :tsv or :json-lines\n",
                 "convert-records requires different input and output formats\n",
                 "convert-records requires string input and output paths\n",
-                "convert-records expects :header, :columns, :rename or :filter\n",
+                "convert-records expects :header, :columns, :rename, :filter, :cast, :transform or :compute\n",
                 "convert-records named columns and :rename require :header\n",
                 ":missing\njson-lines-parse line 2: object keys differ from the first record\n",
                 "tsv write record 2: field 1 contains a tab or line break\n",
@@ -4493,6 +4493,89 @@ fn streaming_conversion_rejects_invalid_options_and_preserves_output_on_throw() 
             "convert-records record 1: unknown column \"c\"\n",
             ":stop\nsaved\n",
             "convert-records record 2: column 1 out of range for 1 fields\nsaved\n",
+        ),
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn streaming_conversion_casts_transforms_and_computes_in_order() {
+    run_case_in_modes(
+        r#"(write-file "rows" "item,qty,price,ok
+ tea ,002,2.5,true
+skip,bad,bad,no
+coffee,3,0.5,0
+")
+        (let ((extra 1))
+          (print (convert-records :csv :jsonl "rows" "rows" :header
+             :rename {"due" "total"} :columns ["item" "due" "qty" "ok" "note"]
+             :compute "cost" (lambda (r) (* (get r "qty") (get r "price")))
+             :compute "due" (lambda (r) (+ extra (get r "cost")))
+             :compute "note" (lambda (r) (if (get r "ok") (get r "item") nil))
+             :transform "item" string-trim :transform 0 string-upper
+             :transform "qty" (lambda (n) (+ n extra))
+             :cast 1 :integer :cast "price" :float :cast "ok" :boolean
+             :filter (lambda (r) (/= (get r "qty") "bad")))))
+        (print (read-file "rows"))
+        (print (convert-records :jsonl :tsv "rows" "tab" :header
+            :cast "qty" :int :compute "double" (lambda (r) (* 2 (get r "qty")))
+            :columns [0 5]))
+        (print (read-file "tab"))
+        (let ((convert convert-records))
+          (print (convert :tsv :csv "tab" "out" :header :transform 0 string-lower
+               :compute "copy" (lambda (r) (get r "item")))))
+        (print (read-file "out"))
+        (write-file "raw" "1	02
+0	03
+")
+        (print (apply convert-records (list :tsv :jsonl "raw" "raw"
+            :cast 0 :bool :cast 1 :int :compute :append (lambda (r) (* (nth r 1) 2))
+            :compute :append (lambda (r) (+ 1 (nth r 2))) :columns [3 0 1])))
+        (print (read-file "raw"))
+        (print (convert-records :jsonl :csv "raw" "raw" :cast 0 :integer :transform 0 (lambda (v) (+ 10 v))))
+        (print (read-file "raw"))
+        (print (convert-records :csv :tsv "raw" "raw" :cast 1 :boolean :compute :append (lambda (r) (nth r 1))))
+        (print (read-file "raw"))"#,
+        concat!(
+            "2\n",
+            "{\"item\":\"TEA\",\"total\":8.5,\"qty\":3,\"ok\":true,\"note\":\"TEA\"}\n",
+            "{\"item\":\"COFFEE\",\"total\":3.0,\"qty\":4,\"ok\":false,\"note\":null}\n\n",
+            "2\nitem\tdouble\nTEA\t6\nCOFFEE\t8\n\n",
+            "2\nitem,double,copy\ntea,6,tea\ncoffee,8,coffee\n\n",
+            "2\n[5,true,2]\n[7,false,3]\n\n",
+            "2\n15,true,2\n17,false,3\n\n",
+            "2\n15\ttrue\t2\ttrue\n17\tfalse\t3\tfalse\n\n",
+        ),
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn streaming_conversion_reports_cell_errors_and_discards_partial_output() {
+    run_case_in_modes(
+        r#"(write-file "rows" "n
+1
+9223372036854775808")
+        (write-file "out" "saved")
+        (print (try (convert-records :csv :jsonl "rows" "out" :header :cast "n" :int) (catch e (error-value e))))
+        (print (try (convert-records :csv :tsv "rows" "out" :header :cast "n" :int :cast 0 :float) (catch e (error-value e))))
+        (print (try (convert-records :csv :tsv "rows" "out" :header :compute "n" count) (catch e (error-value e))))
+        (print (try (convert-records :csv :tsv "rows" "out" :header :transform "n" (lambda (v) [v])) (catch e (error-value e))))
+        (print (try (convert-records :csv :jsonl "rows" "out" :compute :append (lambda (r) r)) (catch e (error-value e))))
+        (print (try (convert-records :csv :jsonl "rows" "out" :header :transform 0
+            (lambda (v) (if (= v "1") true (throw :cell)))) (catch e (error-value e))))
+        (print (try (convert-records :csv :tsv "rows" "out" :header :compute "extra"
+            (lambda (r) (if (= (get r "n") "1") nil (throw :calc)))) (catch e (error-value e))))
+        (print (read-file "out"))"#,
+        concat!(
+            "convert-records record 3: column \"n\": expected a signed 64-bit integer\n",
+            "convert-records duplicate :cast column 0\n",
+            "convert-records record 1: duplicate computed column \"n\"\n",
+            "convert-records record 2: column \"n\": expected a string, number, boolean or nil\n",
+            "convert-records record 1: column 1: expected a string, number, boolean or nil\n",
+            ":cell\n:calc\nsaved\n",
         ),
         0,
         &["interpreter", "checked-jit", "aot", "aot-release"],
