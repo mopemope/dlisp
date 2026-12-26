@@ -64,15 +64,23 @@ struct Slot {
 }
 
 impl Slot {
-    fn lock(parent: &File, directory: &str, expected: Option<(u64, u64)>) -> io::Result<Self> {
-        let lock = File::from(openat(
+    fn open(parent: &File, directory: &str) -> io::Result<File> {
+        Ok(File::from(openat(
             parent,
             directory,
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
-        )?);
-        lock.try_lock()?;
-        let info = fstat(&lock)?;
+        )?))
+    }
+
+    fn validate(
+        lock: &File,
+        parent: &File,
+        directory: &str,
+        expected: Option<(u64, u64)>,
+    ) -> io::Result<rustix::fs::Stat> {
+        use std::os::unix::fs::MetadataExt;
+        let info = fstat(lock)?;
         let path = statat(parent, directory, AtFlags::SYMLINK_NOFOLLOW)?;
         if info.st_uid != unsafe { libc::geteuid() }
             || info.st_mode & 0o777 != 0o700
@@ -83,12 +91,18 @@ impl Slot {
             return Err(io::Error::other("invalid staging directory"));
         }
         if let Some(expected) = expected {
-            use std::os::unix::fs::MetadataExt;
             let meta = lock.metadata()?;
             if (meta.dev(), meta.ino()) != expected {
                 return Err(io::Error::other("staging directory changed"));
             }
         }
+        Ok(info)
+    }
+
+    fn lock(parent: &File, directory: &str, expected: Option<(u64, u64)>) -> io::Result<Self> {
+        let lock = Self::open(parent, directory)?;
+        lock.try_lock()?;
+        let info = Self::validate(&lock, parent, directory, expected)?;
         let data = format!("data-{}", info.st_ino);
         Ok(Self {
             parent: parent.try_clone()?,

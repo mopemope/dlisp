@@ -851,12 +851,43 @@ fn startup_recovers_only_recorded_unlocked_slots_before_user_code() {
                 .timeout(Duration::from_secs(10));
             cmd
         };
-        symlink(&parent, record(meta.ino())).unwrap();
+        let upgraded = registry.join(format!(
+            "{}-{}-p{}-{}",
+            meta.dev(),
+            meta.ino(),
+            parent.metadata().unwrap().ino(),
+            slot.file_name().unwrap().to_str().unwrap()
+        ));
+        let legacy = record(meta.ino());
+        symlink(&parent, &legacy).unwrap();
+        // Do not replace a conflicting entry during migration.
+        fs::write(&upgraded, "keep").unwrap();
         probe().assert().success().stderr(stderr).stdout("true\n");
+        assert_eq!(fs::read_to_string(&upgraded).unwrap(), "keep");
+        assert!(legacy.is_symlink());
+        fs::remove_file(&upgraded).unwrap();
+
+        probe().assert().success().stderr(stderr).stdout("true\n");
+        assert_eq!(fs::read_link(&upgraded).unwrap(), parent);
+        assert!(!legacy.is_symlink());
+        // A crash after adding the new key can leave both versions.
+        symlink(&parent, &legacy).unwrap();
+        probe().assert().success().stderr(stderr).stdout("true\n");
+        assert!(!legacy.is_symlink());
+        assert!(upgraded.is_symlink());
+
+        let saved = dir.path().join("saved");
+        fs::rename(&parent, &saved).unwrap();
+        fs::create_dir(&parent).unwrap();
+        probe().assert().success().stderr(stderr).stdout("false\n");
+        assert!(upgraded.is_symlink());
+        fs::remove_dir(&parent).unwrap();
+        fs::rename(saved, &parent).unwrap();
         drop(lock);
-        fs::remove_file(record(meta.ino())).unwrap();
+        fs::remove_file(&upgraded).unwrap();
         symlink(&parent, record(meta.ino() + 1)).unwrap();
         probe().assert().success().stderr(stderr).stdout("true\n");
+        assert!(record(meta.ino() + 1).is_symlink());
         // Legacy records lack a parent inode. At least retain them if
         // the device at the mount point is different and the slot absent.
         let other_device = registry.join(format!(
@@ -866,9 +897,25 @@ fn startup_recovers_only_recorded_unlocked_slots_before_user_code() {
             "b".repeat(24)
         ));
         symlink(&parent, &other_device).unwrap();
-        symlink(&parent, record(meta.ino())).unwrap();
+        let absent = registry.join(format!(
+            "{}-{}-.dlisp-write-{}",
+            meta.dev(),
+            meta.ino(),
+            "c".repeat(24)
+        ));
+        symlink(&parent, &absent).unwrap();
+        // Older writers recorded the same slot in both state directories.
+        let home = dir.path().join(".local/state/dlisp/pending-writes");
+        fs::create_dir_all(&home).unwrap();
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(&parent, home.join(upgraded.file_name().unwrap())).unwrap();
+        symlink(&parent, home.join(legacy.file_name().unwrap())).unwrap();
+        symlink(&parent, &legacy).unwrap();
         probe().assert().success().stderr(stderr).stdout("false\n");
         assert!(other_device.is_symlink());
+        assert!(absent.is_symlink());
+        assert_eq!(fs::read_dir(home).unwrap().count(), 0);
+        assert!(!upgraded.is_symlink());
         assert!(!slot.exists());
         assert!(!record(meta.ino()).is_symlink());
     }

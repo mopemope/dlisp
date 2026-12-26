@@ -34,4 +34,4 @@ while read -r file; do
 done < "$tmp/drivers"
 
 python3 scripts/verify-power-loss.py "$kernel" "${modules[@]}" \
-    --strace "$(command -v strace)" --busybox "$(command -v busybox)" --lib-dir /usr/lib/x86_64-linux-gnu
+    --device-cache --strace "$(command -v strace)" --busybox "$(command -v busybox)" --lib-dir /usr/lib/x86_64-linux-gnu

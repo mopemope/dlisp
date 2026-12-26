@@ -1,13 +1,57 @@
 #!/usr/bin/env python3
 """Linux x86_64 guest power-cut test. Only temporary raw disks are attached."""
 import argparse
+import json
 from pathlib import Path
 import os
 import re
 import shutil
+import struct
 import subprocess as sp
 import tempfile
 import time
+
+
+# QEMU block/blklogwrites.c, log format v1. virtio-blk presents a volatile
+# write cache with explicit FLUSH, not native FUA. Reject other operations.
+SECTOR = 512
+LOG_MAGIC = 0x6A736677736872
+FLUSH = 1
+DEVICE_MARKER = b"volatile-device-control".ljust(4096, b"!")
+
+
+def durable_image(seed, log, live):
+    """Replay the guest's block requests, losing the entire unflushed tail."""
+    if len(log) < SECTOR:
+        raise ValueError("missing block log")
+    magic, version, count, size = struct.unpack_from("<QQQI", log)
+    if (magic, version, size) != (LOG_MAGIC, 1, SECTOR):
+        raise ValueError("unknown block log format")
+    visible = bytearray(seed)
+    durable = None
+    pos = SECTOR
+    for _ in range(count):
+        if pos + SECTOR > len(log):
+            raise ValueError("missing request header")
+        sector, length, flags, extra = struct.unpack_from("<QQQQ", log, pos)
+        pos += SECTOR
+        if flags == FLUSH and not (sector or length or extra):
+            durable = bytes(visible)
+            continue
+        if flags or extra or not length:
+            raise ValueError("unsupported block operation")
+        start, size = sector * SECTOR, length * SECTOR
+        if start + size > len(seed) or pos + size > len(log):
+            raise ValueError("invalid block write range")
+        visible[start:start + size] = log[pos:pos + size]
+        pos += size
+    if pos != len(log) or visible != live:
+        raise ValueError("block log does not reconstruct the live disk")
+    if durable is None:
+        raise ValueError("no device flush")
+    if DEVICE_MARKER not in visible or DEVICE_MARKER in durable:
+        raise ValueError("direct write did not remain volatile")
+    return durable
 
 
 def run(*args, **kwargs):
@@ -55,6 +99,8 @@ def initramfs(tmp, cli, busybox, libs, modules, strace):
               (unless (write-file "/disk/dest/target" payload) (throw "write failed"))
               (print "WRITES-ACKNOWLEDGED"))))''')
     (root / "old").write_bytes(b"old")
+    (root / "direct").write_bytes(DEVICE_MARKER)
+    (root / "baseline").write_bytes(b"o" * len(DEVICE_MARKER))
     (root / "payload").write_bytes(b"durable-data\n" * 100000)
     for mode in ("aot", "release"):
         exe = tmp / mode
@@ -78,7 +124,7 @@ def initramfs(tmp, cli, busybox, libs, modules, strace):
 
 
 def complete(lines, phase, mode):
-    if phase == "verify":
+    if phase in ("verify", "cache-verify"):
         return "VERIFIED" in lines
     if phase == "recover":
         if "RECOVERED" not in lines:
@@ -102,11 +148,25 @@ def complete(lines, phase, mode):
 
 def boot(tmp, kernel, archive, disk, mode, phase):
     log = tmp / "serial"
+    drive = ["-drive", "if=virtio,format=raw,cache=none,file=" + str(disk).replace(",", ",,")]
+    if phase == "cache-write":
+        trace = tmp / "requests"
+        trace.write_bytes(b"")
+        live = tmp / "live.raw"
+        shutil.copyfile(disk, live)
+        block = {
+            "driver": "blklogwrites", "node-name": "device",
+            "file": {"driver": "file", "filename": str(live)},
+            "log": {"driver": "file", "filename": str(trace)},
+            "log-sector-size": SECTOR, "log-super-update-interval": 1,
+        }
+        drive = ["-blockdev", json.dumps(block), "-device",
+                 "virtio-blk-pci,drive=device,write-cache=on,discard=off,write-zeroes=off"]
     args = ["qemu-system-x86_64", "-nodefaults", "-no-reboot", "-display", "none",
             "-machine", "accel=tcg", "-cpu", "max", "-m", "1024", "-nic", "none",
             "-serial", "stdio", "-kernel", kernel, "-initrd", archive,
             "-append", f"console=ttyS0 quiet panic=1 MODE={mode} PHASE={phase}",
-            "-drive", "if=virtio,format=raw,cache=none,file=" + str(disk).replace(",", ",,")]
+            *drive]
     with log.open("wb") as out:
         proc = sp.Popen(args, stdout=out, stderr=sp.STDOUT, stdin=sp.DEVNULL)
         try:
@@ -129,6 +189,8 @@ def main():
     parser.add_argument("--cli", type=Path, default=Path("target/debug/dlisp"))
     parser.add_argument("--busybox", type=Path, required=True, help="static x86_64 BusyBox")
     parser.add_argument("--lib-dir", type=Path, required=True, help="guest x86_64 shared libraries")
+    parser.add_argument("--device-cache", action="store_true",
+                        help="also discard writes not protected by a device flush")
     parser.add_argument("--strace", type=Path, help="guest strace to also test cuts before rename")
     parser.add_argument("--module", type=Path, action="append", default=[],
                         help="uncompressed guest .ko, repeat in dependency order")
@@ -143,18 +205,26 @@ def main():
         # A second write on the same filesystem could mask a missing
         # directory sync. Cut each operation independently.
         cases = [("create", "write", "verify"), ("replace", "write", "verify")]
+        if args.device_cache:
+            cases.extend([("cache-create", "cache-write", "cache-verify"),
+                          ("cache-replace", "cache-write", "cache-verify")])
         if args.strace:
             cases.append(("interrupted", "stage", "recover"))
         for operation, before, after in cases:
             seed = tmp / operation
             (seed / "dest").mkdir(parents=True)
             (seed / "control").write_text("old")
-            if operation != "create":
+            if before == "cache-write":
+                shutil.copyfile(tmp / "root/baseline", seed / "device-control")
+            if operation not in ("create", "cache-create"):
                 (seed / "dest" / "target").write_text("old")
             for mode in ("jit", "aot", "release"):
                 disk = tmp / f"{operation}-{mode}.raw"
                 run("mkfs.ext4", "-q", "-F", "-d", seed, disk, "64M")
                 boot(tmp, args.kernel, archive, disk, mode, before)
+                if before == "cache-write":
+                    disk.write_bytes(durable_image(disk.read_bytes(), (tmp / "requests").read_bytes(),
+                                                   (tmp / "live.raw").read_bytes()))
                 boot(tmp, args.kernel, archive, disk, mode, after)
                 print(mode, operation, "passed, unsynced control lost", flush=True)
 
