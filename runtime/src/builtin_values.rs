@@ -81,11 +81,14 @@ macro_rules! variadic {
 
 macro_rules! custom {
     ($name:literal) => {
+        custom!($name, dispatch)
+    };
+    ($name:literal, $handler:ident) => {
         ($name, {
             unsafe extern "C" fn apply(_: Ptr, args: Ptr) -> Ptr {
                 unsafe {
                     let values = native_try!(collect_sequence(args)).unwrap_or_default();
-                    let result = dispatch($name, &values);
+                    let result = $handler($name, &values);
                     std::hint::black_box(args);
                     result
                 }
@@ -338,6 +341,17 @@ static FUNCTIONS: &[(&str, Entry)] = &[
     custom!("print-str"),
     custom!("println"),
     custom!("eprintln"),
+    custom!("string-lines", text_call),
+    custom!("string-split-whitespace", text_call),
+    custom!("string-split-once", text_call),
+    custom!("string-strip-prefix", text_call),
+    custom!("string-strip-suffix", text_call),
+    custom!("path-join", text_call),
+    custom!("path-parent", text_call),
+    custom!("path-name", text_call),
+    custom!("path-stem", text_call),
+    custom!("path-extension", text_call),
+    custom!("path-absolute?", text_call),
 ];
 
 const ALIASES: &[(&str, &str)] = &[

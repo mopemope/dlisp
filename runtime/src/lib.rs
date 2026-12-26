@@ -30,6 +30,7 @@ pub mod print;
 pub mod strings;
 pub mod sys;
 pub mod task;
+pub mod text;
 mod tls;
 pub mod value;
 pub mod vectors;

@@ -690,3 +690,65 @@ stdlib_test!(evaluated_presence_macros_use_definition_scope, async {
     .await;
     assert_eq!(result, parse("[2 1 0]").unwrap().remove(0));
 });
+
+stdlib_test!(json_lines_helpers_compile_and_preserve_each_value, async {
+    for compiled in [false, true] {
+        let (mut i, mut e) = setup();
+        eval_str(r#"(defun line-sample ()
+                     [(json-lines-parse "")
+                      (json-lines-parse (json-lines-stringify [nil false 0 "猫" [1]]))
+                      (json-lines-stringify [])
+                      (try (json-lines-parse "1
+
+2")
+                           (catch e (string-starts-with? (error-value e) "json-lines-parse line 2:")))])"#,
+            &mut i, &mut e).await;
+        for name in [
+            "read-lines",
+            "json-lines-parse",
+            "json-lines-stringify",
+            "read-json-lines",
+            "write-json-lines",
+            "line-sample",
+        ] {
+            let mut function = e
+                .borrow()
+                .get(name)
+                .unwrap_or_else(|| panic!("missing {name}"));
+            let Value::UserFunc { jit_code, .. } = &mut function else {
+                panic!("{name}")
+            };
+            assert!(jit_code.is_some(), "{name} must compile");
+            if !compiled {
+                *jit_code = None;
+                e.borrow_mut().set(name.into(), function);
+            }
+        }
+        let expected = parse(r#"[[] [nil false 0 "猫" [1]] "" true]"#)
+            .unwrap()
+            .remove(0);
+        assert_eq!(
+            eval_str("(line-sample)", &mut i, &mut e).await,
+            expected,
+            "compiled={compiled}"
+        );
+    }
+});
+
+stdlib_test!(json_lines_stringify_uses_lf_even_with_crlf_source, async {
+    let (mut i, mut e) = setup();
+    let source = dlisp_stdlib::get_module("core")
+        .unwrap()
+        .replace("\r\n", "\n")
+        .replace('\n', "\r\n");
+    for form in parse(&source).unwrap() {
+        i.eval(form, &mut e).await.unwrap();
+    }
+    let expr = parse("(json-lines-stringify [1 false nil])")
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        i.eval(expr, &mut e).await.unwrap(),
+        Value::String("1\nfalse\nnull\n".into())
+    );
+});

@@ -3803,3 +3803,103 @@ fn core_presence_macros_ignore_local_predicate_names() {
         "{log}"
     );
 }
+
+#[test]
+fn text_and_path_helpers_support_function_values_and_catchable_errors() {
+    let body = concat!(
+        "(print (= (string-lines \"a\r\n\n猫\n\") (list \"a\" \"\" \"猫\")))\n",
+        "(print (= (string-split-whitespace \"  a\t　猫\n\") (list \"a\" \"猫\")))\n",
+        r#"
+        (print [(list? (string-lines "")) (nil? (string-lines ""))
+                (count (string-split-whitespace "   "))])
+        (print [(= (string-split-once "a=b=c" "=") (list "a" "b=c"))
+                (= (string-split-once "abc" "") (list "" "abc"))
+                (string-split-once "abc" "=")])
+        (print [(= (string-strip-prefix "猫猫!" "猫") "猫!")
+                (= (string-strip-suffix "abc" "abc") "")
+                (string-strip-suffix "abc" "x")])
+        (let ((p (apply path-join ["data" "猫.tar.gz"])))
+          (print [(= (path-parent p) "data") (= (path-name p) "猫.tar.gz")
+                  (= (path-stem p) "猫.tar") (= (path-extension p) "gz")
+                  (path-absolute? p)]))
+        (print [(= (path-parent "file") ".") (path-parent "") (path-name "..")
+                (path-extension ".env") (= (path-extension "a.") "")])
+        (print (= (map path-stem ["one.txt" "two.md"]) ["one" "two"]))
+        (print (try (path-join) (catch e (error-value e))))
+        (print (try (apply path-join ["root" 3]) (catch e (error-value e))))
+        (print (try (string-strip-prefix "x") (catch e (error-value e))))
+        (print (try (string-lines nil) (catch e (error-value e))))
+        "#
+    );
+    run_case_in_modes(
+        body,
+        concat!(
+            "true\ntrue\n[true false 0]\n[true true nil]\n[true true nil]\n",
+            "[true true true true false]\n[true nil nil nil true]\ntrue\n",
+            "path-join requires at least 1 argument\npath-join requires string arguments\n",
+            "string-strip-prefix requires exactly 2 arguments\nstring-lines requires string arguments\n",
+        ),
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn text_and_path_helpers_respect_absolute_paths_and_roots() {
+    run_case_in_modes(
+        r#"(print (path-join "data" "/tmp" "a" ".." "x"))
+           (print [(path-absolute? "/tmp") (path-parent "/") (path-name "/")])"#,
+        "/tmp/a/../x\n[true nil nil]\n",
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn json_lines_round_trip_and_fail_before_replacing_a_file() {
+    for mode in ["checked-jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("rows"), "null\r\nfalse\r\n0").unwrap();
+        fs::write(dir.path().join("empty"), "").unwrap();
+        fs::write(dir.path().join("bad"), "1\n \n3").unwrap();
+        let source = dir.path().join("lines.lisp");
+        fs::write(&source, r#"(require "core")
+            (defun main ()
+              (print [(read-lines "missing") (read-json-lines "missing")
+                      (list? (read-lines "empty")) (read-json-lines "empty")])
+              (print (= (read-lines "rows") (list "null" "false" "0")))
+              (print (write-json-lines "out" (read-json-lines "rows")))
+              (print (read-json-lines "out"))
+              (print (try (read-json-lines "bad")
+                          (catch e (string-starts-with? (error-value e) "json-lines-parse line 2:"))))
+              (print (try (write-json-lines "out" [1 2 :bad])
+                          (catch e (string-starts-with? (error-value e) "json-lines-stringify line 3:")))))"#).unwrap();
+        let output = source_command(&source, mode, &dir)
+            .current_dir(dir.path())
+            .env("XDG_STATE_HOME", dir.path().join("state"))
+            .timeout(Duration::from_secs(10))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{mode}: {output:?}");
+        if mode == "checked-jit" {
+            assert!(
+                String::from_utf8_lossy(&output.stderr)
+                    .lines()
+                    .any(|line| line == "JIT main: compiled"),
+                "{output:?}"
+            );
+        } else {
+            assert!(output.stderr.is_empty(), "{output:?}");
+        }
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "[nil nil true []]\ntrue\ntrue\n[nil false 0]\ntrue\ntrue\n",
+            "{mode}"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("out")).unwrap(),
+            "null\nfalse\n0\n"
+        );
+    }
+}

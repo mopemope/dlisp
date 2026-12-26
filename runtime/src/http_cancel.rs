@@ -422,6 +422,32 @@ mod tests {
     }
 
     #[test]
+    fn text_scans_observe_cancellation_inside_a_single_long_field() {
+        let (guard, stream) = watch::channel(Server::new());
+        let request = Request::new(Source::Stream(stream));
+        drop(guard);
+        IO.sync_scope(request, || {
+            let word = "猫".repeat(4096);
+            let spaces = "　".repeat(4096);
+            for (name, text) in [
+                ("string-lines", &word),
+                ("string-split-whitespace", &word),
+                ("string-split-whitespace", &spaces),
+            ] {
+                assert!(
+                    matches!(
+                        crate::text::call(name, &[Some(text)]),
+                        Err(err) if err == CANCELLED
+                    ),
+                    "{name}"
+                );
+                // A short cleanup call still has its own checkpoint counter.
+                assert!(crate::text::call(name, &[Some("ok")]).is_ok());
+            }
+        });
+    }
+
+    #[test]
     fn cancelled_stream_leaves_ready_tcp_data_unread() {
         use std::io::Read;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

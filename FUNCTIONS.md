@@ -69,6 +69,7 @@
 - `http-read-line`, `http-read-chunks`, `http-write-chunk` は HTTP の行とチャンクを扱う
 - `string-byte-length` は文字列の UTF-8 バイト数を返す
 - `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh`, `exec`
+- `path-join`, `path-parent`, `path-name`, `path-stem`, `path-extension`, `path-absolute?` はファイルを開かずにパスを組み立てたり分解したりする
 - `write-file` は HTTP 要求の内外で通常ファイルを一括置換する。Unix では保存先の親ディレクトリまで同期する。[強制終了時の回収と電源断への対応](spec.md#スクリプト引数と入出力)を参照。Unix の要求外では FIFO と文字デバイスに直接書き込む
 - `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh`, `exec` は全経路で利用でき、型・OS エラーは捕捉可能
 - `read-line` は標準入力の次の行、`read-stdin` は標準入力の残り全文を返す
@@ -93,6 +94,8 @@ Map:
 - `dissoc`, `vals`, `contains?`, `merge`, `select-keys` — 全経路で利用可能
 
 String:
+- `string-lines`, `string-split-whitespace` は行や空白で分割したリストを返す
+- `string-split-once`, `string-strip-prefix`, `string-strip-suffix` は最初の区切りでの分割や接頭辞・接尾辞の除去に使う。一致しなければ nil を返す
 - `string-length`, `substring`, `string-append`, `string-split`, `string-replace`, `string-upper`, `string-lower`, `string-trim`, `string-trim-left`, `string-trim-right`, `string-starts-with?`, `string-ends-with?`, `string-contains?`, `string-index-of`, `string->number`, `number->string`, `char-at`
 - `substring` は文字単位で開始位置を含み、終了位置を含まない。引数の個数・型の誤りや範囲外の位置は try で捕捉できる
 - `string-append` は引数がなければ空文字列を返す。引数に文字列以外の値があれば、引数が一つでもエラーになる
@@ -147,6 +150,8 @@ Concurrency:
 - `index-by`, `frequencies-by`, `distinct-by` はキー関数で索引作成、出現数の集計、重複排除を行う
 - `sum`, `sum-by`, `find-index`, `split-at`, `not-empty` は合計、位置検索、分割、空判定に使う
 - `string-blank?`, `string-join` は空白判定と区切り文字付きの連結に使う。[JSON レポートの例](example-lisp/agent_report.lisp)を参照
+- `read-lines` はファイルの各行をリストで返す。ファイルがなければ `nil` を返す
+- `json-lines-parse`, `json-lines-stringify` は JSON Lines の文字列とレコード列を相互変換する。`read-json-lines`, `write-json-lines` はファイル用。[マニフェスト変換例](example-lisp/json_lines.lisp)を参照
 - `match` — パターンマッチングマクロ。`(match expr (pattern body...)+)`。リテラル / 束縛 / `_` / `[p...]` (+ `&rest`、先頭に置くと列全体を束縛) / `{:k p}` (キー式を一度評価し、キーの存在と値のパターンを検査) / `(pat :when guard)` をサポートし、一致する節がなければ `nil`。詳細は `spec.md` の制御セクション
 - `range` — `(range end)` / `(range start end)` / `(range start end step)`。非整数引数や step 0 は `nil`。内部 helper として `range-build`, `range-iter` も定義される
 - コレクション: `member?`, `distinct`, `frequencies`, `group-by`, `merge-with`(2 map), `get-in`, `assoc-in`, `update-in`(unary f、パスは vector), `partition`, `interleave`（リスト・ベクターを混在可能、短い方で終了） — 全経路 compile 対応

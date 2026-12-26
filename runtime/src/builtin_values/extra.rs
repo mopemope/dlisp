@@ -406,3 +406,39 @@ pub(super) unsafe fn dispatch(name: &str, args: &[Ptr]) -> Ptr {
         }
     }
 }
+
+// The custom adapter keeps the original argument list alive while the text
+// operation and GC allocations borrow its strings.
+pub(super) unsafe fn text_call(name: &str, args: &[Ptr]) -> Ptr {
+    use crate::http_cancel::NativeLoop;
+    use crate::text::Output;
+
+    unsafe {
+        let mut ticks = NativeLoop::default();
+        let mut strings = Vec::with_capacity(args.len());
+        for &arg in args {
+            native_try!(ticks.step());
+            strings.push(arg.as_ref().and_then(|v| {
+                if v.type_ == Text {
+                    std::ffi::CStr::from_ptr(v.payload.str_val).to_str().ok()
+                } else {
+                    None
+                }
+            }));
+        }
+        match native_try!(crate::text::call(name, &strings)) {
+            Output::Missing => dlisp_make_nil(),
+            Output::Bool(b) => crate::dlisp_make_bool(b),
+            Output::Text(s) => gc_string(&s),
+            Output::Parts(parts) if parts.is_empty() => crate::dlisp_make_empty_list(),
+            Output::Parts(parts) => {
+                let mut list = dlisp_make_nil();
+                for part in parts.into_iter().rev() {
+                    native_try!(ticks.step());
+                    list = crate::dlisp_make_cons(gc_string(part), list);
+                }
+                list
+            }
+        }
+    }
+}
