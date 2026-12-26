@@ -1,17 +1,26 @@
 use crate::ast::Value;
+use dlisp_runtime::records::{Argument, Conversion};
 use futures::future::LocalBoxFuture;
 
-pub fn convert_records(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
-    use dlisp_runtime::records::{Argument, Conversion};
-    let values: Vec<_> = args
-        .iter()
-        .map(|arg| match arg {
+pub(crate) fn conversion(args: &[Value]) -> Result<Conversion, String> {
+    let mut values = Vec::with_capacity(args.len());
+    let mut ticks = dlisp_runtime::http_cancel::NativeLoop::default();
+    for arg in args {
+        values.push(match arg {
             Value::Keyword(name) => Argument::Keyword(name),
             Value::String(s) => Argument::Text(s),
+            Value::Vector(_) | Value::Map(_) | Value::MapLiteral(_) => {
+                Argument::Data(super::json::to_json(arg, 0, &mut ticks)?)
+            }
+            Value::UserFunc { .. } | Value::NativeFunc(_) => Argument::Function,
             _ => Argument::Other,
-        })
-        .collect();
-    let conversion = Conversion::new(&values);
+        });
+    }
+    Conversion::new(&values)
+}
+
+pub fn convert_records(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    let conversion = conversion(args);
     Box::pin(async move {
         let conversion = conversion?;
         blocking(move || conversion.run()).await.map(Value::Integer)
