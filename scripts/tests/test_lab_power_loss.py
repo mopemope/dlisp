@@ -59,7 +59,7 @@ class LabTests(unittest.TestCase):
     def test_prior_acknowledgement_cannot_trigger_cycle(self, execute):
         execute.return_value.stdout = lab.json.dumps(
             {"phase": "write", "token": "b" * 32, "boot": str(lab.uuid.uuid4())})
-        config = dict(checkout="/work", host="test", machine="dedicated", volume="test")
+        config = dict(checkout="/work", host="test", machine="dedicated", volume="test", run="run")
         with patch.object(lab, "power") as power:
             with self.assertRaisesRegex(RuntimeError, "wrong response"):
                 lab.run_case(config, self.request)
@@ -78,7 +78,7 @@ class LabTests(unittest.TestCase):
     @patch.object(lab, "identity", return_value="lab")
     @patch.object(Path, "is_mount", return_value=True)
     def test_agent_requires_volume_and_marker(self, mounted, identity, exercise):
-        request = lab.json.dumps(["lab", "volume", "write", self.request, None])
+        request = lab.json.dumps(["lab", "volume", "write", self.request, None, "a" * 32])
         with tempfile.TemporaryDirectory() as root, patch.object(lab, "MOUNT", Path(root)):
             (Path(root) / ".dlisp-power-lab").write_text("other")
             for actual, expected in [("wrong", "volume"), ("volume", "marker")]:
@@ -114,3 +114,99 @@ class LabTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 lab.exercise(Path(root), "verify", *self.request)
             self.assertEqual(target.read_bytes(), data)
+
+
+class RegistryTests(unittest.TestCase):
+    machine = "b" * 32
+    run_id = "c" * 32
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        directory = Path(tmp.name)
+        self.record = directory / "devices.json"
+        for mock in [patch.object(lab, "REGISTRY", self.record), patch.object(lab, "MOUNT"),
+                     patch.object(lab, "device_id", return_value="drive"),
+                     patch.object(lab, "exercise")]:
+            mock.start()
+            self.addCleanup(mock.stop)
+        lab.MOUNT.stat.return_value.st_dev = directory.stat().st_dev + 1
+        lab.save_registry(self.record, dict(machine=self.machine, pending={},
+                                           trusted=dict(test="drive", other="spare")))
+
+    def state(self):
+        return lab.json.loads(self.record.read_text())
+
+    def step(self, phase, index=0, boot="before", run_id=None):
+        request = [*lab.CASES[index], f"{index:032x}"]
+        lab.recorded_case(self.machine, "test", phase, request, run_id or self.run_id, boot)
+
+    def test_only_full_suite_qualifies_and_preserves_other_drives(self):
+        for index in range(len(lab.CASES)):
+            self.step("write", index)
+            self.step("ready", index, "after")
+            self.assertEqual(self.state()["trusted"], {"other": "spare"})
+            self.assertEqual(self.state()["pending"]["test"]["index"], index)
+            self.step("verify", index, "after")
+        self.assertEqual(self.state()["trusted"], dict(test="drive", other="spare"))
+        self.assertEqual(self.state()["pending"], {})
+        self.assertEqual(self.record.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(lab.exercise.call_count, 12)
+
+    def test_failed_retest_is_excluded_before_probe_and_after_interruption(self):
+        def fail(*args, **kwargs):
+            self.assertNotIn("test", self.state()["trusted"])
+            raise RuntimeError("lost")
+        for when in ("write", "verify"):
+            lab.exercise.side_effect = None
+            if when == "verify":
+                self.step("write")
+            lab.exercise.side_effect = fail
+            with self.assertRaisesRegex(RuntimeError, "lost"):
+                self.step(when, boot="after")
+            self.assertEqual(self.state()["trusted"], {"other": "spare"})
+
+    def test_old_run_reordering_same_boot_and_substitution_do_not_qualify(self):
+        self.step("write", run_id="d" * 32)
+        self.step("write")
+        for args in [("verify", 0, "after", "d" * 32), ("write", 2), ("verify", 0)]:
+            with self.assertRaises(RuntimeError):
+                self.step(*args)
+        lab.device_id.return_value = "substitute"
+        with self.assertRaises(RuntimeError):
+            self.step("verify", boot="after")
+        self.assertNotIn("test", self.state()["trusted"])
+        self.assertEqual(lab.exercise.call_count, 2)
+
+    def test_invalid_or_unsynced_registry_prevents_write(self):
+        with patch.object(lab, "sync_path", side_effect=OSError("no sync")):
+            with self.assertRaises(OSError):
+                self.step("write")
+        self.record.write_text("{")
+        with self.assertRaises(ValueError):
+            self.step("write")
+        self.record.chmod(0o644)
+        with self.assertRaisesRegex(RuntimeError, "invalid registry"):
+            self.step("write")
+        lab.exercise.assert_not_called()
+
+    def test_same_filesystem_cannot_store_approval(self):
+        lab.MOUNT.stat.return_value.st_dev = self.record.stat().st_dev
+        with self.assertRaisesRegex(RuntimeError, "separate filesystem"):
+            self.step("write")
+        lab.exercise.assert_not_called()
+
+    def test_approval_sync_failure_restores_exclusion(self):
+        last = len(lab.CASES) - 1
+        for index in range(last):
+            self.step("write", index)
+            self.step("verify", index, "after")
+        self.step("write", last)
+        with patch.object(lab, "sync_path", side_effect=[OSError("no sync"), None]):
+            with self.assertRaisesRegex(OSError, "no sync"):
+                self.step("verify", last, "after")
+        self.assertEqual(self.state()["trusted"], {"other": "spare"})
+        self.assertIn("test", self.state()["pending"])
+        with patch.object(lab, "sync_path", side_effect=OSError("again")):
+            with self.assertRaisesRegex(RuntimeError, "registry state uncertain"):
+                self.step("verify", last, "after")

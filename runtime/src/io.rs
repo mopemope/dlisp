@@ -263,9 +263,7 @@ pub fn write_file(path: &str, content: &str) -> Result<(), String> {
     // FIFOs and character devices have stream semantics outside requests.
     // Never create or truncate here, even if the path changes after lstat.
     #[cfg(unix)]
-    if crate::http_cancel::current().is_none()
-        && std::env::var_os(atomic::TRUSTED_DEVICES).is_none()
-    {
+    if crate::http_cancel::current().is_none() && !atomic::trust::enabled() {
         use std::io::Write;
         use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
         let stream = |m: &fs::Metadata| m.file_type().is_fifo() || m.file_type().is_char_device();

@@ -33,6 +33,15 @@ case "$PHASE" in
 esac
 mount -t ext4 -o commit=600 "$disk" /disk
 
+# A minimal guest has no udev. Resolve both persistent aliases against real
+# virtio block devices, with the registry on the separate initramfs.
+use_registry() {
+    /bin/busybox mkdir -p /dev/disk/by-id /dev/disk/by-uuid
+    /bin/busybox ln -s "$disk" /dev/disk/by-uuid/lab-volume
+    /bin/busybox ln -s "$1" /dev/disk/by-id/lab-drive
+    export DLISP_TRUSTED_WRITE_REGISTRY=/trusted.json
+}
+
 check_pending() {
     set -- /disk/dest/.dlisp-write-*/data-*
     [ "$#" = 1 ]
@@ -59,8 +68,8 @@ case "$PHASE" in
     echo VERIFIED
     ;;
   false-create|false-replace)
-    # The acknowledged name or replacement was lost. Model an operator
-    # excluding this device after a failed power test.
+    # Reject a manual mismatch, a substituted drive, an ongoing registry
+    # update, and a pending retest even with a stale matching approval.
     cmp /baseline /disk/device-control
     check_loss() {
         if [ "$PHASE" = false-create ]; then
@@ -72,6 +81,22 @@ case "$PHASE" in
     check_loss
     : > /denied
     export DLISP_TRUSTED_WRITE_DEVICES="$other"
+    "$@"
+    check_loss
+    export DLISP_TRUSTED_WRITE_DEVICES="$disk"
+    use_registry "$other"
+    "$@"
+    check_loss
+    rm /dev/disk/by-id/lab-drive
+    /bin/busybox ln -s "$disk" /dev/disk/by-id/lab-drive
+    # Model the lab agent holding its exclusive directory lock.
+    exec 7</
+    /bin/busybox flock -xn 7
+    "$@"
+    check_loss
+    /bin/busybox flock -u 7
+    exec 7<&-
+    export DLISP_TRUSTED_WRITE_REGISTRY=/pending.json
     "$@"
     check_loss
     echo REJECTED
@@ -127,6 +152,7 @@ case "$PHASE" in
   write|cache-write)
     if [ "$PHASE" = cache-write ]; then
         export DLISP_TRUSTED_WRITE_DEVICES=/dev/vda
+        use_registry "$disk"
     fi
     "$@"
     if [ "$PHASE" = cache-write ]; then

@@ -28,35 +28,15 @@ impl Stage {
     }
 }
 
-pub(super) const TRUSTED_DEVICES: &str = "DLISP_TRUSTED_WRITE_DEVICES";
-
-#[cfg(unix)]
-fn check_device(parent: &fs::File) -> Result<(), String> {
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
-
-    let Some(devices) = std::env::var_os(TRUSTED_DEVICES) else {
-        return Ok(());
-    };
-    // Compare the pinned directory, not a pathname that could switch
-    // mounts before staging. Never treat a regular file as a device.
-    let dev = parent.metadata().map_err(error)?.dev();
-    for path in std::env::split_paths(&devices) {
-        if path.is_absolute()
-            && let Ok(node) = path.metadata()
-            && node.file_type().is_block_device()
-            && node.rdev() == dev
-        {
-            return Ok(());
-        }
-    }
-    Err("write-file error: untrusted storage".into())
-}
+pub(super) mod trust;
 
 pub(crate) struct Prepared {
     stage: Stage,
     destination: PathBuf,
     #[cfg(unix)]
     parent: fs::File,
+    #[cfg(unix)]
+    registry_guard: Option<fs::File>,
 }
 
 pub(super) fn error(e: std::io::Error) -> String {
@@ -101,9 +81,9 @@ impl Writer {
         #[cfg(unix)]
         let parent = &parent_dir;
         #[cfg(unix)]
-        check_device(parent)?;
+        trust::check(parent)?;
         #[cfg(not(unix))]
-        if std::env::var_os(TRUSTED_DEVICES).is_some() {
+        if trust::enabled() {
             return Err("write-file error: untrusted storage".into());
         }
         #[cfg(unix)]
@@ -135,6 +115,8 @@ impl Writer {
                 destination,
                 #[cfg(unix)]
                 parent: parent_dir,
+                #[cfg(unix)]
+                registry_guard: None,
             },
             existing,
         })
@@ -177,6 +159,12 @@ impl Writer {
             &self.prepared.parent,
             self.prepared.destination.parent().unwrap(),
         )?;
+        #[cfg(unix)]
+        {
+            // A streaming writer may outlive a change in qualification.
+            // Recheck on the worker and hold the shared lock through publish.
+            self.prepared.registry_guard = trust::check(&self.prepared.parent)?;
+        }
         Ok(self.prepared)
     }
 }
