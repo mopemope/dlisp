@@ -32,7 +32,10 @@ else
 fi
 
 case "$PHASE" in
-  verify)
+  verify|cache-verify)
+    if [ "$PHASE" = cache-verify ]; then
+        cmp /baseline /disk/device-control
+    fi
     cmp /payload /disk/dest/target
     [ "$(cat /disk/control)" = old ]
     echo VERIFIED
@@ -85,10 +88,18 @@ case "$PHASE" in
     fi
     echo STAGED
     ;;
-  write) "$@" ;;
+  write|cache-write)
+    "$@"
+    if [ "$PHASE" = cache-write ]; then
+        # Bypass the guest page cache without issuing fsync. The host
+        # checks these bytes reached the live disk but not the last FLUSH.
+        /bin/busybox dd if=/direct of=/disk/device-control bs=4096 count=1 conv=notrunc oflag=direct
+        cmp /direct /disk/device-control
+    fi
+    ;;
   *) exit 1 ;;
 esac
-if [ "$PHASE" = write ] || [ "$PHASE" = stage ]; then
+if [ "$PHASE" = write ] || [ "$PHASE" = cache-write ] || [ "$PHASE" = stage ]; then
     # Negative control. Leave dirty pages in the guest cache.
     echo unsynced > /disk/control
     [ "$(cat /disk/control)" = unsynced ]
