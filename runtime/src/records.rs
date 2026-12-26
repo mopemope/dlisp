@@ -1,5 +1,7 @@
 //! Record-at-a-time I/O for JSON Lines, CSV and TSV.
+mod convert;
 mod delimited;
+pub use convert::{Argument, Conversion};
 mod stream;
 use crate::higher_order::call_callback;
 use crate::http_cancel::{NativeLoop, native_try};
@@ -7,6 +9,27 @@ use crate::json::{from_runtime, into_runtime, runtime_string};
 use crate::value::{DlispValue, ValueType};
 use crate::{dlisp_is_truthy, dlisp_make_int, dlisp_throw_sentinel};
 pub use stream::{Finished, Format, Operation, Plan, Step, Stream};
+
+/// # Safety
+/// Arguments must be null or a valid list of DLisp values on a registered GC thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_convert_records(args: *mut DlispValue) -> *mut DlispValue {
+    let args = unsafe { crate::lists::list_to_vec(args) }.unwrap_or_default();
+    let mut values = Vec::with_capacity(args.len());
+    for arg in &args {
+        values.push(match unsafe { arg.as_ref() } {
+            Some(v) if v.type_ == ValueType::Keyword => {
+                Argument::Keyword(native_try!(unsafe { runtime_string(v) }))
+            }
+            Some(v) if v.type_ == ValueType::String => {
+                Argument::Text(native_try!(unsafe { runtime_string(v) }))
+            }
+            _ => Argument::Other,
+        });
+    }
+    let conversion = native_try!(Conversion::new(&values));
+    dlisp_make_int(native_try!(conversion.run()))
+}
 
 unsafe fn string(value: &DlispValue) -> Result<Option<&str>, String> {
     if value.type_ == ValueType::String {

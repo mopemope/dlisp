@@ -146,6 +146,9 @@ pub fn compile_builtin<M: Module>(
             compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_string_byte_length)
         }
         "write-file" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_write_file),
+        "convert-records" => {
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_convert_records)
+        }
         "json-parse" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_json_parse),
         "json-stringify" => {
             compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_json_stringify)

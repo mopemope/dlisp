@@ -126,8 +126,8 @@ pub use predicates::{
 };
 pub use print::dlisp_print;
 pub use records::{
-    dlisp_filter_csv, dlisp_filter_tsv, dlisp_generate_csv, dlisp_generate_tsv, dlisp_map_csv,
-    dlisp_map_tsv, dlisp_reduce_csv, dlisp_reduce_tsv,
+    dlisp_convert_records, dlisp_filter_csv, dlisp_filter_tsv, dlisp_generate_csv,
+    dlisp_generate_tsv, dlisp_map_csv, dlisp_map_tsv, dlisp_reduce_csv, dlisp_reduce_tsv,
 };
 pub use strings::{
     dlisp_char_at, dlisp_number_to_string, dlisp_str, dlisp_string_append, dlisp_string_contains,

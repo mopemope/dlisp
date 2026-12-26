@@ -87,6 +87,7 @@
 - `conj`
 - `cons`
 - `contains?`
+- `convert-records`
 - `count`
 - `cwd`
 - `delete-file`

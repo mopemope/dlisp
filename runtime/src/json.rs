@@ -96,7 +96,7 @@ fn parse_value(raw: &RawValue, depth: usize, ticks: &mut NativeLoop) -> Result<V
 
 // Keep repeated keys until their values have been validated. Collecting into
 // the final map then gives the last occurrence precedence.
-struct ObjectEntries<'a>(Vec<(String, &'a RawValue)>);
+pub(crate) struct ObjectEntries<'a>(pub(crate) Vec<(String, &'a RawValue)>);
 
 impl<'de> Deserialize<'de> for ObjectEntries<'de> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

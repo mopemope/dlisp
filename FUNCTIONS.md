@@ -72,6 +72,7 @@
 - `string-byte-length` は文字列の UTF-8 バイト数を返す
 - `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh`, `exec`
 - `path-join`, `path-parent`, `path-name`, `path-stem`, `path-extension`, `path-absolute?` はファイルを開かずにパスを組み立てたり分解したりする
+- `convert-records` は CSV・TSV・JSON Lines を 1 レコードずつ相互変換する。JSON オブジェクトと表の変換には「:header」を指定する。[相互変換の仕様](spec.md#レコードのストリーミング変換)と[実行例](example-lisp/convert_records.lisp)を参照
 - `write-file` は HTTP 要求の内外で通常ファイルを一括置換する。Unix では保存先の親ディレクトリまで同期する。[強制終了時の回収と電源断への対応](spec.md#スクリプト引数と入出力)を参照。環境変数「DLISP_TRUSTED_WRITE_DEVICES」と「DLISP_TRUSTED_WRITE_REGISTRY」で通常ファイルと JSON Lines・CSV・TSV 出力の保存先を制限できる。未設定時は Unix の要求外で FIFO と文字デバイスに直接書き込む
 - `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh`, `exec` は全経路で利用でき、型・OS エラーは捕捉可能
 - `read-line` は標準入力の次の行、`read-stdin` は標準入力の残り全文を返す

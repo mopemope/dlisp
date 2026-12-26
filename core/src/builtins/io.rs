@@ -1,6 +1,23 @@
 use crate::ast::Value;
 use futures::future::LocalBoxFuture;
 
+pub fn convert_records(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    use dlisp_runtime::records::{Argument, Conversion};
+    let values: Vec<_> = args
+        .iter()
+        .map(|arg| match arg {
+            Value::Keyword(name) => Argument::Keyword(name),
+            Value::String(s) => Argument::Text(s),
+            _ => Argument::Other,
+        })
+        .collect();
+    let conversion = Conversion::new(&values);
+    Box::pin(async move {
+        let conversion = conversion?;
+        blocking(move || conversion.run()).await.map(Value::Integer)
+    })
+}
+
 pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {

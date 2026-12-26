@@ -183,6 +183,7 @@ pub const COMPILED_BUILTINS: &[&str] = &[
     "tcp-close",
     "string-byte-length",
     "write-file",
+    "convert-records",
     "json-parse",
     "json-stringify",
     "file-exists?",

@@ -97,10 +97,11 @@ impl Operation {
 }
 
 pub struct Stream {
-    format: Format,
+    input_format: Format,
+    output_format: Format,
     reader: Option<BufReader<FileReader>>,
     remaining: i64,
-    line: i64,
+    pub(super) line: i64,
     bytes: Vec<u8>,
     writer: Option<atomic::Writer>,
     buffer: Vec<u8>,
@@ -128,10 +129,11 @@ impl Finished {
 
 impl Plan {
     pub fn start(self) -> Result<Step, String> {
-        crate::native::run(move || self.open())
+        let format = self.format;
+        crate::native::run(move || self.open(format)?.step(None))
     }
 
-    fn open(self) -> Result<Step, String> {
+    pub(super) fn open(self, output_format: Format) -> Result<Box<Stream>, String> {
         http_cancel::check()?;
         let reader = self
             .input
@@ -142,8 +144,9 @@ impl Plan {
             })
             .transpose()?;
         let writer = self.destination.map(atomic::Writer::open).transpose()?;
-        Box::new(Stream {
-            format: self.format,
+        Ok(Box::new(Stream {
+            input_format: self.format,
+            output_format,
             reader,
             remaining: self.count,
             line: 0,
@@ -151,8 +154,7 @@ impl Plan {
             writer,
             buffer: Vec::new(),
             written: 0,
-        })
-        .step(None)
+        }))
     }
 }
 
@@ -166,13 +168,17 @@ fn line_error(name: &str, line: i64, error: String) -> String {
 
 impl Stream {
     pub fn encode_error(&self, error: String) -> String {
-        match self.format {
+        match self.output_format {
             Format::JsonLines => line_error("json-lines-stringify", self.line, error),
             format => delimited::error(format, "write", self.line, error),
         }
     }
 
-    fn read(&mut self) -> Result<Option<Value>, String> {
+    pub(super) fn read_with(
+        &mut self,
+        parse_json: impl FnOnce(&str) -> Result<Value, String>,
+    ) -> Result<Option<Value>, String> {
+        http_cancel::check()?;
         let Some(reader) = &mut self.reader else {
             if self.remaining == 0 {
                 return Ok(None);
@@ -182,9 +188,9 @@ impl Stream {
             self.line += 1;
             return Ok(Some(Value::from(index)));
         };
-        if self.format != Format::JsonLines {
-            let row = delimited::read(self.format, reader, &mut self.bytes, self.line == 0)
-                .map_err(|e| delimited::error(self.format, "read", self.line + 1, e))?;
+        if self.input_format != Format::JsonLines {
+            let row = delimited::read(self.input_format, reader, &mut self.bytes, self.line == 0)
+                .map_err(|e| delimited::error(self.input_format, "read", self.line + 1, e))?;
             if row.is_some() {
                 self.line += 1;
             }
@@ -204,7 +210,7 @@ impl Stream {
         self.line += 1;
         std::str::from_utf8(&self.bytes)
             .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(crate::json::parse)
+            .and_then(parse_json)
             .map(Some)
             .map_err(|e| line_error("json-lines-parse", self.line, e))
     }
@@ -217,29 +223,42 @@ impl Stream {
     fn step(mut self: Box<Self>, output: Option<Value>) -> Result<Step, String> {
         http_cancel::check()?;
         if let Some(value) = output {
-            match self.format {
-                Format::JsonLines => {
-                    let text = crate::json::stringify(&value).map_err(|e| self.encode_error(e))?;
-                    self.buffer.extend_from_slice(text.as_bytes());
-                }
-                format => delimited::write(format, &value, &mut self.buffer, self.written == 0)
-                    .map_err(|e| self.encode_error(e))?,
-            }
-            self.buffer.push(b'\n');
-            self.written += 1;
-            if self.buffer.len() >= BLOCK {
-                self.flush()?;
-            }
+            self.write(&value, None)?;
         }
-        if let Some(row) = self.read()? {
+        if let Some(row) = self.read_with(crate::json::parse)? {
             return Ok(Step::Row(self, row));
         }
+        Ok(Step::Done(self.finish()?))
+    }
+
+    pub(super) fn write(&mut self, row: &Value, columns: Option<&[String]>) -> Result<(), String> {
+        match self.output_format {
+            Format::JsonLines => {
+                let result = if let Some(names) = columns {
+                    super::convert::write_object(&mut self.buffer, names, row)
+                } else {
+                    serde_json::to_writer(&mut self.buffer, row).map_err(|e| e.to_string())
+                };
+                result.map_err(|e| self.encode_error(e))?;
+            }
+            format => delimited::write(format, row, &mut self.buffer, self.written == 0)
+                .map_err(|e| self.encode_error(e))?,
+        }
+        self.buffer.push(b'\n');
+        self.written += 1;
+        if self.buffer.len() >= BLOCK {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(mut self: Box<Self>) -> Result<Finished, String> {
         self.flush()?;
         let prepared = self.writer.map(atomic::Writer::finish).transpose()?;
-        Ok(Step::Done(Finished {
+        Ok(Finished {
             prepared,
             written: self.written,
-        }))
+        })
     }
 
     fn flush(&mut self) -> Result<(), String> {
