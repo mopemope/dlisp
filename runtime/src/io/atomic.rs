@@ -28,6 +28,30 @@ impl Stage {
     }
 }
 
+pub(super) const TRUSTED_DEVICES: &str = "DLISP_TRUSTED_WRITE_DEVICES";
+
+#[cfg(unix)]
+fn check_device(parent: &fs::File) -> Result<(), String> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+    let Some(devices) = std::env::var_os(TRUSTED_DEVICES) else {
+        return Ok(());
+    };
+    // Compare the pinned directory, not a pathname that could switch
+    // mounts before staging. Never treat a regular file as a device.
+    let dev = parent.metadata().map_err(error)?.dev();
+    for path in std::env::split_paths(&devices) {
+        if path.is_absolute()
+            && let Ok(node) = path.metadata()
+            && node.file_type().is_block_device()
+            && node.rdev() == dev
+        {
+            return Ok(());
+        }
+    }
+    Err("write-file error: untrusted storage".into())
+}
+
 pub(crate) struct Prepared {
     stage: Stage,
     destination: PathBuf,
@@ -76,6 +100,12 @@ impl Writer {
     fn open_at(destination: PathBuf, #[cfg(unix)] parent_dir: fs::File) -> Result<Self, String> {
         #[cfg(unix)]
         let parent = &parent_dir;
+        #[cfg(unix)]
+        check_device(parent)?;
+        #[cfg(not(unix))]
+        if std::env::var_os(TRUSTED_DEVICES).is_some() {
+            return Err("write-file error: untrusted storage".into());
+        }
         #[cfg(unix)]
         let existing = stage::existing(parent, &destination)?;
         #[cfg(not(unix))]

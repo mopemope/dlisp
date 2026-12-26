@@ -20,7 +20,7 @@ FLUSH = 1
 DEVICE_MARKER = b"volatile-device-control".ljust(4096, b"!")
 
 
-def durable_image(seed, log, live):
+def durable_image(seed, log, live, *, false_flush=False):
     """Replay the guest's block requests, losing the entire unflushed tail."""
     if len(log) < SECTOR:
         raise ValueError("missing block log")
@@ -28,7 +28,7 @@ def durable_image(seed, log, live):
     if (magic, version, size) != (LOG_MAGIC, 1, SECTOR):
         raise ValueError("unknown block log format")
     visible = bytearray(seed)
-    durable = None
+    first = durable = None
     pos = SECTOR
     for _ in range(count):
         if pos + SECTOR > len(log):
@@ -37,6 +37,8 @@ def durable_image(seed, log, live):
         pos += SECTOR
         if flags == FLUSH and not (sector or length or extra):
             durable = bytes(visible)
+            if first is None:
+                first = durable
             continue
         if flags or extra or not length:
             raise ValueError("unsupported block operation")
@@ -51,6 +53,12 @@ def durable_image(seed, log, live):
         raise ValueError("no device flush")
     if DEVICE_MARKER not in visible or DEVICE_MARKER in durable:
         raise ValueError("direct write did not remain volatile")
+    if false_flush:
+        # The first barrier worked. All later barriers reported success
+        # without persisting anything, including the final rename.
+        if first == durable:
+            raise ValueError("missing distinct flush checkpoints")
+        return first
     return durable
 
 
@@ -95,9 +103,12 @@ def initramfs(tmp, cli, busybox, libs, modules, strace):
     source.write_text('''(defun main ()
         (if (file-exists? "/probe")
             (print "PROBED")
-            (let ((payload (read-file "/payload")))
-              (unless (write-file "/disk/dest/target" payload) (throw "write failed"))
-              (print "WRITES-ACKNOWLEDGED"))))''')
+            (if (file-exists? "/denied")
+                (try (write-file "/disk/dest/target" "must not publish")
+                     (catch e (print (error-value e))))
+                (let ((payload (read-file "/payload")))
+                  (unless (write-file "/disk/dest/target" payload) (throw "write failed"))
+                  (print "WRITES-ACKNOWLEDGED")))))''')
     (root / "old").write_bytes(b"old")
     (root / "direct").write_bytes(DEVICE_MARKER)
     (root / "baseline").write_bytes(b"o" * len(DEVICE_MARKER))
@@ -126,7 +137,12 @@ def initramfs(tmp, cli, busybox, libs, modules, strace):
 def complete(lines, phase, mode):
     if phase in ("verify", "cache-verify"):
         return "VERIFIED" in lines
-    if phase == "recover":
+    if phase.startswith("false-"):
+        if "REJECTED" not in lines:
+            return False
+        if "write-file error: untrusted storage" not in lines or "WRITES-ACKNOWLEDGED" in lines:
+            raise RuntimeError("untrusted device was not rejected")
+    elif phase == "recover":
         if "RECOVERED" not in lines:
             return False
         if lines.count("PROBED") != 2:
@@ -162,6 +178,12 @@ def boot(tmp, kernel, archive, disk, mode, phase):
         }
         drive = ["-blockdev", json.dumps(block), "-device",
                  "virtio-blk-pci,drive=device,write-cache=on,discard=off,write-zeroes=off"]
+    if phase.startswith("false-"):
+        # A real, distinct device must not authorize writes to the failed one.
+        other = tmp / "other.raw"
+        with other.open("wb") as scratch:
+            scratch.truncate(1024 * 1024)
+        drive.extend(["-drive", "if=virtio,format=raw,file=" + str(other).replace(",", ",,")])
     args = ["qemu-system-x86_64", "-nodefaults", "-no-reboot", "-display", "none",
             "-machine", "accel=tcg", "-cpu", "max", "-m", "1024", "-nic", "none",
             "-serial", "stdio", "-kernel", kernel, "-initrd", archive,
@@ -223,10 +245,21 @@ def main():
                 run("mkfs.ext4", "-q", "-F", "-d", seed, disk, "64M")
                 boot(tmp, args.kernel, archive, disk, mode, before)
                 if before == "cache-write":
-                    disk.write_bytes(durable_image(disk.read_bytes(), (tmp / "requests").read_bytes(),
-                                                   (tmp / "live.raw").read_bytes()))
+                    # Only the emulated device's treatment of FLUSH changes.
+                    # Both restarts use exactly the same acknowledged writes.
+                    seed_bytes = disk.read_bytes()
+                    log = (tmp / "requests").read_bytes()
+                    live = (tmp / "live.raw").read_bytes()
+                    disk.write_bytes(durable_image(seed_bytes, log, live))
+                    faulty = tmp / "faulty.raw"
+                    faulty.write_bytes(durable_image(seed_bytes, log, live, false_flush=True))
+                    del seed_bytes, log, live
                 boot(tmp, args.kernel, archive, disk, mode, after)
                 print(mode, operation, "passed, unsynced control lost", flush=True)
+                if before == "cache-write":
+                    phase = operation.replace("cache-", "false-")
+                    boot(tmp, args.kernel, archive, faulty, mode, phase)
+                    print(mode, phase, "passed, loss confirmed and retry denied", flush=True)
 
 
 if __name__ == "__main__":

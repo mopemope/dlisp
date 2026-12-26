@@ -9,11 +9,29 @@ mount -t proc proc /proc
 mount -t sysfs sys /sys
 # shellcheck disable=SC1091
 . /modules
-for _ in 1 2 3 4 5; do
-    [ ! -b /dev/vda ] || break
-    sleep 1
-done
-mount -t ext4 -o commit=600 /dev/vda /disk
+wait_device() {
+    for _ in 1 2 3 4 5; do
+        [ ! -b "$1" ] || return 0
+        sleep 1
+    done
+    return 1
+}
+wait_device /dev/vda
+disk=/dev/vda
+case "$PHASE" in
+  false-*)
+    wait_device /dev/vdb
+    # Identify the 1 MiB blank drive independently of probe order.
+    if [ "$(cat /sys/class/block/vda/size)" = 2048 ]; then
+        other=/dev/vda
+        disk=/dev/vdb
+    else
+        [ "$(cat /sys/class/block/vdb/size)" = 2048 ]
+        other=/dev/vdb
+    fi
+    ;;
+esac
+mount -t ext4 -o commit=600 "$disk" /disk
 
 check_pending() {
     set -- /disk/dest/.dlisp-write-*/data-*
@@ -39,6 +57,24 @@ case "$PHASE" in
     cmp /payload /disk/dest/target
     [ "$(cat /disk/control)" = old ]
     echo VERIFIED
+    ;;
+  false-create|false-replace)
+    # The acknowledged name or replacement was lost. Model an operator
+    # excluding this device after a failed power test.
+    cmp /baseline /disk/device-control
+    check_loss() {
+        if [ "$PHASE" = false-create ]; then
+            [ ! -e /disk/dest/target ]
+        else
+            cmp /old /disk/dest/target
+        fi
+    }
+    check_loss
+    : > /denied
+    export DLISP_TRUSTED_WRITE_DEVICES="$other"
+    "$@"
+    check_loss
+    echo REJECTED
     ;;
   recover)
     HOME=/disk/home XDG_STATE_HOME=/disk/new
@@ -89,6 +125,9 @@ case "$PHASE" in
     echo STAGED
     ;;
   write|cache-write)
+    if [ "$PHASE" = cache-write ]; then
+        export DLISP_TRUSTED_WRITE_DEVICES=/dev/vda
+    fi
     "$@"
     if [ "$PHASE" = cache-write ]; then
         # Bypass the guest page cache without issuing fsync. The host

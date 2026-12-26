@@ -53,5 +53,7 @@ jobs:
         run: |
           cargo build --locked --workspace
           cargo build --locked --release -p dlisp_runtime
+      - name: Exercise lab writers locally without power control
+        run: python3 scripts/lab-power-loss.py smoke
       - name: Verify committed writes and recovery after guest power loss
         run: bash scripts/ci-power-loss.sh
