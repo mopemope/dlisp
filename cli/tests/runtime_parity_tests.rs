@@ -4766,3 +4766,6 @@ mod service_http;
 
 #[path = "runtime_parity_tests/jobs.rs"]
 mod jobs;
+
+#[path = "runtime_parity_tests/storage_supervision.rs"]
+mod storage_supervision;

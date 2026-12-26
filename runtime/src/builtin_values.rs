@@ -386,6 +386,11 @@ static FUNCTIONS: &[(&str, Entry)] = &[
     custom!("chan-count"),
     variadic!("http-format-headers", crate::dlisp_http_format_headers),
     variadic!("tcp-connect", crate::dlisp_tcp_connect),
+    custom!("db-open"),
+    custom!("db-close"),
+    custom!("db-execute"),
+    custom!("db-query"),
+    custom!("db-transaction"),
 ];
 
 const ALIASES: &[(&str, &str)] = &[
@@ -541,6 +546,8 @@ mod tests {
             ("convert-records", 152),
             ("hash-set", 153),
             ("txn-commit!", 161),
+            ("http-fetch", 176),
+            ("tcp-connect", 183),
         ] {
             assert_eq!(id(name), Some(expected), "{name}");
         }

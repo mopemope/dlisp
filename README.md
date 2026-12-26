@@ -89,6 +89,20 @@ cargo build --locked -p dlisp_runtime
 cargo test --workspace --quiet
 ```
 
+## 別プロセスでジョブを受け渡す
+
+[ワーカーの例](example-lisp/durable_worker.lisp) は同じマシンの SQLite ファイルにジョブを保存します。SQLite はビルドに含まれます。次の例では 1 回目のプロセスが登録し、2 回目のプロセスが取得して完了を記録します。
+
+```sh
+target/debug/dlisp example-lisp/durable_worker.lisp jobs.db order-1 Tea
+target/debug/dlisp example-lisp/durable_worker.lisp jobs.db
+target/debug/dlisp example-lisp/durable_worker.lisp jobs.db
+```
+
+新規ファイルなら順に `true`、`[order-1 Tea 1]`、`:idle` を表示します。同じ ID を再登録すると `false` が返ります。処理中にプロセスが停止すると 30 秒のリース期限後に再取得できます。実際の外部処理では重複実行に備えてください。
+
+詳しくは [SQLite と永続キュー](spec.md#sqlite-と永続キュー) と [タスクの監視と再試行](spec.md#タスクの監視と再試行) を参照してください。
+
 ## Lisp で HTTP サーバーを動かす
 
 [http_server.lisp](example-lisp/http_server.lisp) は `(require "http")` で標準ライブラリを読み込み、4 ワーカーで接続を並行処理します。`GET /` は日本語のテキストを返し、`POST /echo` は受け取ったバイト列をそのまま返します。HTTP/1.1 の接続は既定で再利用し、`GET /chunks` は本文を 2 チャンクに分けて返します。[対応範囲](spec.md#http)も参照してください。

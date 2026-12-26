@@ -752,3 +752,55 @@ stdlib_test!(json_lines_stringify_uses_lf_even_with_crlf_source, async {
         Value::String("1\nfalse\nnull\n".into())
     );
 });
+
+stdlib_test!(
+    storage_and_supervision_helpers_compile_and_run_without_jit,
+    async {
+        let (mut interpreter, mut env) = setup();
+        eval_str(
+            r#"(require "db") (require "supervisor")"#,
+            &mut interpreter,
+            &mut env,
+        )
+        .await;
+        for name in [
+            "call-with-db",
+            "db-query-one",
+            "queue-init!",
+            "enqueue!",
+            "queue-claim!",
+            "queue-ack!",
+            "queue-nack!",
+            "queue-finish!",
+            "retry",
+            "supervisor-loop",
+            "supervisor-attempt",
+            "supervise",
+            "supervisor-start",
+            "supervisor-stop",
+            "supervisor-status",
+        ] {
+            let mut helper = env.borrow().get(name).unwrap();
+            let Value::UserFunc { jit_code, .. } = &mut helper else {
+                panic!("expected {name}")
+            };
+            assert!(jit_code.is_some(), "{name} must compile");
+            *jit_code = None;
+            env.borrow_mut().set(name.into(), helper);
+        }
+        assert_eq!(
+            eval_str(
+                r#"(with-db (db ":memory:")
+       (queue-init! db)
+       (enqueue! db "job" {"amount" 21})
+       (let ((j (queue-claim! db 3000)))
+         (queue-ack! db j)
+         (retry {:retry? (lambda (err) false)} * 2 (get (get j :payload) "amount"))))"#,
+                &mut interpreter,
+                &mut env
+            )
+            .await,
+            Value::Integer(42)
+        );
+    }
+);
