@@ -763,19 +763,17 @@ impl JIT {
         Ok(compiled)
     }
 
-    pub fn compile_hello(&mut self) -> Result<fn() -> i64, String> {
-        let body = vec![Value::Integer(42)];
-        let id = self
-            .codegen
-            .compile(&mut self.module, "hello", &[], &body)?;
-
-        self.module
-            .finalize_definitions()
-            .map_err(|e| e.to_string())?;
-
-        let code = self.module.get_finalized_function(id);
-        // SAFETY: The compiled code matches the signature fn() -> i64
-        Ok(unsafe { std::mem::transmute::<*const u8, fn() -> i64>(code) })
+    /// Compile the integer example and keep this module alive while it is callable.
+    pub fn compile_hello(&mut self) -> Result<impl Fn() -> i64 + '_, String> {
+        let code = self.compile("hello", &[], &[Value::Integer(42)])?;
+        Ok(move || {
+            // SAFETY: the function above has no parameters or rest argument.
+            // The runner supplies the environment and decodes the boxed result.
+            match unsafe { crate::jit_runner::run_jit_function(code, 0, false, &[]) } {
+                Some(Value::Integer(value)) => value,
+                _ => panic!("compiled integer example did not return an integer"),
+            }
+        })
     }
 }
 
@@ -790,11 +788,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
     fn test_jit_hello() {
         let mut jit = JIT::new();
-        let code_ptr = jit.compile_hello().unwrap();
-        let result = code_ptr();
-        assert_eq!(result, 42);
+        let hello = jit.compile_hello().unwrap();
+        assert_eq!(hello(), 42);
+        assert_eq!(hello(), 42);
     }
 }
