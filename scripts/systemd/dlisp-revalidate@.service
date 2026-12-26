@@ -1,0 +1,10 @@
+[Unit]
+Description=Revalidate dedicated dlisp lab machine %i by cutting its power
+
+[Service]
+Type=oneshot
+UMask=0077
+TimeoutStartSec=90min
+Environment=DLISP_SHELLY_CONFIG=%h/.config/dlisp/power-lab/%i.shelly.json
+Environment=DLISP_NETIO_CONFIG=%h/.config/dlisp/power-lab/%i.netio.json
+ExecStart=/usr/bin/python3 /opt/dlisp/scripts/lab-power-loss.py revalidate %h/.config/dlisp/power-lab/%i.json --arm %i --window 03:00-04:30
