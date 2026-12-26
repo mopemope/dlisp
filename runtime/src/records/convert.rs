@@ -1,5 +1,5 @@
-//! File-to-file conversion stays in one I/O job. The worker holds only
-//! owned Rust values and returns an unpublished file to its caller.
+//! Unfiltered conversions stay in a single I/O job. Filtered conversions
+//! return to the Lisp caller once per data row, before projection.
 use super::{Finished, Format, Operation, Plan};
 use crate::http_cancel::NativeLoop;
 use crate::json::ObjectEntries;
@@ -7,23 +7,18 @@ use serde::Serializer;
 use serde_json::{Value, value::RawValue};
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Copy)]
-pub enum Argument<'a> {
-    Keyword(&'a str),
-    Text(&'a str),
-    Other,
-}
+mod options;
+pub use options::Argument;
+use options::{Options, Projection};
 
 impl Argument<'_> {
-    fn format(self) -> Result<Format, String> {
-        let name = match self {
-            Self::Text(name) | Self::Keyword(name) => name,
-            Self::Other => "",
-        };
-        match name {
-            "csv" => Ok(Format::Csv),
-            "tsv" => Ok(Format::Tsv),
-            "json-lines" | "jsonl" => Ok(Format::JsonLines),
+    fn format(&self) -> Result<Format, String> {
+        match self {
+            Self::Text("csv") | Self::Keyword("csv") => Ok(Format::Csv),
+            Self::Text("tsv") | Self::Keyword("tsv") => Ok(Format::Tsv),
+            Self::Text("json-lines" | "jsonl") | Self::Keyword("json-lines" | "jsonl") => {
+                Ok(Format::JsonLines)
+            }
             _ => Err("convert-records formats must be :csv, :tsv or :json-lines".into()),
         }
     }
@@ -31,58 +26,177 @@ impl Argument<'_> {
 
 pub struct Conversion {
     plan: Plan,
+    from: Format,
     to: Format,
-    header: bool,
+    options: Options,
 }
 
 impl Conversion {
     pub fn new(args: &[Argument<'_>]) -> Result<Self, String> {
-        let (from, to, source, target, header) = match *args {
-            [from, to, src, dst] => (from, to, src, dst, false),
-            [from, to, src, dst, Argument::Keyword("header")] => (from, to, src, dst, true),
-            [_, _, _, _, _] => return Err("convert-records option must be :header".into()),
-            _ => return Err("convert-records requires 4 or 5 arguments".into()),
+        let [from, to, src, dst, ..] = args else {
+            return Err("convert-records requires at least 4 arguments".into());
         };
         let (from, to) = (from.format()?, to.format()?);
         if from == to {
             return Err("convert-records requires different input and output formats".into());
         }
-        if header && from != Format::JsonLines && to != Format::JsonLines {
-            return Err("convert-records :header requires a JSON Lines input or output".into());
-        }
-        let (Argument::Text(src), Argument::Text(dst)) = (source, target) else {
+        let (Argument::Text(src), Argument::Text(dst)) = (src, dst) else {
             return Err("convert-records requires string input and output paths".into());
         };
+        let options = Options::parse(args)?;
         let plan = Operation::Map.plan_for(from, Some(src), None, Some(dst))?;
-        Ok(Self { plan, to, header })
+        Ok(Self {
+            plan,
+            from,
+            to,
+            options,
+        })
+    }
+
+    pub fn filter_index(&self) -> Option<usize> {
+        self.options.filter
     }
 
     pub fn run(self) -> Result<i64, String> {
-        let (file, records) = crate::native::run(move || self.prepare())?;
+        if self.filter_index().is_some() {
+            return Err("convert-records :filter needs a Lisp callback context".into());
+        }
+        let ConversionStep::Done(file, records) = self.start()? else {
+            unreachable!("no filter requested")
+        };
         file.commit()?;
         Ok(records)
     }
 
-    fn prepare(self) -> Result<(Finished, i64), String> {
+    pub fn start(self) -> Result<ConversionStep, String> {
+        crate::native::run(move || self.prepare())
+    }
+
+    fn prepare(self) -> Result<ConversionStep, String> {
         let mut stream = self.plan.open(self.to)?;
-        let mut columns = self.header.then(Vec::new);
-        let mut count = 0;
-        while let Some(row) = stream.read_with(|line| json_row(line, columns.as_mut()))? {
-            if let Some(names) = &mut columns
-                && stream.line == 1
-            {
-                if self.to == Format::JsonLines {
-                    *names = table_header(&row)?;
-                    continue;
-                }
-                // json_row established the order from the first object.
-                let header = Value::Array(names.iter().cloned().map(Value::String).collect());
-                stream.write(&header, None)?;
+        let mut names = self.options.header.then(Vec::new);
+        let filter = self.options.filter.is_some();
+        let mut first = None;
+        if let Some(input) = &mut names {
+            let Some(row) = stream.read_with(|line| json_row(line, Some(input)))? else {
+                return Ok(ConversionStep::Done(stream.finish()?, 0));
+            };
+            // JSON establishes the schema with its first data row. Only
+            // delimited input consumes a separate header record.
+            if self.from == Format::JsonLines {
+                first = Some(row);
+            } else {
+                *input = table_header(&row)?;
             }
-            stream.write(&row, columns.as_deref())?;
-            count += 1;
         }
-        Ok((stream.finish()?, count))
+        let projection = self.options.resolve(names.as_deref())?;
+        if let Some(output) = &projection.output
+            && self.to != Format::JsonLines
+        {
+            stream.write(
+                &Value::Array(output.iter().cloned().map(Value::String).collect()),
+                None,
+            )?;
+        }
+        let cursor = Cursor {
+            stream,
+            names,
+            projection,
+            filter,
+            count: 0,
+        };
+        cursor.step(first)
+    }
+}
+
+/// Only owned data crosses the worker boundary. The Lisp thread runs the
+/// predicate and returns a decision, never a replacement for the input row.
+pub enum ConversionStep {
+    Row(Box<PendingRow>, Value),
+    Done(Finished, i64),
+}
+
+struct Cursor {
+    stream: Box<super::Stream>,
+    names: Option<Vec<String>>,
+    projection: Projection,
+    filter: bool,
+    count: i64,
+}
+
+pub struct PendingRow {
+    cursor: Cursor,
+    row: Value,
+}
+
+impl PendingRow {
+    pub fn advance(self: Box<Self>, keep: bool) -> Result<ConversionStep, String> {
+        crate::native::run(move || {
+            let Self { mut cursor, row } = *self;
+            crate::http_cancel::check()?;
+            if keep {
+                cursor.write(row)?;
+            }
+            cursor.step(None)
+        })
+    }
+}
+
+impl Cursor {
+    fn step(mut self, mut first: Option<Value>) -> Result<ConversionStep, String> {
+        loop {
+            let row = match first.take() {
+                Some(row) => row,
+                None => match self
+                    .stream
+                    .read_with(|line| json_row(line, self.names.as_mut()))?
+                {
+                    Some(row) => row,
+                    None => return Ok(ConversionStep::Done(self.stream.finish()?, self.count)),
+                },
+            };
+            let fields = row.as_array().ok_or("expected a row")?;
+            if let Some(names) = &self.names {
+                if fields.len() != names.len() {
+                    return Err(self.stream.encode_error(format!(
+                        "expected {} fields, got {}",
+                        names.len(),
+                        fields.len()
+                    )));
+                }
+            } else if let Some(indices) = &self.projection.indices
+                && let Some(index) = indices.iter().find(|&&i| i >= fields.len())
+            {
+                return Err(format!(
+                    "convert-records record {}: column {index} out of range for {} fields",
+                    self.stream.line,
+                    fields.len()
+                ));
+            }
+            if self.filter {
+                let input = if let Some(names) = &self.names {
+                    Value::Object(names.iter().cloned().zip(fields.iter().cloned()).collect())
+                } else {
+                    row.clone()
+                };
+                return Ok(ConversionStep::Row(
+                    Box::new(PendingRow { cursor: self, row }),
+                    input,
+                ));
+            }
+            self.write(row)?;
+        }
+    }
+
+    fn write(&mut self, mut row: Value) -> Result<(), String> {
+        if let Some(indices) = &self.projection.indices {
+            let fields = row.as_array_mut().ok_or("expected a row")?;
+            // The indices are distinct and already checked for this row.
+            row = Value::Array(indices.iter().map(|&i| fields[i].take()).collect());
+        }
+        self.stream.write(&row, self.projection.output.as_deref())?;
+        self.count += 1;
+        Ok(())
     }
 }
 
@@ -156,6 +270,9 @@ fn json_row(text: &str, columns: Option<&mut Vec<String>>) -> Result<Value, Stri
         serde_json::from_str::<Vec<&RawValue>>(text)
             .map_err(|e| format!("expected an array (use :header for objects): {e}"))?
     };
+    if values.is_empty() {
+        return Err("expected a non-empty array".into());
+    }
     let mut cells = Vec::with_capacity(values.len());
     for (i, raw) in values.into_iter().enumerate() {
         ticks.step()?;
@@ -167,6 +284,7 @@ fn json_row(text: &str, columns: Option<&mut Vec<String>>) -> Result<Value, Stri
             // Preserve the spelling of validated numbers, even beyond f64/i64.
             _ => token.to_owned(),
         };
+        crate::json::check_string(&field)?;
         cells.push(Value::String(field));
     }
     Ok(Value::Array(cells))
@@ -186,7 +304,7 @@ mod tests {
         let path = dir.path().join("records");
         let file = Text(path.to_str().unwrap());
         fs::write(&path, text).unwrap();
-        let mut args = vec![Keyword(from), Keyword(to), file, file];
+        let mut args = vec![Keyword(from), Keyword(to), file.clone(), file];
         if header {
             args.push(Keyword("header"));
         }
@@ -294,15 +412,161 @@ mod tests {
     }
 
     #[test]
+    fn invalid_options_cannot_truncate_an_empty_header_conversion() {
+        use Argument::Data;
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("empty");
+        let dst = dir.path().join("existing");
+        fs::write(&src, "").unwrap();
+        fs::write(&dst, "saved").unwrap();
+        for options in [
+            vec![Keyword("columns"), Data(json!([1, 1]))],
+            vec![Keyword("columns"), Data(json!(["a", "a"]))],
+            vec![Keyword("rename"), Data(json!({"a":"dup", "b":"dup"}))],
+            vec![
+                Keyword("columns"),
+                Data(json!([0])),
+                Keyword("rename"),
+                Data(json!({"a":"A","b":"B"})),
+            ],
+            vec![
+                Keyword("columns"),
+                Data(json!(["a", 1])),
+                Keyword("rename"),
+                Data(json!({"b":"B","c":"C"})),
+            ],
+            vec![
+                Keyword("columns"),
+                Data(json!(["a", "b"])),
+                Keyword("rename"),
+                Data(json!({"a":"b"})),
+            ],
+            vec![
+                Keyword("columns"),
+                Data(json!(["a"])),
+                Keyword("rename"),
+                Data(json!({"b":"c"})),
+            ],
+        ] {
+            let mut args = vec![
+                Keyword("csv"),
+                Keyword("tsv"),
+                Text(src.to_str().unwrap()),
+                Text(dst.to_str().unwrap()),
+                Keyword("header"),
+            ];
+            args.extend(options);
+            let result = Conversion::new(&args).and_then(Conversion::run);
+            assert!(result.is_err(), "{result:?}");
+            assert_eq!(fs::read(&dst).unwrap(), b"saved");
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+
+        // One name and one index can legitimately account for both keys.
+        fs::write(&src, "a,b,c\n1,2,3\n").unwrap();
+        let valid = Conversion::new(&[
+            Keyword("csv"),
+            Keyword("tsv"),
+            Text(src.to_str().unwrap()),
+            Text(dst.to_str().unwrap()),
+            Keyword("header"),
+            Keyword("columns"),
+            Data(json!(["a", 1])),
+            Keyword("rename"),
+            Data(json!({"a":"A","b":"B"})),
+        ])
+        .unwrap();
+        assert_eq!(valid.run().unwrap(), 1);
+        assert_eq!(fs::read(&dst).unwrap(), b"A\tB\n1\t2\n");
+    }
+
+    #[test]
+    fn cancelled_predicate_cannot_publish_even_after_a_flush() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rows");
+        let original = format!("id,name\n1,{}\n2,b\n", "a".repeat(100000));
+        fs::write(&path, &original).unwrap();
+        let file = Text(path.to_str().unwrap());
+        let plan = Conversion::new(&[
+            Keyword("csv"),
+            Keyword("tsv"),
+            file.clone(),
+            file,
+            Keyword("header"),
+            Keyword("columns"),
+            Argument::Data(serde_json::json!(["name"])),
+            Keyword("filter"),
+            Argument::Function,
+        ])
+        .unwrap();
+        let ConversionStep::Row(first, _) = plan.start().unwrap() else {
+            panic!()
+        };
+        let ConversionStep::Row(second, row) = first.advance(true).unwrap() else {
+            panic!()
+        };
+        assert_eq!(row, serde_json::json!({"id":"2", "name":"b"}));
+        let (guard, stream) = watch::channel(Server::new());
+        http_cancel::enter(-32, -32, Request::new(Source::Stream(stream)));
+        drop(guard);
+        let result = second.advance(true);
+        http_cancel::leave(-32);
+        assert!(matches!(result, Err(e) if e == CANCELLED));
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn filtering_cannot_hide_invalid_input_or_change_the_original_record_number() {
+        for (data, reason) in [
+            ("[1,2]\n[3,\"\\u0000\"]\n", "NUL"),
+            ("[1,2]\n[]\n", "non-empty"),
+            ("[1,2]\n[3,{}]\n", "nested"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("rows");
+            fs::write(&path, data).unwrap();
+            let file = Text(path.to_str().unwrap());
+            let plan = Conversion::new(&[
+                Keyword("jsonl"),
+                Keyword("csv"),
+                file.clone(),
+                file,
+                Keyword("filter"),
+                Argument::Function,
+                Keyword("columns"),
+                Argument::Data(serde_json::json!([0])),
+            ])
+            .unwrap();
+            let ConversionStep::Row(row, _) = plan.start().unwrap() else {
+                panic!()
+            };
+            let Err(error) = row.advance(false) else {
+                panic!()
+            };
+            assert!(
+                error.contains("line 2") && error.contains(reason),
+                "{error}"
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), data);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
     fn cancelled_conversion_cannot_commit_the_prepared_output() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("records");
         let file = Text(path.to_str().unwrap());
         fs::write(&path, "a,b\n").unwrap();
-        let plan = Conversion::new(&[Keyword("csv"), Keyword("tsv"), file, file]).unwrap();
+        let plan = Conversion::new(&[Keyword("csv"), Keyword("tsv"), file.clone(), file]).unwrap();
         let (guard, stream) = watch::channel(Server::new());
         http_cancel::enter(-31, -31, Request::new(Source::Stream(stream)));
-        let (output, _) = plan.prepare().unwrap();
+        let ConversionStep::Done(output, _) = plan.prepare().unwrap() else {
+            panic!()
+        };
         drop(guard);
         let result = output.commit();
         http_cancel::leave(-31);

@@ -4328,7 +4328,7 @@ fn streaming_conversion_validates_arguments_and_never_publishes_partial_output()
         (print (try (convert-records :csv :csv "in" "out") (catch e (error-value e))))
         (print (try (convert-records :csv :tsv 1 "out") (catch e (error-value e))))
         (print (try (convert-records :csv :tsv "in" "out" true) (catch e (error-value e))))
-        (print (try (convert-records :csv :tsv "in" "out" :header) (catch e (error-value e))))
+        (print (try (convert-records :csv :tsv "in" "out" :columns ["a"]) (catch e (error-value e))))
         (print (try (convert-records :csv :tsv "missing" "out") (catch e :missing)))
         (print (try (convert-records :jsonl :csv "bad" "out" :header) (catch e (error-value e))))
         (print (try (convert-records :csv :tsv "multiline" "new") (catch e (error-value e))))
@@ -4363,12 +4363,12 @@ fn streaming_conversion_validates_arguments_and_never_publishes_partial_output()
         assert_eq!(
             String::from_utf8_lossy(&out.stdout),
             concat!(
-                "convert-records requires 4 or 5 arguments\n",
+                "convert-records requires at least 4 arguments\n",
                 "convert-records formats must be :csv, :tsv or :json-lines\n",
                 "convert-records requires different input and output formats\n",
                 "convert-records requires string input and output paths\n",
-                "convert-records option must be :header\n",
-                "convert-records :header requires a JSON Lines input or output\n",
+                "convert-records expects :header, :columns, :rename or :filter\n",
+                "convert-records named columns and :rename require :header\n",
                 ":missing\njson-lines-parse line 2: object keys differ from the first record\n",
                 "tsv write record 2: field 1 contains a tab or line break\n",
                 "csv read record 2: invalid UTF-8\n:stop\n"
@@ -4384,4 +4384,117 @@ fn streaming_conversion_validates_arguments_and_never_publishes_partial_output()
             .to_string_lossy()
             .starts_with(".dlisp-write-")));
     }
+}
+
+#[test]
+fn streaming_conversion_projects_filters_and_renames_across_all_formats() {
+    let body = r#"
+      (let ((status "yes") (calls (atom 0)))
+        (print (convert-records :csv :tsv "table" "tab" :header
+          :rename {"name" "display"} :columns ["name" 0]
+          :filter (lambda (row)
+            (reset! calls (+ 1 (deref calls)))
+            (= (get row "active") status))))
+        (print (deref calls)))
+      (let ((f convert-records))
+        (print (f :tsv :jsonl "tab" "objects"
+          :columns [1 0] :header :rename {"id" "key"} :filter map?)))
+      (print (apply convert-records
+        (list :jsonl :csv "objects" "tab" :filter
+              (lambda (r) (= "001" (get r "key"))) :columns ["display"] :header)))
+      (print (convert-records :jsonl :tsv "reordered" "reordered" :header
+        :rename {"z" "total"} :columns [1 0] :filter (lambda (r) (= (get r "a") ""))))
+      (print (convert-records :tsv :csv "reordered" "empty" :header :filter (lambda (row) 0)))
+      (print (convert-records :csv :jsonl "table" "arrays" :columns [2 0]
+        :filter (lambda (row) (= "yes" (nth row 1)))))
+      (print (convert-records :jsonl :tsv "arrays" "vectors" :columns [1]
+        :filter (lambda (row) (= "猫" (nth row 0)))))
+      (print (convert-records :tsv :csv "vectors" "single" :columns [0] :filter vector?))
+      (print (convert-records :csv :tsv "empty" "header" :header :rename {"total" "a" "a" "total"}
+        :filter (lambda (row) (throw :unexpected))))"#;
+    for mode in ["interpreter", "checked-jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join("table"),
+            "id,active,name,extra\r\n001,yes,\"A,B\",x\r\n002,no,\"new\nline\",y\r\n003,yes,猫,z",
+        )
+        .unwrap();
+        fs::write(
+            root.join("reordered"),
+            "{\"z\":0,\"a\":true}\n{\"a\":null,\"z\":1234567890123456789012}",
+        )
+        .unwrap();
+        let out = program_command(body, mode, &dir)
+            .current_dir(root)
+            .env("XDG_STATE_HOME", root.join("state"))
+            .timeout(Duration::from_secs(10))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{mode}: {out:?}");
+        assert_eq!(out.stdout, b"2\n3\n2\n1\n1\n0\n2\n1\n1\n0\n", "{mode}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            if mode == "checked-jit" {
+                "JIT main: compiled\n"
+            } else {
+                ""
+            }
+        );
+        for (name, expected) in [
+            ("tab", "display\n\"A,B\"\n"),
+            (
+                "objects",
+                "{\"key\":\"001\",\"display\":\"A,B\"}\n{\"key\":\"003\",\"display\":\"猫\"}\n",
+            ),
+            ("reordered", "a\ttotal\n\t1234567890123456789012\n"),
+            ("empty", "a,total\n"),
+            ("arrays", "[\"A,B\",\"001\"]\n[\"猫\",\"003\"]\n"),
+            ("vectors", "003\n"),
+            ("single", "003\n"),
+            ("header", "total\ta\n"),
+        ] {
+            assert_eq!(
+                fs::read_to_string(root.join(name)).unwrap(),
+                expected,
+                "{mode} {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn streaming_conversion_rejects_invalid_options_and_preserves_output_on_throw() {
+    run_case_in_modes(
+        r#"(generate-csv (lambda (i) (if (= i 0) ["a" "b"] [i "data"])) 4 "rows")
+        (write-file "out" "saved")
+        (print (try (convert-records :csv :jsonl "rows" "out" :header :columns ["a" 0]) (catch e (error-value e))))
+        (print (try (convert-records :csv :tsv "rows" "out" :header :rename {"a" "b"}) (catch e (error-value e))))
+        (print (try (convert-records :csv :tsv "rows" "out" :header :columns ["b"] :rename {"a" "x"}) (catch e (error-value e))))
+        (print (try (convert-records :csv :tsv "rows" "out" :columns []) (catch e (error-value e))))
+        (print (try (convert-records :csv :tsv "rows" "out" :filter nil) (catch e (error-value e))))
+        (print (try (convert-records :csv :tsv "rows" "out" :header :header) (catch e (error-value e))))
+        (print (try (convert-records :csv :tsv "rows" "out" :header :columns ["c"]) (catch e (error-value e))))
+        (print (try (convert-records :csv :jsonl "rows" "out" :header :filter
+                    (lambda (row) (if (= (get row "a") "3") (throw :stop) true)))
+                    (catch e (error-value e))))
+        (print (read-file "out"))
+        (generate-csv (lambda (i) (if (= i 0) ["a" "b"] ["c"])) 2 "rows")
+        (print (try (convert-records :csv :tsv "rows" "out" :columns [1] :filter (lambda (r) false))
+                    (catch e (error-value e))))
+        (print (read-file "out"))"#,
+        concat!(
+            "convert-records duplicate column 0\n",
+            "convert-records record 1: duplicate output name \"b\"\n",
+            "convert-records :rename column \"a\" is not selected\n",
+            "convert-records :columns requires a non-empty vector\n",
+            "convert-records :filter requires a function\n",
+            "convert-records duplicate option :header\n",
+            "convert-records record 1: unknown column \"c\"\n",
+            ":stop\nsaved\n",
+            "convert-records record 2: column 1 out of range for 1 fields\nsaved\n",
+        ),
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
 }

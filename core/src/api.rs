@@ -54,7 +54,9 @@ pub fn usage(name: &str) -> &'static str {
         "pow" => "base exponent",
         "format" => "template values...",
         "write-file" => "path text",
-        "convert-records" => "from to input output [:header]",
+        "convert-records" => {
+            "from to input output [:header] [:columns selectors] [:rename names] [:filter predicate]"
+        }
         "tcp-listen" => "address",
         "http-alt-svc" => "client",
         "tls-listen" | "http3-listen" | "https-listen" => {

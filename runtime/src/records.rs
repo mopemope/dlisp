@@ -1,7 +1,7 @@
 //! Record-at-a-time I/O for JSON Lines, CSV and TSV.
 mod convert;
 mod delimited;
-pub use convert::{Argument, Conversion};
+pub use convert::{Argument, Conversion, ConversionStep, PendingRow};
 mod stream;
 use crate::higher_order::call_callback;
 use crate::http_cancel::{NativeLoop, native_try};
@@ -16,7 +16,8 @@ pub use stream::{Finished, Format, Operation, Plan, Step, Stream};
 pub unsafe extern "C" fn dlisp_convert_records(args: *mut DlispValue) -> *mut DlispValue {
     let args = unsafe { crate::lists::list_to_vec(args) }.unwrap_or_default();
     let mut values = Vec::with_capacity(args.len());
-    for arg in &args {
+    let mut ticks = NativeLoop::default();
+    for &arg in &args {
         values.push(match unsafe { arg.as_ref() } {
             Some(v) if v.type_ == ValueType::Keyword => {
                 Argument::Keyword(native_try!(unsafe { runtime_string(v) }))
@@ -24,11 +25,35 @@ pub unsafe extern "C" fn dlisp_convert_records(args: *mut DlispValue) -> *mut Dl
             Some(v) if v.type_ == ValueType::String => {
                 Argument::Text(native_try!(unsafe { runtime_string(v) }))
             }
+            Some(v) if matches!(v.type_, ValueType::Vector | ValueType::Map) => {
+                Argument::Data(native_try!(unsafe { from_runtime(arg, 0, &mut ticks) }))
+            }
+            Some(v) if v.type_ == ValueType::Closure => Argument::Function,
             _ => Argument::Other,
         });
     }
     let conversion = native_try!(Conversion::new(&values));
-    dlisp_make_int(native_try!(conversion.run()))
+    let Some(index) = conversion.filter_index() else {
+        return dlisp_make_int(native_try!(conversion.run()));
+    };
+    let predicate = args[index];
+    let mut step = native_try!(conversion.start());
+    loop {
+        match step {
+            ConversionStep::Done(file, count) => {
+                native_try!(file.commit());
+                return dlisp_make_int(count);
+            }
+            ConversionStep::Row(pending, value) => {
+                let row = native_try!(unsafe { into_runtime(value, &mut ticks) });
+                let keep = unsafe { call_callback(predicate, &[row]) };
+                if keep == dlisp_throw_sentinel() {
+                    return keep;
+                }
+                step = native_try!(pending.advance(unsafe { dlisp_is_truthy(keep) } != 0));
+            }
+        }
+    }
 }
 
 unsafe fn string(value: &DlispValue) -> Result<Option<&str>, String> {

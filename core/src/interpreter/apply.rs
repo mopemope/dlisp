@@ -1,4 +1,5 @@
 use crate::ast::Value;
+use crate::builtins::io;
 use crate::environment::Environment;
 use crate::eval_failure::EvalFailure;
 use crate::interpreter::Interpreter;
@@ -25,6 +26,13 @@ pub(super) async fn apply_with_source(
     source: Option<Rc<[SourceSpan]>>,
 ) -> Result<Value, EvalFailure> {
     match func {
+        // NativeFunc receives only the arguments. Dispatch predicates here,
+        // by the resolved value, so aliases, shadowing and apply all work.
+        Value::NativeFunc(_)
+            if args.len() >= 6 && func == Value::NativeFunc(io::convert_records) =>
+        {
+            convert_records(interpreter, args, env).await
+        }
         Value::NativeFunc(f) => f(&args).await.map_err(EvalFailure::from),
         Value::UserFunc {
             args: param_names,
@@ -142,5 +150,36 @@ pub(super) async fn apply_with_source(
             Ok(result)
         }
         _ => Err("Value is not a function".to_string().into()),
+    }
+}
+
+async fn convert_records(
+    interpreter: &mut Interpreter,
+    args: Vec<Value>,
+    env: &mut Rc<RefCell<Environment>>,
+) -> Result<Value, EvalFailure> {
+    use dlisp_runtime::records::ConversionStep;
+    let conversion = io::conversion(&args)?;
+    let Some(index) = conversion.filter_index() else {
+        return Ok(Value::Integer(
+            io::blocking(move || conversion.run()).await?,
+        ));
+    };
+    let mut step = io::blocking(move || conversion.start()).await?;
+    let mut ticks = dlisp_runtime::http_cancel::NativeLoop::default();
+    loop {
+        match step {
+            ConversionStep::Done(file, count) => {
+                io::blocking(move || file.commit()).await?;
+                return Ok(Value::Integer(count));
+            }
+            ConversionStep::Row(pending, value) => {
+                let row = crate::builtins::json::from_json(value, &mut ticks)?;
+                let keep = Box::pin(interpreter.apply(args[index].clone(), vec![row], env))
+                    .await?
+                    .is_truthy();
+                step = io::blocking(move || pending.advance(keep)).await?;
+            }
+        }
     }
 }

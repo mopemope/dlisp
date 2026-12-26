@@ -809,13 +809,102 @@ fn streaming_delimited_io_and_closure_accumulators_use_safe_jit_boundaries() {
 }
 
 #[test]
+fn streaming_conversion_predicate_can_replace_a_closure_factory() {
+    for init in ["nil", "(lambda () nil)"] {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("rows"), "a,b\n1,2\n3,4\n").unwrap();
+        let source = r#"
+            (defun changed ()
+              (let ((x INIT))
+                (convert-records :csv :tsv "rows" "out" :filter
+                  (lambda (r) (setq x (lambda () (lambda () (nth r 0)))) false))
+                (x)))
+            (print ((changed)))"#
+            .replace("INIT", init);
+        let output = run(&dir, &source, &["--explain-jit"], &[]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"3\n");
+        assert_eq!(
+            output.stderr,
+            b"JIT changed: compiled (interpreter boundary: closure-bearing return)\n"
+        );
+    }
+}
+
+#[test]
+fn streaming_conversion_tracks_assigned_predicates_and_thrown_closures() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("rows"), "a,b\n1,2\n3,4\n").unwrap();
+    let output = run(
+        &dir,
+        r#"
+        (defun capture ()
+          (let ((cb nil) (saved nil))
+            (convert-records :csv :tsv "rows" "out" :filter
+              (setq cb (lambda (r) (setq saved (lambda () (nth r 0))) false)))
+            saved))
+        (defun escape ()
+          (let ((cb nil) (f convert-records))
+            (apply f :csv :tsv "rows" "out"
+              [:filter (setq cb (lambda (r) (throw (lambda () (nth r 0)))))])))
+        (print ((capture)))
+        (print ((try (escape) (catch e (error-value e)))))"#,
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"3\na\n");
+    let log = String::from_utf8(output.stderr).unwrap();
+    for name in ["capture", "escape"] {
+        assert!(
+            log.contains(&format!(
+                "JIT {name}: compiled (interpreter boundary: closure-bearing return)"
+            )),
+            "{log}"
+        );
+    }
+}
+
+#[test]
+fn streaming_conversion_tracks_predicate_effects_without_disabling_ordinary_jit() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("rows"), "1,2\n").unwrap();
+    let output = run(
+        &dir,
+        r#"
+        (defun capture (option)
+          (let ((saved nil))
+            (convert-records :csv :jsonl "rows" "out" option
+              (lambda (r) (setq saved (lambda () (nth r 0))) false))
+            saved))
+        (defun ordinary ()
+          (convert-records :csv :tsv "rows" "tab" :columns [1]
+            :filter (lambda (r) (= (nth r 0) "1"))))
+        (print ((capture :filter)))
+        (print (ordinary))"#,
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"1\n1\n");
+    assert_eq!(fs::read(dir.path().join("tab")).unwrap(), b"2\n");
+    assert_eq!(fs::read(dir.path().join("out")).unwrap(), b"");
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        log.contains("JIT capture: compiled (interpreter boundary: closure-bearing return)"),
+        "{log}"
+    );
+    assert!(log.lines().any(|s| s == "JIT ordinary: compiled"), "{log}");
+}
+
+#[test]
 fn streaming_conversion_takes_the_blocking_io_boundary_even_as_a_callback() {
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("rows"), "1,2\n").unwrap();
     let output = run(
         &dir,
         r#"
-        (defun direct () (convert-records :csv :tsv "rows" "table"))
+        (defun direct () (convert-records :csv :tsv "rows" "table" :filter vector?))
         (defun indirect (f) (f :tsv :jsonl "table" "json"))
         (let ((release (chan)) (finished (chan)))
             (spawn (lambda () (recv release) (send finished 1)))

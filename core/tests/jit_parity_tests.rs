@@ -1648,6 +1648,28 @@ async fn streaming_conversion_compiles_and_round_trips_all_six_directions() {
     .await;
 }
 
+#[tokio::test]
+async fn streaming_conversion_filters_original_rows_and_projects_selected_columns() {
+    assert_record_pipeline(
+        "projection",
+        r#"(defun pipeline (path)
+             (write-file path "id,score,name
+001,10,A
+002,50,B
+003,40,C
+")
+             (let ((limit 30))
+               (convert-records :csv :jsonl path path
+                 :columns ["name" "id"] :rename {"name" "user"} :header
+                 :filter (lambda (r) (> (string->number (get r "score")) limit))))
+             (apply convert-records (list :jsonl :tsv path path :header
+               :filter (lambda (r) (= (get r "id") "002"))))
+             (reduce-tsv (lambda (acc row) (conj acc row)) [] path))"#,
+        r#"[["user" "id"] ["B" "002"]]"#,
+    )
+    .await;
+}
+
 async fn assert_record_pipeline(format: &str, source: &str, expected: &str) {
     let dir =
         std::env::temp_dir().join(format!("dlisp-stream-test-{format}-{}", std::process::id()));

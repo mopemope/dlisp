@@ -147,6 +147,8 @@ impl ClosureReturn {
 
 #[derive(Clone, Default)]
 struct ClosureInfo {
+    // A known convert-records alias cannot return its predicate.
+    conversion: bool,
     value: Sources,
     callback_result: Sources,
     callback_thrown: Sources,
@@ -158,6 +160,7 @@ struct ClosureInfo {
 impl ClosureInfo {
     fn callable(signature: Option<ClosureReturn>) -> Self {
         Self {
+            conversion: false,
             writes: HashMap::new(),
             value: Sources::from([Source::Closure]),
             callback_result: signature
@@ -173,6 +176,8 @@ impl ClosureInfo {
     }
 
     fn join(&mut self, other: Self) -> bool {
+        let lost_conversion = self.conversion && !other.conversion;
+        self.conversion &= other.conversion;
         let previous = self.value.len() + self.callback_result.len() + self.callback_thrown.len();
         self.value.extend(other.value);
         self.callback_result.extend(other.callback_result);
@@ -188,7 +193,8 @@ impl ClosureInfo {
         if signature_changed {
             self.signature = None;
         }
-        signature_changed
+        lost_conversion
+            || signature_changed
             || writes_changed
             || previous
                 != self.value.len() + self.callback_result.len() + self.callback_thrown.len()
@@ -289,11 +295,22 @@ impl Analysis<'_> {
                             if matches!(name.as_str(), "json-parse" | "json-stringify")
                                 || dlisp_runtime::builtin_values::id(name).is_some() =>
                         {
-                            ClosureInfo::default()
+                            ClosureInfo {
+                                conversion: name == "convert-records",
+                                ..ClosureInfo::default()
+                            }
                         }
                         Some(Value::NativeFunc(_)) => ClosureInfo::callable(None),
                         _ => ClosureInfo::default(),
                     })
+            }
+            // setq itself evaluates to the last assigned value. Keep the
+            // callable's writes and throws when that value is used directly.
+            Value::List(items)
+                if let [Value::Symbol(op), args @ ..] = items.as_slice()
+                    && op == "setq" =>
+            {
+                self.assignment(args, bindings)
             }
             // A callback expression carries the signature and assignments of
             // its result, even if intermediate expressions are discarded.
@@ -436,6 +453,20 @@ impl Analysis<'_> {
         args.iter().map(|arg| self.binding(arg, bindings)).collect()
     }
 
+    // Any option value can be the predicate because keyword arguments can
+    // be computed. A file row contains no closures. Only effects escape.
+    fn conversion_effects(&mut self, arguments: &[ClosureInfo], bindings: &mut Bindings<'_>) {
+        let row = [ClosureInfo::default()];
+        for callback in arguments.iter().skip(5) {
+            self.apply_writes(callback, &row, bindings);
+            if let Some(signature) = &callback.signature {
+                self.call(signature, &row);
+            } else {
+                self.thrown.extend(&callback.callback_thrown);
+            }
+        }
+    }
+
     // A helper can call one of its arguments with any other input. For apply,
     // retain even the callback's own closure source: the spread tail may hold
     // both values, or the callee may pass a new closure to a fixed callback.
@@ -482,8 +513,13 @@ impl Analysis<'_> {
                 }
             };
             self.writes.entry(id).or_default().extend(&values);
+            target.conversion = false;
             target.value.extend(&values);
             if let Some(assigned) = self.assignments.get_mut(&id) {
+                // A predicate may install a different callable in a captured
+                // slot. Later invocations must see its returns and throws,
+                // even if the slot previously held a known function.
+                target.join(assigned.clone());
                 let before = assigned.value.len();
                 assigned.value.extend(values);
                 self.assignments_changed |= assigned.value.len() != before;
@@ -558,8 +594,8 @@ impl Analysis<'_> {
         self.expr(result, bindings)
     }
 
-    fn assignment<'a>(&mut self, args: &'a [Value], bindings: &mut Bindings<'a>) -> Sources {
-        let mut result = Sources::new();
+    fn assignment<'a>(&mut self, args: &'a [Value], bindings: &mut Bindings<'a>) -> ClosureInfo {
+        let mut result = ClosureInfo::default();
         for [target, value] in args.as_chunks::<2>().0 {
             if let Value::Symbol(name) = target {
                 let info = self.binding(value, bindings);
@@ -576,7 +612,7 @@ impl Analysis<'_> {
                         }
                     };
                 }
-                result = info.value.clone();
+                result = info.clone();
                 bindings.values.insert(id, info);
             }
         }
@@ -594,6 +630,7 @@ impl Analysis<'_> {
                 // An iteration can replace the callable, so retain its value
                 // and callback dependencies without keeping a fixed signature.
                 info.signature = None;
+                info.conversion = false;
                 slots.push((name.as_str(), info));
             }
         }
@@ -664,10 +701,40 @@ impl Analysis<'_> {
                     return Sources::new();
                 };
 
+                // Expand only a statically visible apply tail. Dynamic
+                // spreads still require the conservative forwarding rules.
+                if op == "apply"
+                    && let [callee @ Value::Symbol(_), prefix @ .., tail] = args
+                    && self.binding(callee, bindings).conversion
+                {
+                    let elements = match tail {
+                        Value::Vector(items) => Some(items.as_slice()),
+                        Value::List(items)
+                            if let [Value::Symbol(list), items @ ..] = items.as_slice()
+                                && list == "list"
+                                && bindings.get(list).is_none()
+                                && matches!(self.env.get(list), Some(Value::NativeFunc(_))) =>
+                        {
+                            Some(items)
+                        }
+                        _ => None,
+                    };
+                    if let Some(elements) = elements {
+                        let mut arguments = self.arguments(prefix, bindings);
+                        arguments.extend(self.arguments(elements, bindings));
+                        self.conversion_effects(&arguments, bindings);
+                        return Sources::new();
+                    }
+                }
+
                 if !is_codegen_special_form(op)
                     && let Some(binding) = bindings.get(op).cloned()
                 {
                     let arguments = self.arguments(args, bindings);
+                    if binding.conversion {
+                        self.conversion_effects(&arguments, bindings);
+                        return Sources::new();
+                    }
                     self.apply_writes(&binding, &arguments, bindings);
                     return match &binding.signature {
                         Some(signature) => self.call(signature, &arguments),
@@ -848,7 +915,7 @@ impl Analysis<'_> {
                             self.expressions(args, bindings)
                         }
                     }
-                    "setq" => self.assignment(args, bindings),
+                    "setq" => self.binding_value(expr, bindings),
                     "defvar" => {
                         if let [Value::Symbol(name), init, ..] = args {
                             let mut initialized = bindings.clone();
@@ -856,6 +923,11 @@ impl Analysis<'_> {
                             initialized.values.insert(BindingId::Global(name), info);
                             bindings.join(initialized);
                         }
+                        Sources::new()
+                    }
+                    "convert-records" if signature.is_none() => {
+                        let arguments = self.arguments(args, bindings);
+                        self.conversion_effects(&arguments, bindings);
                         Sources::new()
                     }
                     name if stream.is_some()
