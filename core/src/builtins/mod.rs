@@ -5,6 +5,7 @@ pub mod add;
 mod client;
 pub mod cmp;
 pub mod concurrency;
+mod db;
 pub mod div;
 pub mod eq;
 pub mod error_ops;
@@ -54,6 +55,14 @@ pub(crate) static TRACKED_COMPILED_BUILTINS: std::sync::LazyLock<Vec<(&'static s
 /// The set of names bound here is the authoritative language surface for
 /// builtins; language docs must stay in sync with it.
 pub fn install(env: &mut Environment) {
+    env.set("db-open".to_string(), Value::NativeFunc(db::open));
+    env.set("db-close".to_string(), Value::NativeFunc(db::close));
+    env.set("db-execute".to_string(), Value::NativeFunc(db::execute));
+    env.set("db-query".to_string(), Value::NativeFunc(db::query));
+    env.set(
+        "db-transaction".to_string(),
+        Value::NativeFunc(db::transaction),
+    );
     env.set("task".to_string(), Value::NativeFunc(jobs::task));
     env.set(
         "task-timeout".to_string(),

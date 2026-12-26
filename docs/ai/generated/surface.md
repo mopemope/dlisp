@@ -94,6 +94,11 @@
 - `convert-records`
 - `count`
 - `cwd`
+- `db-close`
+- `db-execute`
+- `db-open`
+- `db-query`
+- `db-transaction`
 - `deadline-ms`
 - `delete-file`
 - `deref`

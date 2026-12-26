@@ -205,6 +205,9 @@ pub(super) unsafe fn dispatch(name: &str, args: &[Ptr]) -> Ptr {
                 | "remaining-ms" | "gc-root-count",
                 _,
             ) => crate::services::dispatch(name, args),
+            ("db-open" | "db-close" | "db-execute" | "db-query" | "db-transaction", _) => {
+                crate::db::dispatch(name, args)
+            }
             ("http-fetch", _) => crate::client::fetch(args),
             (
                 "chan" | "try-send" | "send-timeout" | "recv-timeout" | "select" | "chan-count",

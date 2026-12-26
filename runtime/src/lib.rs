@@ -10,6 +10,7 @@ pub mod cmp;
 pub mod collections;
 pub mod concurrency;
 pub mod constructors;
+pub mod db;
 pub mod errors;
 pub mod gc;
 pub mod higher_order;

@@ -120,6 +120,9 @@ Type / error:
 - `nil?`, `error?`, `empty?`, `list?`, `number?`, `string?`, `symbol?`, `keyword?`, `vector?`, `map?`, `type-of`, `error-value`
 - `error?` / `error-value` / `type-of`(error 値)は全経路 compile 対応
 
+SQLite
+- `db-open`, `db-close`, `db-execute`, `db-query`, `db-transaction` でローカル DB の接続、更新、問い合わせ、一括処理を行う
+
 Concurrency:
 - `task`, `task-timeout`, `task?`, `await`, `join`, `cancel`, `task-status` で結果を待つタスクを管理する
 - `monotonic-ms`, `unix-ms`, `deadline-ms`, `remaining-ms` は時刻と期限をミリ秒単位で扱う
@@ -138,6 +141,16 @@ channel は FIFO で、容量を省略すると無制限。満杯のとき send 
 `(require "core")` で同梱標準ライブラリを一度だけ読み込む。
 
 `(require "./lib/foo.lisp")` のように file module も一度だけ読み込める。相対 path は呼び出し元ファイルのディレクトリ、REPL では current working directory を基準に解決する。
+
+`(require "db")` で [SQLite と永続キュー](spec.md#sqlite-と永続キュー) を読み込む。
+
+- `with-db`, `db-query-one` で接続の後始末と単一行の取得を行う
+- `queue-init!`, `enqueue!`, `queue-claim!`, `queue-ack!`, `queue-nack!` でジョブを登録、取得、完了、再配送する
+
+`(require "supervisor")` で [タスクの監視と再試行](spec.md#タスクの監視と再試行) を読み込む。
+
+- `supervise`, `supervisor-start`, `supervisor-status`, `supervisor-stop` で個別または複数のタスクを監視する
+- `retry` で指定した条件に合う失敗だけを再試行する
 
 `(require "http")` で HTTP サーバーとクライアントの関数を読み込む。
 
