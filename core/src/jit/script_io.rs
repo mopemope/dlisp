@@ -1,5 +1,6 @@
 use crate::ast::Value;
 use crate::builtins::TRACKED_COMPILED_BUILTINS;
+use crate::codegen::forms::binding_uses::{self, Symbols};
 use crate::environment::Environment;
 use crate::interpreter::explanation::Fallback;
 use std::cell::RefCell;
@@ -9,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[derive(Clone, Default)]
 struct Dependencies {
+    streams_json: bool,
     // Effects propagate to callers, but bindings belong to the callee's scope.
     builtins: HashSet<&'static str>,
     direct_builtins: HashSet<&'static str>,
@@ -21,6 +23,7 @@ impl Dependencies {
         // Only blocking effects are transitive. Function names must be
         // resolved in the lexical environment of each direct caller.
         self.builtins.extend(&nested.builtins);
+        self.streams_json |= nested.streams_json;
     }
 }
 
@@ -58,7 +61,7 @@ impl ScriptIoBindings {
 
     pub(super) fn record<'a>(
         &mut self,
-        functions: impl IntoIterator<Item = (&'a str, Vec<String>, *const u8)>,
+        functions: impl IntoIterator<Item = (&'a str, Symbols, *const u8)>,
     ) {
         let functions: Vec<_> = functions.into_iter().collect();
         let mut dependencies: HashMap<_, _> = functions
@@ -69,9 +72,12 @@ impl ScriptIoBindings {
         loop {
             let mut changed = false;
             for (name, symbols, _) in &functions {
-                let mut used = Dependencies::default();
+                let mut used = Dependencies {
+                    streams_json: symbols.streams_json,
+                    ..Dependencies::default()
+                };
                 let prefix = crate::forms::modules::INTERNAL_PREFIX;
-                for symbol in symbols {
+                for symbol in &symbols.names {
                     let symbol = symbol.as_str();
                     // Mirror the isolated name table in module_compile_func.
                     if (!name.starts_with(prefix) || symbol.starts_with(prefix))
@@ -89,7 +95,8 @@ impl ScriptIoBindings {
                     }
                 }
                 let (_, previous) = dependencies.get_mut(name).unwrap();
-                if used.builtins.len() > previous.builtins.len()
+                if used.streams_json != previous.streams_json
+                    || used.builtins.len() > previous.builtins.len()
                     || used.direct_builtins.len() > previous.direct_builtins.len()
                     || used.functions.len() > previous.functions.len()
                 {
@@ -155,6 +162,9 @@ impl ScriptIoBindings {
         let Some(used) = registry.get(&code) else {
             return Some(Fallback::LocalTasks);
         };
+        if used.streams_json {
+            return Some(Fallback::LocalTasks);
+        }
         // A native callback can be passed by the caller instead of being
         // named in the function body. Check before executing side effects.
         let mut callbacks = Vec::new();
@@ -247,12 +257,12 @@ impl ScriptIoBindings {
 
 /// Use the same lexical scopes as the compiler, including binding
 /// initializers whose target happens to be named `quote`.
-pub(super) fn dependencies(args: &[String], rest: Option<&String>, body: &[Value]) -> Vec<String> {
-    let mut names = crate::codegen::forms::binding_uses::free_variables(body, args);
+pub(super) fn dependencies(args: &[String], rest: Option<&String>, body: &[Value]) -> Symbols {
+    let mut symbols = binding_uses::symbols(body, args);
     if let Some(rest) = rest {
-        names.retain(|name| name != rest);
+        symbols.names.retain(|name| name != rest);
     }
-    names
+    symbols
 }
 
 /// Compare code identities without cloning the callee's body on every call.

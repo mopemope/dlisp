@@ -16,8 +16,10 @@
 - `every`
 - `export`
 - `filter`
+- `filter-json-lines`
 - `find`
 - `for-each`
+- `generate-json-lines`
 - `if`
 - `import`
 - `lambda`
@@ -28,6 +30,7 @@
 - `macroexpand`
 - `map`
 - `map-indexed`
+- `map-json-lines`
 - `map-keys`
 - `map-vals`
 - `or`
@@ -35,6 +38,7 @@
 - `quote`
 - `recur`
 - `reduce`
+- `reduce-json-lines`
 - `require`
 - `setq`
 - `some`

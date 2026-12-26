@@ -18,7 +18,9 @@ impl ClosureReturnRegistry {
     pub(crate) fn returns_closure(&self, code: usize) -> bool {
         // Both the normal result and an escaping throw cross the value bridge.
         self.lock().get(&code).is_some_and(|result| {
-            result.sources.contains(&Source::Closure) || result.thrown.contains(&Source::Closure)
+            result.sources.contains(&Source::Closure)
+                || result.thrown.contains(&Source::Closure)
+                || result.stream_accumulators.contains(&Source::Closure)
         })
     }
 }
@@ -121,6 +123,9 @@ struct ClosureReturn {
     fixed_args: usize,
     sources: Sources,
     thrown: Sources,
+    // Later records may store or invoke a previously returned closure.
+    // This effect survives discarding the result and catching all throws.
+    stream_accumulators: Sources,
     // Calling a returned function is distinct from calling its factory.
     returned_callback_thrown: Sources,
 }
@@ -199,6 +204,7 @@ struct Analysis<'a> {
     assignments_changed: bool,
     writes: HashMap<*const u8, Sources>,
     thrown: Sources,
+    stream_accumulators: Sources,
     recur: Option<Vec<ClosureInfo>>,
     // Possible callback values selected by a compound expression.
     candidates: Option<ClosureInfo>,
@@ -240,7 +246,9 @@ impl Analysis<'_> {
         let outer_candidates = self.candidates.take();
         let outer_recur = self.recur.take();
         let outer_thrown = std::mem::take(&mut self.thrown);
+        let outer_streams = std::mem::take(&mut self.stream_accumulators);
         let result = self.binding_body(body, &mut bindings);
+        let stream_accumulators = std::mem::replace(&mut self.stream_accumulators, outer_streams);
         let thrown = std::mem::replace(&mut self.thrown, outer_thrown);
         self.recur = outer_recur;
         self.candidates = outer_candidates;
@@ -249,6 +257,7 @@ impl Analysis<'_> {
             fixed_args,
             sources: result.value,
             thrown,
+            stream_accumulators,
             returned_callback_thrown: result.callback_thrown,
         }
     }
@@ -385,6 +394,10 @@ impl Analysis<'_> {
                     body,
                     captures,
                 );
+                // Selecting between lambdas can discard their exact signatures.
+                // Keep lexical effects even when the eventual call is indirect.
+                self.stream_accumulators
+                    .extend(signature.captured_sources(&signature.stream_accumulators));
                 let mut info = ClosureInfo::callable(Some(signature));
                 info.writes = std::mem::replace(&mut self.writes, outer_writes);
                 info.writes
@@ -478,6 +491,11 @@ impl Analysis<'_> {
     }
 
     fn call(&mut self, signature: &ClosureReturn, args: &[ClosureInfo]) -> Sources {
+        self.stream_accumulators.extend(Self::resolve(
+            signature,
+            &signature.stream_accumulators,
+            args,
+        ));
         self.thrown
             .extend(Self::resolve(signature, &signature.thrown, args));
         if let Some(candidates) = &mut self.candidates {
@@ -654,6 +672,10 @@ impl Analysis<'_> {
                         Some(signature) => self.call(signature, &arguments),
                         // An unknown callback may forward any of its arguments.
                         None => {
+                            // A dynamically selected helper can invoke a
+                            // reducer repeatedly, passing a closure produced
+                            // by the same callback back into a captured slot.
+                            self.forwarded_writes(&arguments, true, bindings);
                             self.thrown.extend(binding.callback_thrown);
                             let mut sources = binding.callback_result.clone();
                             for arg in arguments {
@@ -834,14 +856,41 @@ impl Analysis<'_> {
                         }
                         Sources::new()
                     }
-                    "apply" | "sort-by" | "map-indexed" | "map-keys" | "map-vals" | "update"
-                    | "map" | "filter" | "reduce" | "find" | "some" | "every" | "for-each" => {
+                    "apply"
+                    | "sort-by"
+                    | "map-indexed"
+                    | "map-keys"
+                    | "map-vals"
+                    | "update"
+                    | "map"
+                    | "filter"
+                    | "reduce"
+                    | "find"
+                    | "some"
+                    | "every"
+                    | "for-each"
+                    | "reduce-json-lines"
+                    | "map-json-lines"
+                    | "filter-json-lines"
+                    | "generate-json-lines" => {
                         let mut inputs = self.arguments(args, bindings);
                         let index = if op == "update" { 2 } else { 0 };
                         if inputs.len() <= index {
                             return Sources::new();
                         }
                         let callback = inputs.remove(index);
+                        // File records and generated indices contain no closures.
+                        // Only the reducer also receives the initial Lisp value.
+                        match op.as_str() {
+                            "reduce-json-lines" => {
+                                inputs.truncate(1);
+                                inputs.push(ClosureInfo::default());
+                            }
+                            "map-json-lines" | "filter-json-lines" | "generate-json-lines" => {
+                                inputs = vec![ClosureInfo::default()];
+                            }
+                            _ => {}
+                        }
                         // The output can retain keys, values or callback arguments.
                         let mut result: Sources =
                             inputs.iter().flat_map(|arg| &arg.value).copied().collect();
@@ -873,8 +922,16 @@ impl Analysis<'_> {
                             self.thrown.extend(inputs.iter().flat_map(|arg| &arg.value));
                             callback.callback_result
                         };
+                        if op == "reduce-json-lines" {
+                            self.stream_accumulators.extend(&result);
+                            self.stream_accumulators.extend(&mapped);
+                        }
                         match op.as_str() {
-                            "every" | "for-each" => Sources::new(),
+                            "every"
+                            | "for-each"
+                            | "map-json-lines"
+                            | "filter-json-lines"
+                            | "generate-json-lines" => Sources::new(),
                             "filter" | "find" | "sort-by" => result,
                             _ => {
                                 result.extend(mapped);
@@ -954,6 +1011,7 @@ pub(super) fn record<'a>(
                 assignments_changed: false,
                 writes: HashMap::new(),
                 thrown: Sources::new(),
+                stream_accumulators: Sources::new(),
                 recur: None,
                 candidates: None,
             };

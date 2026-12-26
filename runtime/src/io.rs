@@ -1,4 +1,4 @@
-mod atomic;
+pub(crate) mod atomic;
 use crate::errors::{gc_string, raise_message};
 use crate::http_cancel::{NativeLoop, native_try};
 use crate::lists::list_to_vec;
@@ -176,7 +176,7 @@ fn wait_readable(file: &impl std::os::fd::AsRawFd, op: &str) -> Result<(), Strin
     }
 }
 
-const BLOCK: usize = 64 * 1024;
+pub(crate) const BLOCK: usize = 64 * 1024;
 
 pub fn read_file(path: &str) -> Result<Option<String>, String> {
     crate::http_cancel::check()?;

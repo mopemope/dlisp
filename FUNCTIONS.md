@@ -30,6 +30,7 @@
 
 高階操作（インタプリタ、JIT、AOT 共通）
 - `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`, `map-indexed`, `sort-by`, `update`, `map-keys`, `map-vals`
+- `reduce-json-lines`, `map-json-lines`, `filter-json-lines`, `generate-json-lines` はファイルを 1 行ずつ集計・変換・抽出・生成する。[ストリーミングの仕様](spec.md#json-lines-のストリーミング)と[スコア集計例](example-lisp/stream_json_lines.lisp)を参照
 - 全組み込み関数を JIT / AOT の直接呼び出しと高階操作に利用できる。使用例は[高階操作の仕様](spec.md#コレクションと高階操作)を参照
 
 非同期と例外:
@@ -70,7 +71,7 @@
 - `string-byte-length` は文字列の UTF-8 バイト数を返す
 - `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh`, `exec`
 - `path-join`, `path-parent`, `path-name`, `path-stem`, `path-extension`, `path-absolute?` はファイルを開かずにパスを組み立てたり分解したりする
-- `write-file` は HTTP 要求の内外で通常ファイルを一括置換する。Unix では保存先の親ディレクトリまで同期する。[強制終了時の回収と電源断への対応](spec.md#スクリプト引数と入出力)を参照。環境変数「DLISP_TRUSTED_WRITE_DEVICES」で通常ファイルの保存先を制限できる。未設定時は Unix の要求外で FIFO と文字デバイスに直接書き込む
+- `write-file` は HTTP 要求の内外で通常ファイルを一括置換する。Unix では保存先の親ディレクトリまで同期する。[強制終了時の回収と電源断への対応](spec.md#スクリプト引数と入出力)を参照。環境変数「DLISP_TRUSTED_WRITE_DEVICES」で通常ファイルと JSON Lines 出力の保存先を制限できる。未設定時は Unix の要求外で FIFO と文字デバイスに直接書き込む
 - `read-file`, `write-file`, `read-line`, `read-stdin`, `file-exists?`, `is-dir?`, `is-file?`, `delete-file`, `list-dir`, `sh`, `exec` は全経路で利用でき、型・OS エラーは捕捉可能
 - `read-line` は標準入力の次の行、`read-stdin` は標準入力の残り全文を返す
 - `sh` と別名の `exec` は status・stdout・stderr を keyword キーとする map を返す。`read-file` の内容と `sh` の出力に NUL が含まれる場合は捕捉可能エラー

@@ -25,6 +25,9 @@ pub fn compile_spawn<M: Module>(
             if index == 0
                 && let Value::Symbol(name) = expr
                 && !ctx.is_variable_bound(name)
+                // The callee is a value. Moving a special form's name
+                // into call position would invoke syntax in the worker.
+                && !crate::forms::defun::is_codegen_special_form(name)
                 && (crate::codegen::COMPILED_BUILTINS.contains(&name.as_str())
                     || dlisp_runtime::builtin_values::id(name).is_none())
             {

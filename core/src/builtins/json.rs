@@ -41,7 +41,7 @@ pub(crate) fn stringify(args: &[Value]) -> LocalBoxFuture<'static, Result<Value,
     })
 }
 
-fn from_json(value: JsonValue, ticks: &mut NativeLoop) -> Result<Value, String> {
+pub(crate) fn from_json(value: JsonValue, ticks: &mut NativeLoop) -> Result<Value, String> {
     ticks.step()?;
     Ok(match value {
         JsonValue::Null => Value::Nil,
@@ -66,7 +66,11 @@ fn from_json(value: JsonValue, ticks: &mut NativeLoop) -> Result<Value, String> 
     })
 }
 
-fn to_json(value: &Value, depth: usize, ticks: &mut NativeLoop) -> Result<JsonValue, String> {
+pub(crate) fn to_json(
+    value: &Value,
+    depth: usize,
+    ticks: &mut NativeLoop,
+) -> Result<JsonValue, String> {
     ticks.step()?;
     match value {
         Value::Nil => Ok(JsonValue::Null),

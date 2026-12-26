@@ -1,7 +1,7 @@
 use crate::ast::Value;
 use futures::future::LocalBoxFuture;
 
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     tokio::task::spawn_blocking(dlisp_runtime::http_cancel::blocking(work))
