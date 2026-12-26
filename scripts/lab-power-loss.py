@@ -3,6 +3,8 @@
 import argparse
 from contextlib import contextmanager
 import fcntl
+from html import escape
+from string import Template
 import json
 from pathlib import Path
 import os
@@ -147,11 +149,23 @@ def save_registry(path, registry):
             tmp.unlink(missing_ok=True)
 
 
-def due(registry, volume, device, days, now):
+def interval(days):
     require(type(days) is int and 1 <= days <= 3650, "invalid revalidate_days")
-    if volume in registry["pending"] or registry["trusted"].get(volume) != device:
+    return days
+
+
+def due(registry, volume, device, days, now):
+    interval(days)
+    if volume in registry["pending"]:
         return False
+    expired = registry.get("expired", {})
+    if volume in expired:
+        return expired[volume] == device
+    if registry["trusted"].get(volume) != device:
+        return False
+    days = min(days, interval(registry.get("revalidate_days", {}).get(volume, days)))
     dates = registry.get("verified_at", {})
+    require(isinstance(dates, dict), "invalid verification times")
     if volume not in dates:
         return True  # Legacy approval, never dated.
     stamp = dates[volume]
@@ -159,7 +173,7 @@ def due(registry, volume, device, days, now):
     return now - stamp >= days * 86400
 
 
-def recorded_case(machine, volume, phase, request, run, boot, now, days=None):
+def recorded_case(machine, volume, phase, request, run, boot, now, days=None, manual=False):
     """Run on the test host. A power cut must never leave the old approval active."""
     mode, operation, token = request
     require(phase in ("due", "write", "ready", "verify") and (mode, operation) in CASES
@@ -177,7 +191,7 @@ def recorded_case(machine, volume, phase, request, run, boot, now, days=None):
     fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         # Lock the directory, since the registry inode changes on each update.
-        lock = fcntl.LOCK_SH if phase in ("due", "ready") else fcntl.LOCK_EX
+        lock = fcntl.LOCK_SH if phase == "ready" else fcntl.LOCK_EX
         fcntl.flock(fd, lock | fcntl.LOCK_NB)
         registry = {"machine": machine, "trusted": {}, "pending": {}}
         require(not REGISTRY.is_symlink(), "invalid registry")
@@ -190,15 +204,32 @@ def recorded_case(machine, volume, phase, request, run, boot, now, days=None):
         require(registry["machine"] == machine, "foreign registry")
         pending = registry["pending"]
         trusted = registry["trusted"]
+        periods = registry.setdefault("revalidate_days", {})
+        expired = registry.setdefault("expired", {})
         if phase == "due":
-            return device, due(registry, volume, device, days, now)
+            eligible = volume not in pending and trusted.get(volume) == device
+            if eligible:
+                # Persist the schedule even if the clock or verification
+                # timestamp is invalid. Only a pass can extend the period.
+                period = min(interval(days), interval(periods.get(volume, days)))
+                if periods.get(volume) != period:
+                    periods[volume] = period
+                    save_registry(REGISTRY, registry)
+            needed = due(registry, volume, device, days, now)
+            if eligible and needed:
+                expired[volume] = trusted.pop(volume)
+                save_registry(REGISTRY, registry)
+            return device, needed
         index = CASES.index((mode, operation))
         if phase == "write" and index == 0:
-            if days is not None:
+            if days is not None and not manual:
                 # Another controller may have started or finished since the
-                # read-only probe. Recheck under the exclusion lock.
+                # due probe. Recheck under the exclusion lock.
                 require(due(registry, volume, device, days, now), "no longer due for revalidation")
+            if days is not None:
+                periods[volume] = interval(days)
             trusted.pop(volume, None)
+            expired.pop(volume, None)
             registry.get("verified_at", {}).pop(volume, None)
             pending[volume] = dict(run=run, device=device, index=0)
         trial = pending.get(volume)
@@ -249,7 +280,8 @@ def remote(config, phase, request, previous=None):
     result = sp.run(["ssh", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
                      "-oConnectTimeout=5", "--", config["host"], command],
                     input=json.dumps([config["machine"], config["volume"], phase, request,
-                                      previous, config["run"], int(time.time()), config.get("_days")]),
+                                      previous, config["run"], int(time.time()), config.get("_days"),
+                                      config.get("_manual", False)]),
                     text=True, stdout=sp.PIPE, timeout=150 if phase == "write" else 15, check=True)
     response = json.loads(result.stdout)
     require(response["phase"] == phase and response["token"] == request[-1]
@@ -348,11 +380,84 @@ def history_db(*, readonly=False):
         db.close()
 
 
-def show_history(config, args):
+LABELS = {"passed": "合格", "failed": "失敗", "skipped": "見送り", "incomplete": "未完了"}
+PHASES = {"start": "開始", "due": "期限判定", "window": "時間帯判定", "check": "機器照合",
+          "write": "書き込み", "cycle": "電源操作", "reboot": "再起動待ち", "verify": "復元確認",
+          "passed": "合格", "complete": "全件合格"}
+
+
+def safe(value):
+    return "—" if value is None else escape(str(value))
+
+
+def display_time(value):
+    return safe(value).replace("T", " ").removesuffix("Z")
+
+
+def render_history(config, reports):
+    """Self-contained offline report. Only fixed strings are used as CSS classes."""
+    template = Template((ROOT / "scripts/power-history.html").read_text(encoding="utf-8"))
+    stats = []
+    for status, label in LABELS.items():
+        count = sum(r["status"] == status for r in reports)
+        stats.append(f'<div class="card {status}"><span class="dot">{label}</span>'
+                     f'<strong class="number">{count}</strong></div>')
+    strips, entries = [], []
+    for index, report in enumerate(reports):
+        status = report["status"]
+        label = LABELS[status]
+        started = display_time(report["started"])
+        strips.append(f'<a href="#run-{index}" class="{status}" title="{started} · {label}" '
+                      f'aria-label="{started} · {label}"></a>')
+        cells, rows = [], []
+        for case in report["cases"]:
+            phase = case.get("phase", "start")
+            tone = "passed" if phase == "passed" else status
+            cells.append(f'<i class="{tone}"></i>')
+            mode = {"jit": "JIT", "aot": "AOT", "release": "リリース版 AOT"}[case["mode"]]
+            operation = {"create": "新規作成", "replace": "置換"}[case["operation"]]
+            rows.append(f'<tr><td>{operation}</td><td>{mode}</td>'
+                        f'<td class="dot {tone}">{PHASES.get(phase, safe(phase))}</td>'
+                        f'<td><code>{safe(case["token"])}</code></td>'
+                        f'<td><code>{safe(case.get("before"))}</code>'
+                        f'<code>{safe(case.get("after"))}</code></td></tr>')
+        completed = sum(c.get("phase") == "passed" for c in report["cases"])
+        cells.extend(["<i></i>"] * (len(CASES) - len(cells)))
+        action = "定期再検証" if report["action"] == "revalidate" else "手動試験"
+        phase = PHASES.get(report["phase"], safe(report["phase"]))
+        error = ""
+        if "error" in report:
+            error = (f'<p class="note">{phase}　{safe(report["error"])}　'
+                     f'終了コード {safe(report.get("exit_code"))}</p>')
+        table = ""
+        if rows:
+            table = ('<div class="scroll"><table><thead><tr><th>操作</th><th>実行経路</th>'
+                     '<th>段階</th><th>試行 ID</th><th>起動 ID（前・後）</th></tr></thead>'
+                     f'<tbody>{"".join(rows)}</tbody></table></div>')
+        entries.append(f"""<details class="{status}" id="run-{index}"><summary>
+<span class="badge">{label}</span><time>{started}</time><span>{action}</span>
+<span class="cells">{"".join(cells)}<small>{completed}/{len(CASES)}</small></span>
+<span class="muted">{phase}</span></summary>
+<div class="body">{error}<p>実行 ID　<code>{safe(report["run"])}</code><br>
+装置　<code>{safe(report.get("device"))}</code>　／　{safe(report.get("driver"))}<br>
+最終更新　{display_time(report.get("updated"))} UTC</p>{table}</div></details>""")
+    timeline = ""
+    if reports:
+        timeline = (f'<section class="panel" style="margin-top:20px"><div class="line">'
+                    '<h2>試験結果の推移</h2><small>左から実行順・クリックで記録に移動</small></div>'
+                    f'<div class="strip">{"".join(reversed(strips))}</div>'
+                    f'<div class="line muted">{display_time(reports[-1]["started"])}'
+                    f'<span>{display_time(reports[0]["started"])}</span></div></section>')
+    return template.substitute(machine=safe(config["machine"]), volume=safe(config["volume"]),
+                               generated=display_time(timestamp()), total=len(reports),
+                               stats="".join(stats), timeline=timeline,
+                               entries="".join(entries) or '<p class="panel">該当する記録はありません。</p>')
+
+
+def read_history(config, args):
     require(1 <= args.limit <= 1000, "history limit must be 1..1000")
     if not HISTORY.exists():
-        print("[]")
-        return
+        return []
     query = "SELECT report FROM runs WHERE machine=? AND volume=?"
     params = [config["machine"], config["volume"]]
     if args.status:
@@ -363,7 +468,31 @@ def show_history(config, args):
         params.append(args.run)
     with history_db(readonly=True) as db:
         rows = db.execute(query + " ORDER BY rowid DESC LIMIT ?", [*params, args.limit])
-        print(json.dumps([json.loads(row[0]) for row in rows], indent=2))
+        return [json.loads(row[0]) for row in rows]
+
+
+def log_alert(*fields):
+    try:
+        print(*fields, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass  # A closed log stream must not suppress the hook or mask the failure.
+
+
+def notify_failure(config, error, *, phase="setup", exit_code=None):
+    # Send a small, explicit payload. Exceptions and subprocess arguments
+    # can contain credentials or arbitrary output from a remote machine.
+    event = dict(event="revalidation_failed", at=timestamp(), machine=config.get("machine"),
+                 volume=config.get("volume"), run=config.get("run"), phase=phase,
+                 error=error, exit_code=exit_code)
+    payload = json.dumps(event)
+    log_alert(payload)
+    if hook := config.get("failure_hook"):
+        try:
+            require(Path(hook).is_absolute(), "use an absolute failure_hook")
+            sp.run([hook], input=payload + "\n", text=True, check=True, timeout=10,
+                   stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        except Exception as exc:
+            log_alert("failure hook failed:", type(exc).__name__)
 
 
 def controlled_suite(action, config):
@@ -374,6 +503,7 @@ def controlled_suite(action, config):
                   interval_days=config["_days"], window=config["_window"], cases=[])
     with history_db() as db:
         def record(phase, status="incomplete", **fields):
+            config["_phase"] = phase
             report.update(phase=phase, status=status, updated=timestamp(),
                           device=config.get("_device"), **fields)
             with db:
@@ -406,7 +536,8 @@ def controlled_suite(action, config):
             for mode, operation in CASES:
                 token = secrets.token_hex(16)
                 report["cases"].append(dict(mode=mode, operation=operation, token=token,
-                                            started=timestamp()))
+                                            started=timestamp(), phase="start"))
+                report["phase"] = "start"
                 print(action, mode, operation, token, flush=True)
                 run_case(config, [mode, operation, token], progress)
                 progress("passed")
@@ -430,35 +561,63 @@ def main():
         run.add_argument("--arm", required=True, help="expected dedicated machine ID")
         if name == "revalidate":
             run.add_argument("--window", help="local time HH:MM-HH:MM for power commands")
+    stopped = sub.add_parser("notify-stopped", help="systemd ExecStopPost for abnormal termination")
+    stopped.add_argument("config", type=Path)
+    stopped.add_argument("--machine", required=True)
     history = sub.add_parser("history", help="read local test results without SSH or power control")
     history.add_argument("config", type=Path)
     history.add_argument("--status", choices=("passed", "failed", "incomplete", "skipped"))
     history.add_argument("--run", help="filter by run ID")
+    history.add_argument("--html", action="store_true", help="write an offline HTML report to stdout")
     history.add_argument("--limit", type=int, default=20)
     args = parser.parse_args()
+    if args.action == "notify-stopped":
+        # Normal exceptions are reported synchronously by revalidate.
+        result = os.environ.get("SERVICE_RESULT")
+        if result in ("signal", "core-dump", "timeout", "watchdog", "oom-kill", "resources"):
+            config = json.loads(args.config.read_text())
+            require(config["machine"] == args.machine, "unexpected machine")
+            config.pop("run", None)
+            notify_failure(config, result, phase="systemd")
+        return
     if args.action == "history":
-        show_history(json.loads(args.config.read_text()), args)
+        config = json.loads(args.config.read_text())
+        reports = read_history(config, args)
+        print(render_history(config, reports) if args.html else json.dumps(reports, indent=2))
         return
     if args.action == "agent":
-        machine, volume, phase, request, previous, run_id, now, days = json.load(sys.stdin)
+        machine, volume, phase, request, previous, run_id, now, days, manual = json.load(sys.stdin)
         boot = target_boot(machine, volume)
         if phase == "verify":
             require(previous == boot, "unexpected reboot")
-        device, decision = recorded_case(machine, volume, phase, request, run_id, boot, now, days)
+        device, decision = recorded_case(machine, volume, phase, request, run_id, boot, now, days, manual)
         print(json.dumps({"boot": boot, "phase": phase, "token": request[-1],
                           "run": run_id, "device": device, "due": decision}))
         return
     if args.action in ("run", "revalidate"):
         with args.config.open() as source:
-            fcntl.flock(source, fcntl.LOCK_EX | fcntl.LOCK_NB)
             config = json.load(source)
-            require(re.fullmatch("[0-9a-f]{32}", args.arm) and args.arm == config["machine"]
-                    and args.arm != identity(), "refusing unconfirmed or local machine")
-            config["run"] = secrets.token_hex(16)
+            config.pop("run", None)
             config.pop("_device", None)
-            config["_days"] = config["revalidate_days"] if args.action == "revalidate" else None
-            config["_window"] = getattr(args, "window", None)
-            controlled_suite(args.action, config)
+            config["_phase"] = "setup"
+            try:
+                require(re.fullmatch("[0-9a-f]{32}", args.arm) and args.arm == config.get("machine")
+                        and args.arm != identity(), "refusing unconfirmed or local machine")
+                config["run"] = secrets.token_hex(16)
+                fcntl.flock(source, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                config["_manual"] = args.action == "run"
+                config["_days"] = (None if config["_manual"] and "revalidate_days" not in config
+                                   else interval(config["revalidate_days"]))
+                config["_window"] = getattr(args, "window", None)
+                controlled_suite(args.action, config)
+            except BaseException as error:
+                if args.action == "revalidate":
+                    notify_failure(config, type(error).__name__, phase=config["_phase"],
+                                   exit_code=getattr(error, "returncode", None))
+                    if isinstance(error, KeyboardInterrupt):
+                        # A signal exit would also trigger the systemd stop hook.
+                        raise SystemExit(130) from None
+                raise
         return
     for mode, operation in CASES:
         token = secrets.token_hex(16)

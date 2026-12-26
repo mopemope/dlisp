@@ -103,9 +103,11 @@ def initramfs(tmp, cli, busybox, libs, modules, strace, flock=None):
     machine = "a" * 32
     (root / "etc").mkdir()
     (root / "etc/machine-id").write_text(machine)
-    for state in ("trusted", "pending"):
+    for state in ("trusted", "pending", "overdue"):
         # Pending must take precedence even over a stale approval.
         registry = dict(machine=machine, trusted={"lab-volume": "lab-drive"}, pending={})
+        registry["verified_at"] = {"lab-volume": 1 if state == "overdue" else int(time.time()) - 86400}
+        registry["revalidate_days"] = {"lab-volume": 30}
         if state == "pending":
             registry["pending"]["lab-volume"] = {"index": 0}
         path = root / (state + ".json")
@@ -152,7 +154,7 @@ def complete(lines, phase, mode):
     if phase.startswith("false-"):
         if "REJECTED" not in lines:
             return False
-        if lines.count("write-file error: untrusted storage") != 4 or "WRITES-ACKNOWLEDGED" in lines:
+        if lines.count("write-file error: untrusted storage") != 5 or "WRITES-ACKNOWLEDGED" in lines:
             raise RuntimeError("untrusted device was not rejected")
     elif phase == "recover":
         if "RECOVERED" not in lines:
@@ -169,7 +171,7 @@ def complete(lines, phase, mode):
         raise RuntimeError("unexpected publication")
     if mode == "jit":
         evidence = "JIT-ENTERED" if phase == "stage" else "JIT main: compiled"
-        expected = 4 if phase.startswith("false-") else 2 if phase == "recover" else 1
+        expected = 5 if phase.startswith("false-") else 2 if phase == "recover" else 1
         if lines.count(evidence) != expected:
             raise RuntimeError(f"{phase}: missing compiled JIT main")
     return True

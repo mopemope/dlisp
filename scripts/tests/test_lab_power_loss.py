@@ -78,7 +78,7 @@ class LabTests(unittest.TestCase):
     @patch.object(lab, "identity", return_value="lab")
     @patch.object(Path, "is_mount", return_value=True)
     def test_agent_requires_volume_and_marker(self, mounted, identity, exercise):
-        request = lab.json.dumps(["lab", "volume", "write", self.request, None, "a" * 32, 100, None])
+        request = lab.json.dumps(["lab", "volume", "write", self.request, None, "a" * 32, 100, None, True])
         with tempfile.TemporaryDirectory() as root, patch.object(lab, "MOUNT", Path(root)):
             (Path(root) / ".dlisp-power-lab").write_text("other")
             for actual, expected in [("wrong", "volume"), ("volume", "marker")]:
@@ -251,6 +251,33 @@ class RegistryTests(unittest.TestCase):
             lab.recorded_case(self.machine, "test", "write", *args)
         self.assertEqual(self.state(), verified)
 
+    def test_invalid_legacy_times_cannot_leave_an_unlimited_approval(self):
+        state = self.state()
+        for stamp in (2_000_001, 0, "1"):
+            lab.save_registry(self.record, dict(state, verified_at={"test": stamp}))
+            with self.assertRaisesRegex(RuntimeError, "verification time"):
+                lab.recorded_case(self.machine, "test", "due", [*lab.CASES[0], "1" * 32],
+                                  self.run_id, "before", 2_000_000, 7)
+            self.assertEqual(self.state()["revalidate_days"], {"test": 7})
+            self.assertEqual(self.state()["pending"], {})
+        lab.exercise.assert_not_called()
+
+    def test_deadline_revokes_before_power_check_and_allows_retest(self):
+        state = self.state()
+        state["verified_at"] = {"test": 2_000_000, "other": 100}
+        lab.save_registry(self.record, state)
+        def check(now, days):
+            return lab.recorded_case(self.machine, "test", "due", [*lab.CASES[0], "1" * 32],
+                                     self.run_id, "before", now, days)[1]
+        self.assertFalse(check(2_086_399, 1))
+        self.assertTrue(check(2_086_400, 30))  # extension needs a new pass
+        self.assertEqual(self.state()["trusted"], {"other": "spare"})
+        self.assertTrue(check(2_086_401, 30))
+        lab.exercise.assert_not_called()
+        lab.recorded_case(self.machine, "test", "write", [*lab.CASES[0], "0" * 32],
+                          self.run_id, "before", 2_086_401, 30)
+        self.assertFalse(check(2_086_402, 30))  # cannot supersede pending run
+
 
 class ControllerHistoryTests(unittest.TestCase):
     machine = "9" * 32
@@ -346,7 +373,8 @@ class ControllerHistoryTests(unittest.TestCase):
         lab.power.assert_not_called()
         lab.remote.assert_not_called()
 
-    def test_suspend_before_cycle_never_cuts_power_outside_window(self):
+    @patch.object(lab.sys, "stderr", new_callable=io.StringIO)
+    def test_suspend_before_cycle_never_cuts_power_outside_window(self, stderr):
         clock = [lab.time.strptime("03:00", "%H:%M")]
         def respond(config, phase, *args):
             if phase == "due":
@@ -359,3 +387,126 @@ class ControllerHistoryTests(unittest.TestCase):
             self.invoke("revalidate", "--window", "03:00-04:30")
         self.assertEqual([c.args[1] for c in lab.power.call_args_list], ["check"])
         self.assertEqual(self.reports()[0]["status"], "failed")
+
+    def set_hook(self):
+        config = lab.json.loads(self.config.read_text())
+        self.config.write_text(lab.json.dumps(dict(config, failure_hook="/lab/notify")))
+
+    @patch.object(lab.sys, "stderr", new_callable=io.StringIO)
+    @patch.object(lab.sp, "run")
+    def test_failed_revalidation_sends_one_sanitized_alert(self, hook, stderr):
+        self.set_hook()
+        lab.remote.side_effect = [False, True, sp.CalledProcessError(42, "private command")]
+        self.invoke("revalidate")
+        hook.assert_not_called()
+        with self.assertRaises(sp.CalledProcessError):
+            self.invoke("revalidate")
+        hook.assert_called_once()
+        self.assertEqual(hook.call_args.args, (["/lab/notify"],))
+        event = lab.json.loads(hook.call_args.kwargs["input"])
+        self.assertEqual(event["phase"], "write")
+        self.assertEqual(event["exit_code"], 42)
+        self.assertEqual(event["run"], self.reports()[0]["run"])
+        self.assertNotIn("private", str(event))
+        self.assertEqual(lab.json.loads(stderr.getvalue()), event)
+
+    @patch.object(lab.sys, "stderr", new_callable=io.StringIO)
+    @patch.object(lab.sp, "run", side_effect=sp.TimeoutExpired("private hook", 10))
+    def test_hook_failure_preserves_original_error_and_manual_runs_are_quiet(self, hook, stderr):
+        self.set_hook()
+        lab.remote.side_effect = RuntimeError("offline")
+        for action in ("run", "revalidate"):
+            with self.assertRaisesRegex(RuntimeError, "offline"):
+                self.invoke(action)
+        hook.assert_called_once()
+        self.assertIn("failure hook failed", stderr.getvalue())
+        self.assertNotIn("private", stderr.getvalue())
+
+    @patch.object(lab.sys, "stderr", new_callable=io.StringIO)
+    @patch.object(lab.sp, "run")
+    def test_stop_hook_only_alerts_for_abnormal_exit(self, hook, stderr):
+        self.set_hook()
+        for result in ("success", "exit-code", "timeout"):
+            with patch.dict(lab.os.environ, SERVICE_RESULT=result), patch.object(
+                    lab.sys, "argv", ["lab", "notify-stopped", str(self.config), "--machine", self.machine]):
+                lab.main()
+        hook.assert_called_once()
+        self.assertEqual(lab.json.loads(stderr.getvalue())["error"], "timeout")
+        lab.power.assert_not_called()
+        lab.remote.assert_not_called()
+
+    @patch.object(lab.sys, "stderr", new_callable=io.StringIO)
+    @patch.object(lab.sp, "run")
+    def test_setup_failures_alert_without_hardware_access(self, hook, stderr):
+        self.set_hook()
+        lab.identity.side_effect = [OSError("private"), self.machine]
+        for failure in (OSError, RuntimeError):
+            with self.assertRaises(failure):
+                self.invoke("revalidate")
+            hook.assert_called_once()
+            event = lab.json.loads(hook.call_args.kwargs["input"])
+            self.assertEqual((event["phase"], event["error"]), ("setup", failure.__name__))
+            hook.reset_mock()
+        lab.remote.assert_not_called()
+        lab.power.assert_not_called()
+
+    @patch.object(lab.sys, "stderr", new_callable=io.StringIO)
+    @patch.object(lab.sp, "run")
+    def test_interrupt_after_notification_exits_without_second_signal_alert(self, hook, stderr):
+        self.set_hook()
+        lab.remote.side_effect = KeyboardInterrupt()
+        with self.assertRaises(SystemExit) as error:
+            self.invoke("revalidate")
+        self.assertEqual(error.exception.code, 130)
+        self.assertEqual(self.reports()[0]["error"], "KeyboardInterrupt")
+        hook.assert_called_once()
+        lab.power.assert_not_called()
+
+    @patch.object(lab.sp, "run")
+    def test_broken_stderr_cannot_suppress_hook_or_mask_original_failure(self, hook):
+        self.set_hook()
+        lab.remote.side_effect = RuntimeError("offline")
+        with patch.object(lab.sys, "stderr") as stream:
+            stream.write.side_effect = BrokenPipeError()
+            with self.assertRaisesRegex(RuntimeError, "offline"):
+                self.invoke("revalidate")
+        hook.assert_called_once()
+
+    def test_html_handles_legacy_case_interrupted_before_check(self):
+        with patch("builtins.print", side_effect=[None, BrokenPipeError()]), self.assertRaises(BrokenPipeError):
+            self.invoke("run")
+        failed = self.reports()[0]
+        failed["cases"][0].pop("phase", None)
+        with lab.history_db() as db, db:
+            db.execute("UPDATE runs SET report=?", [lab.json.dumps(failed)])
+        page = self.invoke("history", "--html")
+        self.assertIn("BrokenPipeError", page)
+        self.assertIn("0/6", page)
+        self.assertIn("開始", page)
+        lab.power.assert_not_called()
+
+    def test_html_is_offline_escaped_and_filters_like_json(self):
+        self.configure('test<script>alert(1)</script>')
+        self.assertIn("該当する記録はありません", self.invoke("history", "--html"))
+        lab.remote.side_effect = ["old", "new", "new"] * 6
+        self.invoke("run")
+        with patch.object(lab.sys, "stderr", io.StringIO()), self.assertRaises(TimeoutError):
+            lab.remote.side_effect = TimeoutError()
+            self.invoke("revalidate")
+        lab.remote.side_effect = None
+        lab.remote.return_value = False
+        self.invoke("revalidate")
+        lab.power.reset_mock()
+        lab.remote.reset_mock()
+        page = self.invoke("history", "--html")
+        self.assertEqual(page.count("<details "), 3)
+        self.assertEqual(page.count("<tr><td>"), 6)
+        self.assertIn("TimeoutError", page)
+        self.assertIn("リリース版 AOT", page)
+        self.assertIn("&lt;script&gt;", page)
+        self.assertNotIn("<script", page)
+        failed = self.invoke("history", "--html", "--status", "failed")
+        self.assertEqual(failed.count("<details "), 1)
+        self.assertIn("TimeoutError", failed)
+        lab.power.assert_not_called()
+        lab.remote.assert_not_called()

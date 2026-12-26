@@ -36,7 +36,7 @@ pub(crate) struct Prepared {
     #[cfg(unix)]
     parent: fs::File,
     #[cfg(unix)]
-    registry_guard: Option<fs::File>,
+    registry_guard: Option<trust::Guard>,
 }
 
 pub(super) fn error(e: std::io::Error) -> String {
@@ -181,6 +181,11 @@ impl Prepared {
         http_cancel::check()?;
         #[cfg(unix)]
         {
+            // The directory lock freezes registration, but time can pass
+            // between the worker's final check and the caller's rename.
+            if let Some(guard) = &self.registry_guard {
+                guard.check_time()?;
+            }
             self.stage
                 .publish(&self.parent, &self.destination, fs::File::sync_all)
         }
