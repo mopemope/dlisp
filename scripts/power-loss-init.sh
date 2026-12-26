@@ -91,10 +91,10 @@ case "$PHASE" in
     /bin/busybox ln -s "$disk" /dev/disk/by-id/lab-drive
     # Model the lab agent holding its exclusive directory lock.
     exec 7</
-    /bin/busybox flock -xn 7
+    /bin/flock -xn 7
     "$@"
     check_loss
-    /bin/busybox flock -u 7
+    /bin/flock -u 7
     exec 7<&-
     export DLISP_TRUSTED_WRITE_REGISTRY=/pending.json
     "$@"

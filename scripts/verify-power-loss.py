@@ -84,7 +84,7 @@ def copy_dependencies(root, binary, libs):
             copy_dependencies(root, dest, libs)
 
 
-def initramfs(tmp, cli, busybox, libs, modules, strace):
+def initramfs(tmp, cli, busybox, libs, modules, strace, flock=None):
     root = tmp / "root"
     for name in ("dev", "proc", "sys", "disk", "tmp"):
         (root / name).mkdir(parents=True)
@@ -96,9 +96,10 @@ def initramfs(tmp, cli, busybox, libs, modules, strace):
     for name in ("sh", "rm", "rmdir", "mount", "sleep", "cmp", "cat", "sync", "umount"):
         (root / "bin" / name).symlink_to("busybox")
     install(root, cli, "bin/dlisp")
-    if strace:
-        install(root, strace, "bin/strace")
-        copy_dependencies(root, strace, libs)
+    for name, binary in [("strace", strace), ("flock", flock)]:
+        if binary:
+            install(root, binary, "bin/" + name)
+            copy_dependencies(root, binary, libs)
     machine = "a" * 32
     (root / "etc").mkdir()
     (root / "etc/machine-id").write_text(machine)
@@ -225,17 +226,24 @@ def main():
     parser.add_argument("--lib-dir", type=Path, required=True, help="guest x86_64 shared libraries")
     parser.add_argument("--device-cache", action="store_true",
                         help="also discard writes not protected by a device flush")
+    parser.add_argument("--flock", type=Path, help="guest util-linux flock for --device-cache")
     parser.add_argument("--strace", type=Path, help="guest strace to also test cuts before rename")
     parser.add_argument("--module", type=Path, action="append", default=[],
                         help="uncompressed guest .ko, repeat in dependency order")
     args = parser.parse_args()
+    flock = None
+    if args.device_cache:
+        flock = args.flock or shutil.which("flock")
+        if not flock:
+            parser.error("--device-cache requires util-linux flock on PATH or --flock")
     for profile in ("debug", "release"):
         lib = Path("target") / profile / "libdlisp_runtime.a"
         if not lib.is_file():
             parser.error(f"build {lib} before running this test")
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
-        archive = initramfs(tmp, args.cli.resolve(), args.busybox, args.lib_dir, args.module, args.strace)
+        archive = initramfs(tmp, args.cli.resolve(), args.busybox, args.lib_dir, args.module,
+                            args.strace, flock=flock)
         # A second write on the same filesystem could mask a missing
         # directory sync. Cut each operation independently.
         cases = [("create", "write", "verify"), ("replace", "write", "verify")]
