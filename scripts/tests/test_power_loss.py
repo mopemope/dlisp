@@ -1,6 +1,7 @@
 """Reject incomplete guest evidence, including JIT fallback during recovery."""
 import importlib.util
 from pathlib import Path
+import struct
 import unittest
 
 
@@ -34,3 +35,46 @@ class PowerLossTests(unittest.TestCase):
         for index in (0, 1):
             with self.assertRaises(RuntimeError):
                 power_loss.complete(lines[:index] + lines[index + 1:], "recover", "jit")
+
+
+class DeviceCacheTests(unittest.TestCase):
+    sector = power_loss.SECTOR
+    seed = bytes(sector * 16)
+    marker = power_loss.DEVICE_MARKER
+    flush = struct.pack("<QQQQ", 0, 0, power_loss.FLUSH, 0).ljust(sector, b"\0")
+
+    def write(self, offset, data):
+        header = struct.pack("<QQQQ", offset, len(data) // self.sector, 0, 0)
+        return header.ljust(self.sector, b"\0") + data
+
+    def log(self, *entries):
+        header = struct.pack("<QQQI", power_loss.LOG_MAGIC, 1, len(entries), self.sector)
+        return header.ljust(self.sector, b"\0") + b"".join(entries)
+
+    def test_last_flush_preserves_only_committed_overwrites(self):
+        first = b"a" * self.sector
+        second = b"b" * self.sector
+        log = self.log(self.write(0, first), self.flush, self.write(1, second),
+                       self.flush, self.write(0, self.marker))
+        live = self.marker + self.seed[len(self.marker):]
+        self.assertEqual(power_loss.durable_image(self.seed, log, live),
+                         first + second + self.seed[2 * self.sector:])
+
+    def test_rejects_missing_flush_and_ineffective_negative_control(self):
+        write = self.write(0, self.marker)
+        live = self.marker + self.seed[len(self.marker):]
+        for log, image in [(self.log(write), live), (self.log(write, self.flush), live),
+                           (self.log(self.flush), self.seed)]:
+            with self.assertRaises(ValueError):
+                power_loss.durable_image(self.seed, log, image)
+
+    def test_rejects_incomplete_or_unsupported_block_log(self):
+        valid = self.log(self.flush, self.write(0, self.marker))
+        live = self.marker + self.seed[len(self.marker):]
+        unknown = struct.pack("<QQQQ", 0, 0, 4, 0).ljust(self.sector, b"\0")
+        for log in (valid[:-1], valid + b"?", self.log(unknown),
+                    self.log(self.write(16, self.marker)), b"bad"):
+            with self.assertRaises(ValueError):
+                power_loss.durable_image(self.seed, log, live)
+        with self.assertRaisesRegex(ValueError, "live disk"):
+            power_loss.durable_image(self.seed, valid, self.seed)
