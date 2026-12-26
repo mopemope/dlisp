@@ -115,7 +115,7 @@ pub fn string_split(
             dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
             parts.push(Value::String(part.to_string()));
         }
-        Ok(Value::List(parts))
+        Ok(Value::List(parts.into()))
     })
 }
 
@@ -453,7 +453,7 @@ mod tests {
                 Value::String(",".to_string())
             ])
             .await,
-            Ok(Value::List(vec![
+            Ok(Value::list(vec![
                 Value::String("a".to_string()),
                 Value::String("b".to_string()),
                 Value::String("c".to_string())
@@ -495,7 +495,7 @@ mod tests {
                 Value::String(",".to_string())
             ])
             .await,
-            Ok(Value::List(vec![Value::String("hello".to_string())]))
+            Ok(Value::list(vec![Value::String("hello".to_string())]))
         );
     }
 
@@ -507,7 +507,7 @@ mod tests {
                 Value::String(",".to_string())
             ])
             .await,
-            Ok(Value::List(vec![Value::String("".to_string())]))
+            Ok(Value::list(vec![Value::String("".to_string())]))
         );
     }
 

@@ -25,6 +25,7 @@ pub mod maps;
 pub mod native;
 pub mod net;
 pub mod os;
+mod pages;
 pub mod predicates;
 pub mod print;
 pub mod records;
@@ -50,7 +51,7 @@ pub use collections::{dlisp_conj, dlisp_get};
 pub use concurrency::{
     dlisp_atom_deref, dlisp_atom_new, dlisp_atom_p, dlisp_atom_reset, dlisp_chan_close,
     dlisp_chan_new, dlisp_chan_poll, dlisp_chan_recv, dlisp_chan_send, dlisp_chan_try_recv,
-    dlisp_channel_p,
+    dlisp_channel_p, dlisp_txn_apply,
 };
 pub use constructors::{
     dlisp_call_closure, dlisp_cons, dlisp_make_bool, dlisp_make_closure,

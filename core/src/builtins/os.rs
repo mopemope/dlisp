@@ -57,7 +57,7 @@ pub fn sh(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
                     Value::Keyword("stderr".to_string()),
                     Value::String(String::from_utf8_lossy(&output.stderr).to_string()),
                 );
-                Ok(Value::Map(map))
+                Ok(Value::Map(map.into()))
             }
             // Instead of failing the Lisp evaluation entirely when the command is not found,
             // we could return status -1 and stderr with the error message.
@@ -72,7 +72,7 @@ pub fn sh(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
                     Value::Keyword("stderr".to_string()),
                     Value::String(format!("Command not found: {}", e)),
                 );
-                Ok(Value::Map(map))
+                Ok(Value::Map(map.into()))
             }
             Err(e) => Err(format!("sh command execution failed: {}", e)),
         }

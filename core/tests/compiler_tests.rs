@@ -27,16 +27,16 @@ async fn test_jit_if_gt() {
     let mut interpreter = Interpreter::new();
 
     // (defun max_val (a b) (if (> a b) a b))
-    let defun_max = Value::List(vec![
+    let defun_max = Value::list(vec![
         Value::Symbol("defun".to_string()),
         Value::Symbol("max_val".to_string()),
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("a".to_string()),
             Value::Symbol("b".to_string()),
         ]),
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("if".to_string()),
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol(">".to_string()),
                 Value::Symbol("a".to_string()),
                 Value::Symbol("b".to_string()),
@@ -53,7 +53,7 @@ async fn test_jit_if_gt() {
         other => panic!("expected compiled user func, got {:?}", other),
     }
 
-    let call_1 = Value::List(vec![
+    let call_1 = Value::list(vec![
         Value::Symbol("max_val".to_string()),
         Value::Integer(10),
         Value::Integer(20),
@@ -63,7 +63,7 @@ async fn test_jit_if_gt() {
         Value::Integer(20)
     );
 
-    let call_2 = Value::List(vec![
+    let call_2 = Value::list(vec![
         Value::Symbol("max_val".to_string()),
         Value::Integer(30),
         Value::Integer(15),
@@ -188,7 +188,7 @@ async fn test_jit_rest_param_compilation_and_execution() {
 
     assert_eq!(
         result,
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
@@ -358,7 +358,7 @@ async fn test_jit_phase4_control_forms_and_list_builtins() {
 
     assert_eq!(
         result,
-        Value::List(vec![Value::Integer(2), Value::Integer(3)])
+        Value::list(vec![Value::Integer(2), Value::Integer(3)])
     );
 }
 
@@ -387,7 +387,7 @@ async fn test_jit_compiled_cons_matches_interpreter_for_non_list_cdr() {
 
     assert_eq!(
         result,
-        Value::List(vec![Value::Integer(1), Value::Integer(2)])
+        Value::list(vec![Value::Integer(1), Value::Integer(2)])
     );
 }
 

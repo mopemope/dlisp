@@ -266,7 +266,7 @@ impl Interpreter {
                 for item in vec {
                     new_vec.push(self.eval(item, env).await?);
                 }
-                Ok(Value::Vector(new_vec))
+                Ok(Value::Vector(new_vec.into()))
             }
             Value::MapLiteral(pairs) => {
                 let mut map = std::collections::HashMap::with_capacity(pairs.len());
@@ -275,7 +275,7 @@ impl Interpreter {
                     let value = self.eval(v, env).await?;
                     map.insert(key.into_data(), value);
                 }
-                Ok(Value::Map(map))
+                Ok(Value::Map(map.into()))
             }
             Value::Map(map) => {
                 let mut new_map = std::collections::HashMap::with_capacity(map.len());
@@ -284,7 +284,7 @@ impl Interpreter {
                     let v_eval = self.eval(v, env).await?;
                     new_map.insert(k_eval.into_data(), v_eval);
                 }
-                Ok(Value::Map(new_map))
+                Ok(Value::Map(new_map.into()))
             }
             _ => Ok(expanded), // Self-evaluating
         }
@@ -366,7 +366,9 @@ impl Interpreter {
                                 for binding in bindings {
                                     let visible = if sequential { &inner[..] } else { locals };
                                     let expr = match binding {
-                                        Value::List(pair) if pair.len() == 2 => &mut pair[1],
+                                        Value::List(pair) if pair.len() == 2 => {
+                                            pair.get_mut(1).unwrap()
+                                        }
                                         Value::List(_) => &mut *binding,
                                         _ => continue,
                                     };
@@ -406,7 +408,7 @@ impl Interpreter {
                                 return Ok(val);
                             }
                             let expanded = self
-                                .expand_backquote_scoped(list.swap_remove(1), env, 1, locals)
+                                .expand_backquote_scoped(list.remove(1), env, 1, locals)
                                 .await?;
                             return self.expand_at(expanded, env, locals, try_tail).await;
                         }
@@ -456,7 +458,7 @@ impl Interpreter {
                             let rest_list = if rest_vals.is_empty() {
                                 Value::Nil
                             } else {
-                                Value::List(rest_vals)
+                                Value::List(rest_vals.into())
                             };
                             macro_env.set(rest_name.clone(), rest_list);
                         }
@@ -482,8 +484,9 @@ impl Interpreter {
                         if (is_loop || is_handler) && list.len() >= 2 {
                             let mut inner = locals.to_vec();
                             let flat = s == "loop";
-                            let clause = std::mem::replace(&mut list[1], Value::Nil);
-                            list[1] = self.expand_nested(clause, env, locals).await?;
+                            let clause = std::mem::replace(list.get_mut(1).unwrap(), Value::Nil);
+                            *list.get_mut(1).unwrap() =
+                                self.expand_nested(clause, env, locals).await?;
                             if is_handler {
                                 if let Value::Symbol(name) = &list[1] {
                                     inner.push(name.clone());
@@ -500,7 +503,7 @@ impl Interpreter {
                                     }
                                 }
                             }
-                            for expr in &mut list[2..] {
+                            for expr in list.iter_mut().skip(2) {
                                 let value = std::mem::replace(expr, Value::Nil);
                                 *expr = self.expand_nested(value, env, &inner).await?;
                             }
@@ -511,20 +514,20 @@ impl Interpreter {
 
                 let mut new_list = Vec::with_capacity(list.len());
                 let last = list.len() - 1;
-                for (index, item) in list.drain(..).enumerate() {
+                for (index, item) in std::mem::take(list).into_iter().enumerate() {
                     new_list.push(
                         self.expand_at(item, env, locals, is_try && index == last)
                             .await?,
                     );
                 }
-                Ok(Value::List(new_list))
+                Ok(Value::List(new_list.into()))
             }
             Value::Vector(vec) => {
                 let mut new_vec = Vec::with_capacity(vec.len());
                 for item in vec {
                     new_vec.push(self.expand_nested(item, env, locals).await?);
                 }
-                Ok(Value::Vector(new_vec))
+                Ok(Value::Vector(new_vec.into()))
             }
             Value::MapLiteral(pairs) => {
                 let mut expanded = Vec::with_capacity(pairs.len());
@@ -542,7 +545,7 @@ impl Interpreter {
                     let v_expanded = self.expand_nested(v, env, locals).await?;
                     new_map.insert(k_expanded, v_expanded);
                 }
-                Ok(Value::Map(new_map))
+                Ok(Value::Map(new_map.into()))
             }
             Value::Symbol(ref name)
                 if name.contains('/')
@@ -606,7 +609,7 @@ impl Interpreter {
         match val {
             Value::List(mut list) => {
                 if list.is_empty() {
-                    return Ok(Value::List(vec![
+                    return Ok(Value::list(vec![
                         Value::Symbol("quote".to_string()),
                         Value::Nil,
                     ]));
@@ -621,7 +624,7 @@ impl Interpreter {
                             if list.len() < 2 {
                                 return Err("unquote expects 1 argument".to_string().into());
                             }
-                            return self.expand_nested(list.swap_remove(1), env, locals).await;
+                            return self.expand_nested(list.remove(1), env, locals).await;
                         }
                         is_uq = true;
                     } else if s == "unquote-splicing" {
@@ -659,15 +662,12 @@ impl Interpreter {
                         if !current_list.is_empty() {
                             let mut list_call = vec![Value::Symbol("list".to_string())];
                             list_call.append(&mut current_list);
-                            append_args.push(Value::List(list_call));
+                            append_args.push(Value::List(list_call.into()));
                         }
                         if inner.len() < 2 {
                             return Err("unquote-splicing expects 1 argument".to_string().into());
                         }
-                        append_args.push(
-                            self.expand_nested(inner.swap_remove(1), env, locals)
-                                .await?,
-                        );
+                        append_args.push(self.expand_nested(inner.remove(1), env, locals).await?);
                         continue;
                     }
 
@@ -680,11 +680,11 @@ impl Interpreter {
                 if !current_list.is_empty() {
                     let mut list_call = vec![Value::Symbol("list".to_string())];
                     list_call.extend(current_list);
-                    append_args.push(Value::List(list_call));
+                    append_args.push(Value::List(list_call.into()));
                 }
 
                 if append_args.is_empty() {
-                    Ok(Value::List(vec![
+                    Ok(Value::list(vec![
                         Value::Symbol("quote".to_string()),
                         Value::Nil,
                     ]))
@@ -693,7 +693,7 @@ impl Interpreter {
                 } else {
                     let mut res = vec![Value::Symbol("append".to_string())];
                     res.extend(append_args);
-                    Ok(Value::List(res))
+                    Ok(Value::List(res.into()))
                 }
             }
             Value::Vector(vec) => {
@@ -701,14 +701,14 @@ impl Interpreter {
                 let list_expansion = self
                     .expand_backquote_scoped(list_val, env, depth, locals)
                     .await?;
-                Ok(Value::List(vec![
+                Ok(Value::list(vec![
                     Value::Symbol("apply".to_string()),
                     Value::Symbol("vector".to_string()),
                     list_expansion,
                 ]))
             }
             Value::Symbol(_) | Value::Map(_) | Value::MapLiteral(_) => {
-                Ok(Value::List(vec![Value::Symbol("quote".to_string()), val]))
+                Ok(Value::list(vec![Value::Symbol("quote".to_string()), val]))
             }
             _ => Ok(val),
         }

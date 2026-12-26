@@ -109,8 +109,8 @@ async fn script_io_builtins_really_jit_and_match_pure_interpreter() {
     for compiled in [false, true] {
         assert_eq!(
             probe(&body, compiled).await,
-            Value::Vector(vec![
-                Value::List(vec![]),
+            Value::vector(vec![
+                Value::list(vec![]),
                 Value::String("script-args requires no arguments".into()),
                 Value::String("read-line requires no arguments".into()),
                 Value::String("read-stdin requires no arguments".into()),
@@ -140,7 +140,7 @@ async fn json_builtins_really_jit_and_match_pure_interpreter() {
     let expected = Value::Vector(
         [
             Value::Nil,
-            Value::Vector(vec![
+            Value::vector(vec![
                 Value::Bool(true),
                 Value::Bool(false),
                 Value::Integer(i64::MIN),
@@ -152,13 +152,18 @@ async fn json_builtins_really_jit_and_match_pure_interpreter() {
             Value::Map(
                 [(
                     Value::String("日本語".into()),
-                    Value::Vector(vec![
+                    Value::vector(vec![
                         Value::String("雪".into()),
                         Value::Nil,
-                        Value::Map([(Value::String("inner".into()), Value::Vector(vec![]))].into()),
+                        Value::Map(
+                            [(Value::String("inner".into()), Value::vector(vec![]))]
+                                .into_iter()
+                                .collect(),
+                        ),
                     ]),
                 )]
-                .into(),
+                .into_iter()
+                .collect(),
             ),
         ]
         .into_iter()
@@ -179,14 +184,14 @@ async fn json_functions_are_callable_values_in_real_jit() {
                    (try (map json-parse ["bad"]) (catch e (error? e)))
                    (try (reduce json-parse "0" ["1"]) (catch e (error-value e)))
                    (reduce json-parse "empty" [])]"#;
-    let expected = Value::Vector(vec![
-        Value::Vector(vec![Value::Integer(1), Value::Integer(2)]),
-        Value::Vector(vec![
+    let expected = Value::vector(vec![
+        Value::vector(vec![Value::Integer(1), Value::Integer(2)]),
+        Value::vector(vec![
             Value::String("null".into()),
             Value::String("1".into()),
         ]),
         Value::Bool(true),
-        Value::Vector(vec![Value::Keyword("local".into())]),
+        Value::vector(vec![Value::Keyword("local".into())]),
         Value::Bool(true),
         Value::String("json-parse requires exactly 1 argument".into()),
         Value::String("empty".into()),
@@ -205,14 +210,14 @@ async fn json_map_validates_inputs_and_preserves_shapes_in_real_jit() {
                    (map json-parse nil)
                    (map nil (list))
                    (map nil [])]"#;
-    let expected = Value::Vector(vec![
+    let expected = Value::vector(vec![
         Value::String("map expects a list or vector as the second argument, got: 1".into()),
         Value::String("Value is not a function".into()),
-        Value::List(vec![Value::Integer(2), Value::Integer(1)]),
-        Value::Vector(vec![Value::Integer(2), Value::Integer(1)]),
+        Value::list(vec![Value::Integer(2), Value::Integer(1)]),
+        Value::vector(vec![Value::Integer(2), Value::Integer(1)]),
         Value::Nil,
-        Value::List(vec![]),
-        Value::Vector(vec![]),
+        Value::list(vec![]),
+        Value::vector(vec![]),
     ]);
     for compiled in [false, true] {
         assert_eq!(probe(body, compiled).await, expected, "compiled={compiled}");
@@ -248,7 +253,7 @@ async fn json_function_values_cross_the_jit_boundary() {
                 std::slice::from_ref(&native),
             )
         },
-        Some(Value::Vector(vec![Value::Integer(1)])),
+        Some(Value::vector(vec![Value::Integer(1)])),
     );
     assert_eq!(
         unsafe { run(function_code("get-json"), 0, false, &[]) },
@@ -298,7 +303,7 @@ async fn script_io_jit_remains_available_after_local_tasks_and_unrelated_shadowi
             .await
             .unwrap()
             .unwrap(),
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(7),
             Value::Integer(1),
             Value::Integer(42)
@@ -552,4 +557,40 @@ async fn builtin_callbacks_are_values_across_the_jit_boundary() {
         unsafe { run(code("alias"), 0, false, &[]) },
         Some(Value::String("OK".into()))
     );
+}
+
+#[tokio::test]
+async fn persistent_collections_and_stale_transactions_in_interpreter_and_jit() {
+    let body = r#"(let* ((s #{1 1 2 nil 1.0}) (t (disj (conj s 3) 2))
+                      (a (ref 10)) (b (ref 20)) (cells [b a])
+                      (snapshot (txn-snapshot cells)) (versions (nth snapshot 0)))
+        [(set? s) (count s) (contains? s nil) (contains? s 2) (contains? t 2)
+         (= t (set [nil 1.0 1 3])) (get t 3) (get t 2 :missing)
+         (get (hash-map s 5) (set [2 1.0 nil 1]))
+         (try (apply last [s]) (catch e :last)) (try (apply butlast [s]) (catch e :butlast))
+         (ref? a) (atom? b) (txn-commit! cells versions [23 7])
+         (txn-commit! cells versions [100 200])
+         (try (reset! a 9) (catch e :caught))
+         (try (txn-snapshot [a a]) (catch e :duplicate))
+         (try (txn-commit! cells [1 1] [1]) (catch e :size))
+         (deref a) (deref b)])"#;
+    let expected=parse("[true 4 true true false true 3 :missing 5 :last :butlast true false true false :caught :duplicate :size 7 23]").unwrap().remove(0);
+    for compiled in [false, true] {
+        assert_eq!(probe(body, compiled).await, expected, "compiled={compiled}");
+    }
+}
+
+#[tokio::test]
+async fn transaction_scope_covers_only_the_callback() {
+    let body = r#"(let ((a (ref 5)))
+        [(try (txn-apply count [(txn-snapshot [a])]) (catch e :unexpected))
+         (try (txn-apply txn-snapshot [[a]]) (catch e :nested))
+         (try (apply reset! [#{} 0]) (catch e (error-value e)))
+         (deref a)])"#;
+    let expected = parse(r#"[2 :nested "reset! requires an atom as argument 1, got set" 5]"#)
+        .unwrap()
+        .remove(0);
+    for compiled in [false, true] {
+        assert_eq!(probe(body, compiled).await, expected, "compiled={compiled}");
+    }
 }

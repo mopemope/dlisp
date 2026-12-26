@@ -80,7 +80,7 @@ pub unsafe extern "C" fn dlisp_is_empty(val: *mut DlispValue) -> *mut DlispValue
                 let vec_data = (*val).payload.vector_val;
                 vec_data.is_null() || (*vec_data).len == 0
             }
-            ValueType::Map => {
+            ValueType::Map | ValueType::Set => {
                 let map_data = (*val).payload.map_val;
                 map_data.is_null() || (*map_data).len == 0
             }
@@ -112,6 +112,7 @@ pub unsafe extern "C" fn dlisp_type_of(val: *mut DlispValue) -> *mut DlispValue 
                 ValueType::List => "cons",
                 ValueType::Vector => "vector",
                 ValueType::Map => "map",
+                ValueType::Set => "set",
                 ValueType::Closure => {
                     if (*val)
                         .payload
@@ -127,6 +128,7 @@ pub unsafe extern "C" fn dlisp_type_of(val: *mut DlispValue) -> *mut DlispValue 
                 }
                 ValueType::Channel => "channel",
                 ValueType::Atom => "atom",
+                ValueType::Ref => "ref",
                 ValueType::NativePtr => "native_ptr",
                 ValueType::Error => "error",
             }

@@ -9,6 +9,8 @@ unsafe extern "C" {
         func: extern "C" fn(*mut c_void, arg: *mut c_void) -> *mut c_void,
         arg: *mut c_void,
     ) -> *mut c_void;
+    fn GC_is_init_called() -> c_int;
+    fn GC_thread_is_registered() -> c_int;
     pub fn GC_allow_register_threads();
     pub fn GC_get_stack_base(stack_base: *mut GC_stack_base) -> c_int;
     pub fn GC_register_my_thread(stack_base: *const GC_stack_base) -> c_int;
@@ -24,14 +26,42 @@ pub struct GC_stack_base {
 
 static GC_INIT_ONCE: std::sync::Once = std::sync::Once::new();
 
-/// Initialize the Boehm garbage collector.
-/// Must be called once at program start before any allocations.
+// Rust test workers and embedding threads may enter the allocator without
+// passing through the compiled task launcher. Keep their stacks visible
+// across calls, including while a returned value is still in use.
+struct Registration;
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        unsafe { GC_unregister_my_thread() };
+    }
+}
+
+thread_local! {
+    static REGISTRATION: Option<Registration> = unsafe {
+        let mut initialized_here = false;
+        GC_INIT_ONCE.call_once(|| {
+            initialized_here = GC_is_init_called() == 0;
+            GC_init();
+            GC_allow_register_threads();
+        });
+        if GC_thread_is_registered() != 0 {
+            // Boehm lets the initializing thread unregister once. It may
+            // be a short-lived worker. Leave host registrations alone.
+            initialized_here.then(|| Registration)
+        } else {
+            let mut base = GC_stack_base { mem_base: std::ptr::null_mut() };
+            assert_eq!(GC_get_stack_base(&mut base), 0, "cannot locate GC stack base");
+            assert_eq!(GC_register_my_thread(&base), 0, "cannot register GC thread");
+            Some(Registration)
+        }
+    };
+}
+
+/// Initialize Boehm once and register each calling thread until it exits.
 #[unsafe(no_mangle)]
 pub extern "C" fn dlisp_gc_init() {
-    GC_INIT_ONCE.call_once(|| unsafe {
-        GC_init();
-        GC_allow_register_threads();
-    });
+    REGISTRATION.with(|_| {});
 }
 
 /// Allocate memory using Boehm GC.
@@ -61,4 +91,18 @@ pub fn gc_c_string(text: &str) -> Option<*mut std::ffi::c_char> {
         *bytes.add(text.len()) = 0;
     }
     Some(bytes.cast())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn allocation_registers_rust_worker_with_gc() {
+        super::dlisp_gc_init();
+        std::thread::spawn(|| {
+            super::dlisp_gc_malloc(32);
+            assert_ne!(unsafe { super::GC_thread_is_registered() }, 0);
+        })
+        .join()
+        .unwrap();
+    }
 }

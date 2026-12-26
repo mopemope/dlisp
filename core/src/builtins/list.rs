@@ -3,7 +3,7 @@ use futures::future::LocalBoxFuture;
 
 pub fn list(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     let args_vec = args.to_vec();
-    Box::pin(async move { Ok(Value::List(args_vec)) })
+    Box::pin(async move { Ok(Value::List(args_vec.into())) })
 }
 
 #[cfg(test)]
@@ -15,7 +15,7 @@ mod tests {
     async fn test_list_empty() {
         let args = vec![];
         let result = list(&args).await.unwrap();
-        assert_eq!(result, Value::List(vec![]));
+        assert_eq!(result, Value::list(vec![]));
     }
 
     #[tokio::test]
@@ -24,7 +24,7 @@ mod tests {
         let result = list(&args).await.unwrap();
         assert_eq!(
             result,
-            Value::List(vec![Value::Integer(1), Value::Integer(2)])
+            Value::list(vec![Value::Integer(1), Value::Integer(2)])
         );
     }
 }

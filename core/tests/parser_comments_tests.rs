@@ -82,3 +82,14 @@ fn located_forms_share_one_snapshot_and_keep_byte_ranges_outside_values() {
     let next = parse_with_source("<repl>", input).unwrap();
     assert_ne!(forms[0].span.source_id, next[0].span.source_id);
 }
+
+#[test]
+fn set_reader_preserves_element_order_and_boundaries() {
+    assert_eq!(
+        parse("#{1 ; comment\n 2 1} #{}").unwrap(),
+        parse("(hash-set 1 2 1) (hash-set)").unwrap()
+    );
+    assert!(parse("#{1 2").is_err());
+    let formatted = dlisp_core::parser::format_source("test", "#{ 1  2 }").unwrap();
+    assert_eq!(formatted.trim(), "#{1 2}");
+}

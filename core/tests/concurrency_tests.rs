@@ -93,7 +93,7 @@ async fn recv_delivers_nil_without_consuming_the_next_message() {
         }
         assert_eq!(
             eval_str("(probe (chan))", &mut i, &mut e).await,
-            Value::Vector(vec![
+            Value::vector(vec![
                 Value::Bool(true),
                 Value::Bool(true),
                 Value::Nil,
@@ -132,7 +132,7 @@ async fn test_recv_drains_then_returns_nil_after_close() {
         &mut e,
     )
     .await;
-    assert_eq!(res, Value::List(vec![Value::Integer(7), Value::Nil]));
+    assert_eq!(res, Value::list(vec![Value::Integer(7), Value::Nil]));
 }
 
 #[tokio::test]
@@ -197,7 +197,7 @@ async fn test_atoms_are_independent() {
     .await;
     assert_eq!(
         res,
-        Value::List(vec![Value::Integer(100), Value::Integer(2)])
+        Value::list(vec![Value::Integer(100), Value::Integer(2)])
     );
 }
 
@@ -214,7 +214,7 @@ async fn test_type_predicates() {
     .await;
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Bool(true),
             Value::Bool(false),
             Value::Bool(false),
@@ -236,7 +236,7 @@ async fn test_type_of_names() {
     .await;
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::String("channel".to_string()),
             Value::String("atom".to_string()),
         ])

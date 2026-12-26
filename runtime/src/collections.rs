@@ -18,7 +18,9 @@ pub unsafe extern "C" fn dlisp_get(
         }
 
         match (*collection).type_ {
-            ValueType::Map => map_lookup((*collection).payload.map_val, key).unwrap_or(default),
+            ValueType::Map | ValueType::Set => {
+                map_lookup((*collection).payload.map_val, key).unwrap_or(default)
+            }
             ValueType::Vector if !key.is_null() && (*key).type_ == ValueType::Int => {
                 vector_element(collection, (*key).payload.int_val).unwrap_or(default)
             }
@@ -43,6 +45,7 @@ pub unsafe extern "C" fn dlisp_conj(
 
         match (*collection).type_ {
             ValueType::List => dlisp_cons(item, collection),
+            ValueType::Set => crate::maps::update_set(collection, &[item], false),
             ValueType::Vector => {
                 let copied = dlisp_vector_copy(collection);
                 dlisp_vector_push(copied, item);

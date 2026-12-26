@@ -10,7 +10,7 @@ async fn test_eval_vector_literal() {
     let mut env = Rc::new(RefCell::new(Environment::new(None)));
 
     // Test [1 2 3]
-    let vec_val = Value::Vector(vec![
+    let vec_val = Value::vector(vec![
         Value::Integer(1),
         Value::Integer(2),
         Value::Integer(3),
@@ -33,9 +33,9 @@ async fn test_eval_nested_vector() {
     let mut env = Rc::new(RefCell::new(Environment::new(None)));
 
     // Test [1 [2]]
-    let vec_val = Value::Vector(vec![
+    let vec_val = Value::vector(vec![
         Value::Integer(1),
-        Value::Vector(vec![Value::Integer(2)]),
+        Value::vector(vec![Value::Integer(2)]),
     ]);
 
     let result = interp.eval(vec_val, &mut env).await.expect("Eval failed");
@@ -83,6 +83,7 @@ async fn test_vector_conj() {
                 Value::Integer(3),
                 Value::Integer(4)
             ]
+            .into()
         );
     } else {
         panic!("Expected Vector");

@@ -124,7 +124,7 @@ pub(super) async fn apply_with_source(
             // Bind &rest parameter (remaining args as a list)
             if let Some(rest_name) = rest_param {
                 let rest_args = if args.len() > param_names.len() {
-                    Value::List(args[param_names.len()..].to_vec())
+                    Value::List(args[param_names.len()..].to_vec().into())
                 } else {
                     Value::Nil
                 };

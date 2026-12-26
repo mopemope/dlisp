@@ -569,3 +569,53 @@
     (let ((g (gensym "#match-subject-")))
       `(let ((,g ,expr))
          ,(expand-all g clauses)))))
+
+;; Set operations preserve the input versions.
+(defun union (a b)
+  (reduce conj a (set-items b)))
+
+(defun intersection (a b)
+  (set (filter (lambda (x) (contains? b x)) (set-items a))))
+
+(defun difference (a b)
+  (reduce disj a (set-items b)))
+
+;; The updater runs outside the cell locks. A failed version check retries
+;; the whole computation with fresh values, including the returned result.
+(defun transact! (cells f)
+  (loop [snapshot (txn-snapshot cells)]
+    (let ((proposal (txn-apply f (nth snapshot 1))))
+      (if (txn-commit! cells (nth snapshot 0) (nth proposal 0))
+          (nth proposal 1)
+          (recur (txn-snapshot cells))))))
+
+(defun swap! (cell f &rest args)
+  (if (atom? cell)
+      (transact! [cell]
+        (lambda (old)
+          (let ((next (apply f old args)))
+            [[next] next])))
+      (throw "swap! requires an atom")))
+
+(defun transact-refs! (cells f)
+  (if (every ref? cells)
+      (transact! cells f)
+      (throw "dosync requires refs")))
+
+;; Each name is a local copy of a ref value. Only a successful attempt
+;; publishes the new bindings. Evaluate ref expressions once, before retries.
+(defmacro dosync (bindings &rest body)
+  (if (and (list? bindings) (> (count bindings) 0)
+           (every (lambda (binding)
+                    (and (list? binding) (= (count binding) 2)
+                         (symbol? (car binding)))) bindings))
+      (let ((names (map car bindings))
+            (cells (map second bindings))
+            (result (gensym)))
+        (if (= (count (set names)) (count names))
+            `(transact-refs! ,(apply vector cells)
+               (lambda (,@names)
+                 (let ((,result (do ,@body)))
+                   ,(vector (apply vector names) result))))
+            (throw "duplicate dosync binding")))
+      (throw "dosync requires ((name ref) ...)")))

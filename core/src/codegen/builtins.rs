@@ -106,6 +106,7 @@ pub struct BuiltinDefinitions {
     pub dlisp_map_vals: FuncId,
     pub dlisp_update_get: FuncId,
     pub dlisp_apply: FuncId,
+    pub dlisp_txn_apply: FuncId,
     pub dlisp_sort_by: FuncId,
     pub dlisp_zip: FuncId,
     pub dlisp_filter: FuncId,
@@ -535,6 +536,9 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         .map_err(|e| e.to_string())?;
     let apply_id = module
         .declare_function("dlisp_apply", Linkage::Import, &car_sig)
+        .map_err(|e| e.to_string())?;
+    let txn_apply_id = module
+        .declare_function("dlisp_txn_apply", Linkage::Import, &car_sig)
         .map_err(|e| e.to_string())?;
     let sort_by_id = module
         .declare_function("dlisp_sort_by", Linkage::Import, &hof_binary_sig)
@@ -1245,6 +1249,7 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_map_vals: map_vals_id,
         dlisp_update_get: update_get_id,
         dlisp_apply: apply_id,
+        dlisp_txn_apply: txn_apply_id,
         dlisp_sort_by: sort_by_id,
         dlisp_zip: zip_id,
         dlisp_filter: filter_id,

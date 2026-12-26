@@ -251,7 +251,7 @@ impl AOTCompiler {
                 // A later setq reserves a global slot even for calls that
                 // precede the assignment. Populate it at the definition.
                 if needs_binding {
-                    init_exprs.push(Value::List(l[..3].to_vec()));
+                    init_exprs.push(Value::List(l[..3].to_vec().into()));
                 }
                 // Keep all expanded list allocations alive while their source
                 // addresses are in use, including during initializer lowering.

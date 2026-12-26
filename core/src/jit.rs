@@ -281,6 +281,10 @@ impl JIT {
             dlisp_runtime::dlisp_update_get as *const u8,
         );
         builder.symbol("dlisp_apply", dlisp_runtime::dlisp_apply as *const u8);
+        builder.symbol(
+            "dlisp_txn_apply",
+            dlisp_runtime::dlisp_txn_apply as *const u8,
+        );
         builder.symbol("dlisp_sort_by", dlisp_runtime::dlisp_sort_by as *const u8);
         builder.symbol("dlisp_zip", dlisp_runtime::dlisp_zip as *const u8);
         builder.symbol(

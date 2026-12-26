@@ -83,7 +83,7 @@ impl fmt::Display for ValueDisplay {
                             if i > 0 {
                                 f.write_str(" ")?;
                             }
-                            write!(f, "{}", ValueDisplay(*(*vec_data).data.add(i)))?;
+                            write!(f, "{}", ValueDisplay((*vec_data).data.get(i)))?;
                         }
                     }
                     f.write_str("]")
@@ -102,6 +102,7 @@ impl fmt::Display for ValueDisplay {
                     }
                 }
                 ValueType::Channel => f.write_str("<channel>"),
+                ValueType::Ref => f.write_str("<ref>"),
                 ValueType::Atom => f.write_str("<atom>"),
                 ValueType::NativePtr => f.write_str("<native_ptr>"),
                 ValueType::Error => write!(
@@ -109,19 +110,18 @@ impl fmt::Display for ValueDisplay {
                     "<error {}>",
                     ValueDisplay((*val).payload.ptr_val as *mut DlispValue)
                 ),
-                ValueType::Map => {
-                    f.write_str("{")?;
+                ValueType::Map | ValueType::Set => {
+                    let set = (*val).type_ == ValueType::Set;
+                    f.write_str(if set { "#{" } else { "{" })?;
                     let map_data = (*val).payload.map_val;
                     if !map_data.is_null() {
-                        let elements = (*map_data).elements;
-                        let mut first = true;
-                        for i in 0..(*map_data).cap {
-                            if let Some((key, value)) = *elements.add(i) {
-                                if !first {
-                                    f.write_str(" ")?;
-                                }
-                                write!(f, "{} {}", ValueDisplay(key), ValueDisplay(value))?;
-                                first = false;
+                        for (i, (key, value)) in crate::maps::map_entries(map_data).enumerate() {
+                            if i != 0 {
+                                f.write_str(" ")?;
+                            }
+                            write!(f, "{}", ValueDisplay(key))?;
+                            if !set {
+                                write!(f, " {}", ValueDisplay(value))?;
                             }
                         }
                     }

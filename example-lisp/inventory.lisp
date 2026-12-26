@@ -1,0 +1,22 @@
+(require "core")
+
+;; Both stock records change together. An exception leaves both untouched.
+(defmacro transfer (source target amount)
+  (let ((from (gensym)) (to (gensym)) (n (gensym)))
+    `(let ((,n ,amount))
+       (dosync ((,from ,source) (,to ,target))
+         (if (or (< ,n 0) (> ,n (get ,from :qty)))
+             (throw :invalid-quantity)
+             (do (setq ,from (update ,from :qty - ,n))
+                 (setq ,to (update ,to :qty + ,n))
+                 [(get ,from :qty) (get ,to :qty)]))))))
+
+(defun main ()
+  (let* ((item {:qty 10 :tags #{:sale :gift}})
+         (store (ref item))
+         (cart (ref (assoc item :qty 0)))
+         (orders (atom 0)))
+    (print (transfer store cart 3))
+    (print (swap! orders inc))
+    (print (contains? (get (deref cart) :tags) :gift))
+    (print (get item :qty))))

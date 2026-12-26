@@ -34,14 +34,15 @@ pub(super) fn expression(
             }
         }
         Value::List(items) if !items.is_empty() => {
-            let (head, args) = items.split_first_mut().unwrap();
+            let mut args = items.iter_mut();
+            let head = args.next().unwrap();
             let Value::Symbol(op) = head else {
                 return Err("module calls require a named function".into());
             };
             match op.as_str() {
                 "quote" => return Ok(()),
                 "let" | "let*" => {
-                    let Some((Value::List(pairs), body)) = args.split_first_mut() else {
+                    let Some(Value::List(pairs)) = args.next() else {
                         return Err("expected module let bindings".into());
                     };
                     let mut scope = locals.clone();
@@ -49,13 +50,16 @@ pub(super) fn expression(
                         let Value::List(parts) = pair else {
                             return Err("invalid module let binding".into());
                         };
-                        let [target, value] = parts.as_mut_slice() else {
+                        if parts.len() != 2 {
                             return Err("expected (name value)".into());
                         };
+                        let mut fields = parts.iter_mut();
+                        let target = fields.next().unwrap();
+                        let value = fields.next().unwrap();
                         expression(value, names, if op == "let" { locals } else { &scope })?;
                         scope.insert(local_name(target)?.to_owned());
                     }
-                    for item in body {
+                    for item in args {
                         expression(item, names, &scope)?;
                     }
                     return Ok(());

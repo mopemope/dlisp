@@ -32,7 +32,7 @@ async fn test_keyword_parse_in_list() {
     let val = eval_str("(list :a :b :c)").await;
     assert_eq!(
         val,
-        Value::List(vec![
+        Value::list(vec![
             Value::Keyword("a".to_string()),
             Value::Keyword("b".to_string()),
             Value::Keyword("c".to_string()),

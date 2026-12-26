@@ -47,10 +47,10 @@ pub fn compile_spawn<M: Module>(
         for (name, value) in values {
             ctx.bind_local(&name, value, false);
         }
-        let thunk = Value::List(vec![
+        let thunk = Value::list(vec![
             Value::Symbol("lambda".to_string()),
-            Value::List(vec![]),
-            Value::List(thunk_body),
+            Value::list(vec![]),
+            Value::List(thunk_body.into()),
         ]);
 
         let result = ctx.compile_expr(&thunk);

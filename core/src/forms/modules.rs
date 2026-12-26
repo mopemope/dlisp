@@ -210,7 +210,7 @@ impl Graph<'_> {
                     let binding = match (op, rest) {
                         ("defun", [Value::List(params), _, ..]) => {
                             let internal = format!("{INTERNAL_PREFIX}{id}.{key}.");
-                            Binding::Function(internal, params.clone())
+                            Binding::Function(internal, params.to_vec())
                         }
                         (
                             "defvar",
@@ -264,7 +264,7 @@ impl Graph<'_> {
             let Binding::Function(internal, params) = &bindings[&key] else {
                 unreachable!()
             };
-            items[1] = Value::Symbol(internal.clone());
+            *items.get_mut(1).unwrap() = Value::Symbol(internal.clone());
             let locals = params
                 .iter()
                 .map(|p| local_name(p).map(str::to_owned))
@@ -272,7 +272,7 @@ impl Graph<'_> {
             if locals.len() != params.len() {
                 return Err(format!("duplicate parameter in '{key}'"));
             }
-            for expr in &mut items[3..] {
+            for expr in items.iter_mut().skip(3) {
                 resolve::expression(expr, &names, &locals)?;
             }
             output.push(form);
@@ -390,11 +390,11 @@ pub(crate) fn plan(
 fn wrapper(key: &str, internal: &str, params: &[Value]) -> Value {
     let mut call = vec![Value::Symbol(internal.into())];
     call.extend_from_slice(params);
-    Value::List(vec![
+    Value::list(vec![
         Value::Symbol("defun".into()),
         Value::Symbol(key.into()),
-        Value::List(params.to_vec()),
-        Value::List(call),
+        Value::List(params.to_vec().into()),
+        Value::List(call.into()),
     ])
 }
 
@@ -434,7 +434,7 @@ impl Plan {
             let mut init = vec![
                 Value::Symbol("defun".into()),
                 init_name.clone(),
-                Value::List(vec![]),
+                Value::list(vec![]),
             ];
             for form in unit.forms {
                 record(&form)?;
@@ -445,8 +445,8 @@ impl Plan {
                 }
             }
             if init.len() > 3 {
-                output.push(Value::List(init));
-                output.push(Value::List(vec![init_name]));
+                output.push(Value::List(init.into()));
+                output.push(Value::list(vec![init_name]));
             }
         }
         for (key, binding) in self.exports {
@@ -456,7 +456,7 @@ impl Plan {
                     output.push(wrapper(&key, &internal, &params))
                 }
                 Binding::Constant(value) => {
-                    output.push(Value::List(vec![
+                    output.push(Value::list(vec![
                         Value::Symbol("defvar".into()),
                         Value::Symbol(key.clone()),
                         value.clone(),

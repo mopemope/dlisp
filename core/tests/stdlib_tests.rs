@@ -255,7 +255,7 @@ stdlib_test!(test_partition, async {
     let (mut i, mut e) = setup();
     assert_eq!(
         eval_str("(partition 2 '(1 2 3 4 5))", &mut i, &mut e).await,
-        Value::List(vec![list_of(&[1, 2]), list_of(&[3, 4]), list_of(&[5])])
+        Value::list(vec![list_of(&[1, 2]), list_of(&[3, 4]), list_of(&[5])])
     );
     assert_eq!(
         eval_str("(partition 3 '())", &mut i, &mut e).await,
@@ -298,7 +298,7 @@ stdlib_test!(test_interleave, async {
     let (mut i, mut e) = setup();
     assert_eq!(
         eval_str("(interleave '(1 2 3) '(a b c))", &mut i, &mut e).await,
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(1),
             Value::Symbol("a".to_string()),
             Value::Integer(2),
@@ -310,7 +310,7 @@ stdlib_test!(test_interleave, async {
     // Stops at the shorter collection.
     assert_eq!(
         eval_str("(interleave '(1 2) '(x))", &mut i, &mut e).await,
-        Value::List(vec![Value::Integer(1), Value::Symbol("x".to_string())])
+        Value::list(vec![Value::Integer(1), Value::Symbol("x".to_string())])
     );
 });
 
@@ -427,7 +427,7 @@ stdlib_test!(test_match_sequence_patterns, async {
     // `&rest` captures the tail.
     assert_eq!(
         eval_str("(match [1 2 3 4] ([a b &rest r] r))", &mut i, &mut e).await,
-        Value::Vector(vec![Value::Integer(3), Value::Integer(4)])
+        Value::vector(vec![Value::Integer(3), Value::Integer(4)])
     );
 });
 
@@ -456,7 +456,7 @@ stdlib_test!(test_match_map_and_nested_patterns, async {
             &mut e
         )
         .await,
-        Value::List(vec![Value::Keyword("add".to_string()), Value::Integer(5),])
+        Value::list(vec![Value::Keyword("add".to_string()), Value::Integer(5),])
     );
     // The scrutinee is evaluated exactly once (side effects happen once).
     assert_eq!(
@@ -540,7 +540,7 @@ stdlib_test!(test_module_assertions_match_in_interpreter_and_jit, async {
             .unwrap();
         assert_eq!(
             result,
-            Value::Vector(vec![
+            Value::vector(vec![
                 Value::Bool(true),
                 Value::String("expected 1, got 2".into()),
                 Value::String("expected 1 (integer), got 1 (string)".into()),

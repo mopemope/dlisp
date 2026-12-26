@@ -41,7 +41,7 @@ pub fn map_form<'a>(
                     let val = interpreter.apply(func.clone(), vec![item], env).await?;
                     result.push(val);
                 }
-                Ok(Some(Value::List(result)))
+                Ok(Some(Value::List(result.into())))
             }
             Value::Vector(list) => {
                 let mut result = Vec::with_capacity(list.len());
@@ -52,7 +52,7 @@ pub fn map_form<'a>(
                     let val = interpreter.apply(func.clone(), vec![item], env).await?;
                     result.push(val);
                 }
-                Ok(Some(Value::Vector(result)))
+                Ok(Some(Value::Vector(result.into())))
             }
             Value::Nil => Ok(Some(Value::Nil)),
             val => Err(format!(
@@ -93,7 +93,7 @@ pub fn filter_form<'a>(
                         result.push(item);
                     }
                 }
-                Ok(Some(Value::List(result)))
+                Ok(Some(Value::List(result.into())))
             }
             Value::Vector(list) => {
                 let mut result = Vec::with_capacity(list.len());
@@ -108,7 +108,7 @@ pub fn filter_form<'a>(
                         result.push(item);
                     }
                 }
-                Ok(Some(Value::Vector(result)))
+                Ok(Some(Value::Vector(result.into())))
             }
             Value::Nil => Ok(Some(Value::Nil)),
             val => Err(format!(
@@ -340,7 +340,7 @@ pub fn map_indexed_form<'a>(
                         .await?;
                     result.push(val);
                 }
-                Ok(Some(Value::List(result)))
+                Ok(Some(Value::List(result.into())))
             }
             Value::Vector(list) => {
                 let mut result = Vec::with_capacity(list.len());
@@ -353,7 +353,7 @@ pub fn map_indexed_form<'a>(
                         .await?;
                     result.push(val);
                 }
-                Ok(Some(Value::Vector(result)))
+                Ok(Some(Value::Vector(result.into())))
             }
             Value::Nil => Ok(Some(Value::Nil)),
             val => Err(format!(
@@ -412,7 +412,7 @@ pub fn update_form<'a>(
             Value::Nil => {
                 let mut m = std::collections::HashMap::new();
                 m.insert(key, new_val);
-                Ok(Some(Value::Map(m)))
+                Ok(Some(Value::Map(m.into())))
             }
             _ => unreachable!(),
         }
@@ -446,7 +446,7 @@ pub fn map_keys_form<'a>(
                     let new_k = interpreter.apply(func.clone(), vec![k], env).await?;
                     new_m.insert(new_k.into_data(), v);
                 }
-                Ok(Some(Value::Map(new_m)))
+                Ok(Some(Value::Map(new_m.into())))
             }
             Value::Nil => Ok(Some(Value::Nil)),
             val => Err(format!(
@@ -485,7 +485,7 @@ pub fn map_vals_form<'a>(
                     let new_v = interpreter.apply(func.clone(), vec![v], env).await?;
                     new_m.insert(k, new_v);
                 }
-                Ok(Some(Value::Map(new_m)))
+                Ok(Some(Value::Map(new_m.into())))
             }
             Value::Nil => Ok(Some(Value::Nil)),
             val => Err(format!(

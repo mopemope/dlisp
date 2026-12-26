@@ -31,6 +31,7 @@ pub(super) fn is_equal(a: &Value, b: &Value) -> bool {
             }
             a.iter().zip(b.iter()).all(|(x, y)| is_equal(x, y))
         }
+        (Value::Set(a), Value::Set(b)) => a == b,
         (Value::Map(a), Value::Map(b)) => {
             if a.len() != b.len() {
                 return false;
@@ -57,7 +58,7 @@ pub(super) fn is_equal(a: &Value, b: &Value) -> bool {
         (Value::Bool(a), Value::Bool(b)) => a == b,
         // Handles compare by identity (same underlying object).
         (Value::Channel(a), Value::Channel(b)) => a == b,
-        (Value::Atom(a), Value::Atom(b)) => a == b,
+        (Value::Ref(a), Value::Ref(b)) | (Value::Atom(a), Value::Atom(b)) => a == b,
         _ => false,
     }
 }

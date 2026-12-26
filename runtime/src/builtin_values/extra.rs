@@ -170,7 +170,9 @@ unsafe fn handle_call(name: &str, args: &[Ptr]) -> Ptr {
             ));
         }
         let value = args[0];
-        if (*value).type_ != kind {
+        if (*value).type_ != kind
+            && !(name == "deref" && (*value).type_ == crate::value::ValueType::Ref)
+        {
             let actual = match (*value).type_ {
                 List => "list".to_string(),
                 Error | Closure => "value".to_string(),
@@ -250,6 +252,30 @@ pub(super) unsafe fn dispatch(name: &str, args: &[Ptr]) -> Ptr {
             ("get", [coll, k]) => crate::dlisp_get(*coll, *k, dlisp_make_nil()),
             ("get", [coll, k, d]) => crate::dlisp_get(*coll, *k, *d),
             ("get", _) => raise_message("get requires 2 or 3 arguments"),
+            ("ref" | "ref?" | "txn-snapshot" | "txn-commit!", _) => {
+                crate::concurrency::transaction(name, args).unwrap_or_else(raise_message)
+            }
+            ("hash-set", xs) => crate::maps::update_set(std::ptr::null_mut(), xs, false),
+            ("set", [x]) if (**x).type_ == crate::value::ValueType::Set => *x,
+            ("set", [x]) => match native_try!(crate::lists::collect_sequence(*x)) {
+                Some(xs) => crate::maps::update_set(std::ptr::null_mut(), &xs, false),
+                None if (**x).type_ == Nil => {
+                    crate::maps::update_set(std::ptr::null_mut(), &[], false)
+                }
+                _ => raise_message("set requires a list, vector, set or nil"),
+            },
+            ("set?", [x]) => crate::dlisp_make_bool((**x).type_ == crate::value::ValueType::Set),
+            ("set-items", [x]) if (**x).type_ == crate::value::ValueType::Set => {
+                let xs: Vec<_> = crate::maps::map_entries((**x).payload.map_val)
+                    .map(|(k, _)| k)
+                    .collect();
+                crate::higher_order::build_collection(true, &xs)
+            }
+            ("disj", [x, xs @ ..]) if (**x).type_ == crate::value::ValueType::Set => {
+                crate::maps::update_set(*x, xs, true)
+            }
+            ("disj" | "set-items", _) => raise_message(&format!("{name} requires a set")),
+            ("set" | "set?", _) => raise_message(&format!("{name} requires exactly 1 argument")),
             ("hash-map", xs) if xs.len().is_multiple_of(2) => pairs(crate::dlisp_make_map(), xs),
             ("hash-map", _) => raise_message("hash-map requires an even number of arguments"),
             ("assoc", [m, xs @ ..]) if !xs.is_empty() && xs.len().is_multiple_of(2) => {
@@ -259,7 +285,10 @@ pub(super) unsafe fn dispatch(name: &str, args: &[Ptr]) -> Ptr {
                 raise_message("assoc requires a map and even number of key/value pairs")
             }
             ("conj", [coll, xs @ ..]) if !xs.is_empty() => {
-                if !matches!((**coll).type_, List | Nil | Vector) {
+                if !matches!(
+                    (**coll).type_,
+                    List | Nil | Vector | crate::value::ValueType::Set
+                ) {
                     return raise_message(&format!(
                         "conj: expected collection, got {}",
                         format_lisp_value(*coll)

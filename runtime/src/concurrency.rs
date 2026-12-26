@@ -94,7 +94,12 @@ pub struct ChanData {
 
 #[repr(C)]
 pub struct AtomData {
-    value: Mutex<*mut DlispValue>,
+    value: Mutex<CellState>,
+}
+
+struct CellState {
+    stored: *mut DlispValue,
+    version: i64,
 }
 
 fn chan_data(chan: *mut DlispValue) -> Option<&'static ChanData> {
@@ -117,7 +122,7 @@ fn atom_data(atom: *mut DlispValue) -> Option<&'static AtomData> {
         return None;
     }
     let val = unsafe { &*atom };
-    if val.type_ != ValueType::Atom {
+    if !matches!(val.type_, ValueType::Atom | ValueType::Ref) {
         return None;
     }
     let data = val.opaque_ptr() as *const AtomData;
@@ -371,12 +376,19 @@ pub unsafe extern "C" fn dlisp_chan_close(chan: *mut DlispValue) -> *mut DlispVa
 /// `val` may be any `DlispValue`; it becomes the atom's initial contents.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_atom_new(val: *mut DlispValue) -> *mut DlispValue {
+    new_cell(ValueType::Atom, val)
+}
+
+fn new_cell(kind: ValueType, val: *mut DlispValue) -> *mut DlispValue {
     unsafe {
         let data = dlisp_gc_malloc(std::mem::size_of::<AtomData>()) as *mut AtomData;
         *data = AtomData {
-            value: Mutex::new(val),
+            value: Mutex::new(CellState {
+                stored: val,
+                version: 0,
+            }),
         };
-        let wrapper = wrap(ValueType::Atom, data as *mut std::ffi::c_void);
+        let wrapper = wrap(kind, data as *mut std::ffi::c_void);
         pin_handle(wrapper);
         wrapper
     }
@@ -393,7 +405,7 @@ pub unsafe extern "C" fn dlisp_atom_deref(atom: *mut DlispValue) -> *mut DlispVa
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    *value
+    value.stored
 }
 
 /// # Safety
@@ -407,11 +419,15 @@ pub unsafe extern "C" fn dlisp_atom_reset(
     let Some(data) = atom_data(atom) else {
         return dlisp_make_nil();
     };
+    if unsafe { (*atom).type_ } == ValueType::Ref {
+        return crate::errors::raise_message("reset! requires an atom as argument 1, got ref");
+    }
     let mut slot = match data.value.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    *slot = val;
+    slot.stored = val;
+    slot.version = slot.version.wrapping_add(1);
     val
 }
 
@@ -427,6 +443,111 @@ pub unsafe extern "C" fn dlisp_channel_p(x: *mut DlispValue) -> *mut DlispValue 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_atom_p(x: *mut DlispValue) -> *mut DlispValue {
     dlisp_make_bool(!x.is_null() && unsafe { (*x).type_ } == ValueType::Atom)
+}
+
+tokio::task_local! {
+    static IN_TRANSACTION: ();
+}
+
+/// Install the guard only while the interpreter polls this task. A suspended
+/// evaluator must never inhibit another transaction on the same OS thread.
+pub async fn in_transaction<F: std::future::Future>(f: F) -> F::Output {
+    IN_TRANSACTION.scope((), f).await
+}
+
+/// # Safety
+/// Same evaluated argument list as dlisp_apply.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_txn_apply(args: *mut DlispValue) -> *mut DlispValue {
+    IN_TRANSACTION.sync_scope((), || unsafe { crate::dlisp_apply(args) })
+}
+
+type Ptr = *mut DlispValue;
+
+/// # Safety
+/// All arguments must be live runtime values. No user code runs while cells
+/// are locked. Sorting by identity gives all transactions the same lock order.
+pub unsafe fn transaction(name: &str, args: &[Ptr]) -> Result<Ptr, &'static str> {
+    unsafe {
+        if matches!(name, "txn-snapshot" | "txn-commit!") && IN_TRANSACTION.try_with(|_| ()).is_ok()
+        {
+            return Err("nested transactions are not supported");
+        }
+        let (handles, commit) = match (name, args) {
+            ("ref", [v]) => return Ok(new_cell(ValueType::Ref, *v)),
+            ("ref?", [v]) => return Ok(dlisp_make_bool((**v).type_ == ValueType::Ref)),
+            ("ref" | "ref?", _) => return Err("ref and ref? require exactly 1 argument"),
+            ("txn-snapshot", [handles]) => (*handles, None),
+            ("txn-commit!", [handles, versions, values]) => (*handles, Some((*versions, *values))),
+            _ => return Err("expected transaction handles and optionally versions and values"),
+        };
+        let vector = |v: Ptr| {
+            if (*v).type_ == ValueType::Vector {
+                Ok(crate::lists::vector_to_vec(v))
+            } else {
+                Err("transaction requires vectors")
+            }
+        };
+        let refs = vector(handles)?;
+        if refs.is_empty() {
+            return Err("transaction requires at least one cell");
+        }
+        let mut cells = Vec::with_capacity(refs.len());
+        for (i, &r) in refs.iter().enumerate() {
+            if (*r).type_ != ValueType::Ref && !(refs.len() == 1 && (*r).type_ == ValueType::Atom) {
+                return Err("transaction requires refs or a single atom");
+            }
+            cells.push((i, atom_data(r).ok_or("invalid cell")?));
+        }
+        cells.sort_unstable_by_key(|(_, cell)| *cell as *const AtomData);
+        if cells.windows(2).any(|w| std::ptr::eq(w[0].1, w[1].1)) {
+            return Err("duplicate transaction cell");
+        }
+        let updates = if let Some((versions, values)) = commit {
+            let versions = vector(versions)?;
+            let values = vector(values)?;
+            if versions.len() != cells.len()
+                || values.len() != cells.len()
+                || versions.iter().any(|v| (**v).type_ != ValueType::Int)
+            {
+                return Err("transaction versions and values must match the cell count");
+            }
+            Some((versions, values))
+        } else {
+            None
+        };
+        let mut locks: Vec<_> = cells
+            .iter()
+            .map(|(i, cell)| (*i, cell.value.lock().unwrap_or_else(|p| p.into_inner())))
+            .collect();
+        if let Some((versions, values)) = updates {
+            let valid = locks
+                .iter()
+                .all(|(i, slot)| (*versions[*i]).payload.int_val == slot.version);
+            if valid {
+                for (i, slot) in &mut locks {
+                    slot.stored = values[*i];
+                    slot.version = slot.version.wrapping_add(1);
+                }
+            }
+            drop(locks);
+            return Ok(dlisp_make_bool(valid));
+        }
+        // Keep the locks until the snapshot is GC-rooted. A concurrent writer
+        // could otherwise drop the last reference to one of the old values.
+        locks.sort_unstable_by_key(|(i, _)| *i);
+        let versions = crate::dlisp_make_vector(locks.len());
+        let values = crate::dlisp_make_vector(locks.len());
+        for (_, slot) in &locks {
+            crate::dlisp_vector_push(versions, crate::dlisp_make_int(slot.version));
+            crate::dlisp_vector_push(values, slot.stored);
+        }
+        drop(locks);
+        Ok(crate::higher_order::build_collection(
+            true,
+            &[versions, values],
+        ))
+    }
 }
 
 #[cfg(test)]

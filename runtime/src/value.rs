@@ -16,6 +16,8 @@ pub enum ValueType {
     Channel,
     Atom,
     Error,
+    Set,
+    Ref,
 }
 
 #[repr(C)]
@@ -43,8 +45,7 @@ pub struct ListData {
 #[derive(Copy, Clone)]
 pub struct VectorData {
     pub len: usize,
-    pub cap: usize,
-    pub data: *mut *mut DlispValue,
+    pub(crate) data: crate::pages::Pages<*mut DlispValue>,
 }
 
 #[repr(C)]
@@ -69,8 +70,9 @@ impl ClosureData {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct MapData {
-    pub elements: *mut Option<(*mut DlispValue, *mut DlispValue)>,
+    pub(crate) elements: crate::pages::Pages<Option<(*mut DlispValue, *mut DlispValue)>>,
     pub len: usize,
     pub cap: usize,
 }

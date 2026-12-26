@@ -93,13 +93,13 @@ fn test_add_lambda_jit() {
 
     // Let's verify `test_jit_if_gt` style basic logic first.
     // AST: (lambda (a b) (+ a b))
-    let lambda_ast = Value::List(vec![
+    let lambda_ast = Value::list(vec![
         Value::Symbol("lambda".to_string()),
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("a".to_string()),
             Value::Symbol("b".to_string()),
         ]),
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("+".to_string()),
             Value::Symbol("a".to_string()),
             Value::Symbol("b".to_string()),

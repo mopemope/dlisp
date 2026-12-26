@@ -109,7 +109,17 @@ impl Body {
             }
         }
         let mut data = vec![0; self.left.min(BLOCK)];
-        let n = reader.read(&mut data).map_err(|e| e.to_string())?;
+        // Signals can interrupt a socket while a request is draining. Retry
+        // only this read, since a chunk header may already be consumed.
+        let n = loop {
+            match reader.read(&mut data) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                    crate::http_cancel::check()?
+                }
+                Err(e) => return Err(e.to_string()),
+                Ok(n) => break n,
+            }
+        };
         if n == 0 {
             return Err("incomplete body".into());
         }
@@ -154,6 +164,28 @@ pub(crate) fn write_chunk(writer: &mut dyn Write, data: &[u8]) -> std::io::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interrupted_body_read_resumes_after_the_chunk_header() {
+        struct InterruptOnce(bool);
+        impl Read for InterruptOnce {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                if !self.0 {
+                    self.0 = true;
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                Ok(0)
+            }
+        }
+        let mut input = std::io::BufReader::new(
+            b"3\r\n"
+                .as_slice()
+                .chain(InterruptOnce(false))
+                .chain(b"abc\r\n".as_slice()),
+        );
+        let mut body = Body::new(None, 10);
+        assert!(matches!(body.next(&mut input), Ok(Output::Bytes(v)) if v==b"abc"));
+    }
+
     #[test]
     fn consumes_exactly_one_message() {
         let mut src = &b"A;ext=x\r\n0123456789\r\n1\r\n\xff\r\n0\r\nX-Check: ok\r\n\r\nGET"[..];

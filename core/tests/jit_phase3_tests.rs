@@ -246,7 +246,7 @@ fn compile_expr_in_function(module: &mut JITModule, ast: &Value, func_name: &str
 #[test]
 fn test_codegen_file_exists() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("file-exists?".to_string()),
         Value::String("Cargo.toml".to_string()),
     ]);
@@ -256,7 +256,7 @@ fn test_codegen_file_exists() {
 #[test]
 fn test_codegen_is_dir() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("is-dir?".to_string()),
         Value::String("src".to_string()),
     ]);
@@ -266,7 +266,7 @@ fn test_codegen_is_dir() {
 #[test]
 fn test_codegen_is_file() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("is-file?".to_string()),
         Value::String("Cargo.toml".to_string()),
     ]);
@@ -276,7 +276,7 @@ fn test_codegen_is_file() {
 #[test]
 fn test_codegen_list_dir() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("list-dir".to_string()),
         Value::String(".".to_string()),
     ]);
@@ -286,7 +286,7 @@ fn test_codegen_list_dir() {
 #[test]
 fn test_codegen_delete_file() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("delete-file".to_string()),
         Value::String("nonexistent".to_string()),
     ]);
@@ -298,7 +298,7 @@ fn test_codegen_delete_file() {
 #[test]
 fn test_codegen_getenv() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("getenv".to_string()),
         Value::String("HOME".to_string()),
     ]);
@@ -308,7 +308,7 @@ fn test_codegen_getenv() {
 #[test]
 fn test_codegen_setenv() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("setenv".to_string()),
         Value::String("TEST_KEY".to_string()),
         Value::String("TEST_VAL".to_string()),
@@ -319,14 +319,14 @@ fn test_codegen_setenv() {
 #[test]
 fn test_codegen_cwd() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![Value::Symbol("cwd".to_string())]);
+    let ast = Value::list(vec![Value::Symbol("cwd".to_string())]);
     compile_expr_in_function(&mut module, &ast, "test_cwd");
 }
 
 #[test]
 fn test_codegen_set_cwd() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("set-cwd".to_string()),
         Value::String("/tmp".to_string()),
     ]);
@@ -336,14 +336,14 @@ fn test_codegen_set_cwd() {
 #[test]
 fn test_codegen_args() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![Value::Symbol("args".to_string())]);
+    let ast = Value::list(vec![Value::Symbol("args".to_string())]);
     compile_expr_in_function(&mut module, &ast, "test_args");
 }
 
 #[test]
 fn test_codegen_exit() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![Value::Symbol("exit".to_string()), Value::Integer(0)]);
+    let ast = Value::list(vec![Value::Symbol("exit".to_string()), Value::Integer(0)]);
     compile_expr_in_function(&mut module, &ast, "test_exit");
 }
 
@@ -352,7 +352,7 @@ fn test_codegen_exit() {
 #[test]
 fn test_codegen_sh_single_arg() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("sh".to_string()),
         Value::String("echo hello".to_string()),
     ]);
@@ -362,7 +362,7 @@ fn test_codegen_sh_single_arg() {
 #[test]
 fn test_codegen_sh_multi_arg() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("sh".to_string()),
         Value::String("echo".to_string()),
         Value::String("hello".to_string()),
@@ -376,14 +376,14 @@ fn test_codegen_sh_multi_arg() {
 #[test]
 fn test_codegen_append_variadic() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("append".to_string()),
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("list".to_string()),
             Value::Integer(1),
             Value::Integer(2),
         ]),
-        Value::List(vec![Value::Symbol("list".to_string()), Value::Integer(3)]),
+        Value::list(vec![Value::Symbol("list".to_string()), Value::Integer(3)]),
     ]);
     compile_expr_in_function(&mut module, &ast, "test_append");
 }
@@ -391,9 +391,9 @@ fn test_codegen_append_variadic() {
 #[test]
 fn test_codegen_reverse() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("reverse".to_string()),
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("list".to_string()),
             Value::Integer(1),
             Value::Integer(2),
@@ -405,9 +405,9 @@ fn test_codegen_reverse() {
 #[test]
 fn test_codegen_last() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("last".to_string()),
-        Value::List(vec![Value::Symbol("list".to_string()), Value::Integer(1)]),
+        Value::list(vec![Value::Symbol("list".to_string()), Value::Integer(1)]),
     ]);
     compile_expr_in_function(&mut module, &ast, "test_last");
 }
@@ -415,9 +415,9 @@ fn test_codegen_last() {
 #[test]
 fn test_codegen_butlast() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("butlast".to_string()),
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("list".to_string()),
             Value::Integer(1),
             Value::Integer(2),
@@ -429,12 +429,12 @@ fn test_codegen_butlast() {
 #[test]
 fn test_codegen_flatten() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("flatten".to_string()),
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("list".to_string()),
             Value::Integer(1),
-            Value::List(vec![Value::Symbol("list".to_string()), Value::Integer(2)]),
+            Value::list(vec![Value::Symbol("list".to_string()), Value::Integer(2)]),
         ]),
     ]);
     compile_expr_in_function(&mut module, &ast, "test_flatten");
@@ -443,10 +443,10 @@ fn test_codegen_flatten() {
 #[test]
 fn test_codegen_take_drop() {
     let mut module = create_jit_module();
-    let take_ast = Value::List(vec![
+    let take_ast = Value::list(vec![
         Value::Symbol("take".to_string()),
         Value::Integer(2),
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("list".to_string()),
             Value::Integer(1),
             Value::Integer(2),
@@ -455,10 +455,10 @@ fn test_codegen_take_drop() {
     ]);
     compile_expr_in_function(&mut module, &take_ast, "test_take");
 
-    let drop_ast = Value::List(vec![
+    let drop_ast = Value::list(vec![
         Value::Symbol("drop".to_string()),
         Value::Integer(1),
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("list".to_string()),
             Value::Integer(1),
             Value::Integer(2),
@@ -470,7 +470,7 @@ fn test_codegen_take_drop() {
 #[test]
 fn test_codegen_empty_p() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![Value::Symbol("empty?".to_string()), Value::Nil]);
+    let ast = Value::list(vec![Value::Symbol("empty?".to_string()), Value::Nil]);
     compile_expr_in_function(&mut module, &ast, "test_empty_p");
 }
 
@@ -479,7 +479,7 @@ fn test_codegen_empty_p() {
 #[test]
 fn test_codegen_string_split() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("string-split".to_string()),
         Value::String("a,b".to_string()),
         Value::String(",".to_string()),
@@ -490,7 +490,7 @@ fn test_codegen_string_split() {
 #[test]
 fn test_codegen_string_replace() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("string-replace".to_string()),
         Value::String("foo".to_string()),
         Value::String("o".to_string()),
@@ -512,7 +512,7 @@ fn test_codegen_string_case_and_trim() {
     ];
     for (op, name) in ops {
         let mut module = create_jit_module();
-        let ast = Value::List(vec![
+        let ast = Value::list(vec![
             Value::Symbol(op.to_string()),
             Value::String("x".to_string()),
         ]);
@@ -534,7 +534,7 @@ fn test_codegen_string_preds() {
     ];
     for op in ops {
         let mut module = create_jit_module();
-        let ast = Value::List(vec![
+        let ast = Value::list(vec![
             Value::Symbol(op.to_string()),
             Value::String("abc".to_string()),
             Value::String("b".to_string()),
@@ -550,7 +550,7 @@ fn test_codegen_string_preds() {
 #[test]
 fn test_codegen_char_at() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("char-at".to_string()),
         Value::String("abc".to_string()),
         Value::String("b".to_string()),
@@ -563,9 +563,9 @@ fn test_codegen_char_at() {
 #[test]
 fn test_codegen_while() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("while".to_string()),
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("<".to_string()),
             Value::Integer(0),
             Value::Integer(1),
@@ -578,9 +578,9 @@ fn test_codegen_while() {
 #[test]
 fn test_codegen_dotimes() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("dotimes".to_string()),
-        Value::List(vec![Value::Symbol("k".to_string()), Value::Integer(3)]),
+        Value::list(vec![Value::Symbol("k".to_string()), Value::Integer(3)]),
         Value::Symbol("k".to_string()),
     ]);
     compile_expr_in_function(&mut module, &ast, "test_dotimes");
@@ -589,11 +589,11 @@ fn test_codegen_dotimes() {
 #[test]
 fn test_codegen_dolist() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("dolist".to_string()),
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("x".to_string()),
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("list".to_string()),
                 Value::Integer(1),
                 Value::Integer(2),
@@ -607,9 +607,9 @@ fn test_codegen_dolist() {
 #[test]
 fn test_codegen_higher_order_predicates() {
     let lambda = |name: &str| {
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("lambda".to_string()),
-            Value::List(vec![Value::Symbol("x".to_string())]),
+            Value::list(vec![Value::Symbol("x".to_string())]),
             Value::Symbol(name.to_string()),
         ])
     };
@@ -621,10 +621,10 @@ fn test_codegen_higher_order_predicates() {
         ("for-each", "test_for_each"),
     ] {
         let mut module = create_jit_module();
-        let ast = Value::List(vec![
+        let ast = Value::list(vec![
             Value::Symbol(op.to_string()),
             lambda("x"),
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("list".to_string()),
                 Value::Integer(1),
                 Value::Integer(2),
@@ -642,7 +642,7 @@ fn test_codegen_channel_ops() {
         ("chan", Value::Nil, "test_chan_new"),
         (
             "send",
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("send".to_string()),
                 Value::Integer(0),
                 Value::Integer(1),
@@ -651,12 +651,12 @@ fn test_codegen_channel_ops() {
         ),
         (
             "recv",
-            Value::List(vec![Value::Symbol("recv".to_string()), Value::Integer(0)]),
+            Value::list(vec![Value::Symbol("recv".to_string()), Value::Integer(0)]),
             "test_chan_recv",
         ),
         (
             "try-recv",
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("try-recv".to_string()),
                 Value::Integer(0),
             ]),
@@ -664,7 +664,7 @@ fn test_codegen_channel_ops() {
         ),
         (
             "close",
-            Value::List(vec![Value::Symbol("close".to_string()), Value::Integer(0)]),
+            Value::list(vec![Value::Symbol("close".to_string()), Value::Integer(0)]),
             "test_chan_close",
         ),
     ];
@@ -678,14 +678,14 @@ fn test_codegen_channel_ops() {
 #[test]
 fn test_codegen_atom_ops() {
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("deref".to_string()),
-        Value::List(vec![Value::Symbol("atom".to_string()), Value::Integer(7)]),
+        Value::list(vec![Value::Symbol("atom".to_string()), Value::Integer(7)]),
     ]);
     compile_expr_in_function(&mut module, &ast, "test_atom_deref");
 
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("reset!".to_string()),
         Value::Integer(0),
         Value::Integer(1),
@@ -699,18 +699,18 @@ fn test_codegen_atom_ops() {
 fn test_codegen_try_throw() {
     // (throw 42)
     let mut module = create_jit_module();
-    let ast = Value::List(vec![Value::Symbol("throw".to_string()), Value::Integer(42)]);
+    let ast = Value::list(vec![Value::Symbol("throw".to_string()), Value::Integer(42)]);
     compile_expr_in_function(&mut module, &ast, "test_throw");
 
     // (try (throw 42) (catch e (error-value e)))
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("try".to_string()),
-        Value::List(vec![Value::Symbol("throw".to_string()), Value::Integer(42)]),
-        Value::List(vec![
+        Value::list(vec![Value::Symbol("throw".to_string()), Value::Integer(42)]),
+        Value::list(vec![
             Value::Symbol("catch".to_string()),
             Value::Symbol("e".to_string()),
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("error-value".to_string()),
                 Value::Symbol("e".to_string()),
             ]),
@@ -720,10 +720,10 @@ fn test_codegen_try_throw() {
 
     // (try 7 (catch e :never)) — no-throw path
     let mut module = create_jit_module();
-    let ast = Value::List(vec![
+    let ast = Value::list(vec![
         Value::Symbol("try".to_string()),
         Value::Integer(7),
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("catch".to_string()),
             Value::Symbol("e".to_string()),
             Value::Keyword("never".to_string()),
@@ -733,7 +733,7 @@ fn test_codegen_try_throw() {
 
     // (error? x)
     let mut module = create_jit_module();
-    let ast = Value::List(vec![Value::Symbol("error?".to_string()), Value::Nil]);
+    let ast = Value::list(vec![Value::Symbol("error?".to_string()), Value::Nil]);
     compile_expr_in_function(&mut module, &ast, "test_error_p");
 }
 

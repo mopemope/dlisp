@@ -41,7 +41,7 @@ async fn test_match_map_pattern_parity() {
             }
             env.borrow_mut().set(name.into(), function);
             let expected = parse(expected).unwrap().remove(0);
-            let call = Value::List(vec![Value::Symbol(name.into())]);
+            let call = Value::list(vec![Value::Symbol(name.into())]);
             let result = interpreter.eval(call, &mut env).await.unwrap();
             assert_eq!(result, expected, "{name}, compiled={compiled}");
         }
@@ -62,7 +62,7 @@ async fn test_match_map_pattern_parity() {
         let result = interpreter.eval(call, &mut env).await.unwrap();
         assert_eq!(
             result,
-            Value::Vector(vec![Value::Integer(42), Value::Integer(43)]),
+            Value::vector(vec![Value::Integer(42), Value::Integer(43)]),
             "compiled={compiled}",
         );
     }

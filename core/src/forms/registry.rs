@@ -439,6 +439,24 @@ impl SpecialForm for ApplyForm {
     }
 }
 
+/// Special form: `(txn-apply f arg... arglist)` calls `f` with args plus the spread final list/vector.
+pub struct TransactionApplyForm;
+impl SpecialForm for TransactionApplyForm {
+    fn call<'a>(
+        &self,
+        interpreter: &'a mut Interpreter,
+        args: &'a [Value],
+        env: &'a mut Rc<RefCell<Environment>>,
+    ) -> LocalBoxFuture<'a, Result<Option<Value>, EvalFailure>> {
+        Box::pin(crate::forms::apply::apply_scoped(
+            interpreter,
+            args,
+            env,
+            true,
+        ))
+    }
+}
+
 /// Special form: `(while test body...)` loops until `test` is false.
 pub struct WhileForm;
 impl SpecialForm for WhileForm {
@@ -665,6 +683,7 @@ pub fn standard_registry() -> FormRegistry {
     reg.register("map-vals", MapValsForm);
     reg.register("eval", EvalForm);
     reg.register("apply", ApplyForm);
+    reg.register("txn-apply", TransactionApplyForm);
     reg.register("while", WhileForm);
     reg.register("loop", LoopForm);
     reg.register("recur", RecurForm);

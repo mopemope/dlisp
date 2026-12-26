@@ -41,7 +41,7 @@ async fn test_let_destructure_with_rest() {
     let res = eval_str("(let (((x &rest ys) '(10 20 30))) ys)", &mut i, &mut e).await;
     assert_eq!(
         res.unwrap(),
-        Value::List(vec![Value::Integer(20), Value::Integer(30)])
+        Value::list(vec![Value::Integer(20), Value::Integer(30)])
     );
 }
 
@@ -132,9 +132,9 @@ async fn test_let_star_destructure_with_rest() {
     .await;
     assert_eq!(
         res.unwrap(),
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(1),
-            Value::List(vec![
+            Value::list(vec![
                 Value::Integer(2),
                 Value::Integer(3),
                 Value::Integer(4)

@@ -24,24 +24,13 @@ pub unsafe extern "C" fn dlisp_make_map() -> *mut DlispValue {
         *map_data = MapData {
             len: 0,
             cap: 8,
-            elements: allocate_entries(8),
+            elements: crate::pages::Pages::new(),
         };
         *map_val = DlispValue {
             type_: ValueType::Map,
             payload: ValuePayload { map_val: map_data },
         };
         map_val
-    }
-}
-
-unsafe fn allocate_entries(cap: usize) -> *mut Option<Entry> {
-    unsafe {
-        let entries =
-            dlisp_gc_malloc(cap * std::mem::size_of::<Option<Entry>>()).cast::<Option<Entry>>();
-        for i in 0..cap {
-            std::ptr::write(entries.add(i), None);
-        }
-        entries
     }
 }
 
@@ -78,11 +67,11 @@ unsafe fn key_hash(val: *mut DlispValue, depth: usize) -> u64 {
                 let data = (*val).payload.vector_val;
                 if !data.is_null() {
                     for i in 0..(*data).len {
-                        key_hash(*(*data).data.add(i), next).hash(&mut hasher);
+                        key_hash((*data).data.get(i), next).hash(&mut hasher);
                     }
                 }
             }
-            ValueType::Map => {
+            ValueType::Map | ValueType::Set => {
                 let data = (*val).payload.map_val;
                 // Sum entry hashes so equal maps hash alike regardless of insertion order.
                 let mut hash = 0u64;
@@ -95,7 +84,9 @@ unsafe fn key_hash(val: *mut DlispValue, depth: usize) -> u64 {
                 hash.hash(&mut hasher);
             }
             ValueType::Error => key_hash((*val).opaque_ptr().cast(), next).hash(&mut hasher),
-            ValueType::Atom | ValueType::Channel => (*val).opaque_ptr().hash(&mut hasher),
+            ValueType::Ref | ValueType::Atom | ValueType::Channel => {
+                (*val).opaque_ptr().hash(&mut hasher)
+            }
             ValueType::Closure => (*(*val).payload.closure_val).key().hash(&mut hasher),
             ValueType::NativePtr => val.hash(&mut hasher),
             ValueType::Nil => {}
@@ -104,27 +95,28 @@ unsafe fn key_hash(val: *mut DlispValue, depth: usize) -> u64 {
     }
 }
 
-pub(crate) unsafe fn map_entries(data: *const MapData) -> impl Iterator<Item = Entry> {
+/// # Safety
+/// Keep the map alive for the lifetime of the iterator.
+pub unsafe fn map_entries(data: *const MapData) -> impl Iterator<Item = Entry> {
     let cap = if data.is_null() {
         0
     } else {
         unsafe { (*data).cap }
     };
-    (0..cap).filter_map(move |index| unsafe { *(*data).elements.add(index) })
+    (0..cap).filter_map(move |index| unsafe { (*data).elements.get(index) })
 }
 
 // Maps keep at least half their slots empty, so a probe always finds a slot.
-unsafe fn entry_slot(data: *const MapData, key: *mut DlispValue) -> *mut Option<Entry> {
+unsafe fn entry_slot(data: *const MapData, key: *mut DlispValue) -> usize {
     unsafe {
         let cap = (*data).cap;
         let mut index = key_hash(key, KEY_HASH_DEPTH) as usize % cap;
         loop {
-            let slot = (*data).elements.add(index);
-            match *slot {
+            match (*data).elements.get(index) {
                 Some((existing, _)) if !values_eq(existing, key, true) => {
                     index = (index + 1) % cap;
                 }
-                _ => return slot,
+                _ => return index,
             }
         }
     }
@@ -137,27 +129,33 @@ pub(crate) unsafe fn map_lookup(
     if data.is_null() || unsafe { (*data).len == 0 } {
         return None;
     }
-    unsafe { (*entry_slot(data, key)).map(|(_, value)| value) }
+    unsafe {
+        (*data)
+            .elements
+            .get(entry_slot(data, key))
+            .map(|(_, value)| value)
+    }
 }
 
 // Only called on a fresh, unpublished map. Shared maps are never mutated.
 pub(crate) unsafe fn insert(data: *mut MapData, key: *mut DlispValue, value: *mut DlispValue) {
     unsafe {
         let mut slot = entry_slot(data, key);
-        if (*slot).is_none() {
+        if (*data).elements.get(slot).is_none() {
             if (*data).len == (*data).cap / 2 {
-                let old = std::ptr::read(data);
+                let old = *data;
                 let cap = old.cap * 2;
-                (*data).elements = allocate_entries(cap);
+                (*data).elements = crate::pages::Pages::new();
                 (*data).cap = cap;
                 for (old_key, old_value) in map_entries(&old) {
-                    *entry_slot(data, old_key) = Some((old_key, old_value));
+                    let index = entry_slot(data, old_key);
+                    (*data).elements.set(index, Some((old_key, old_value)));
                 }
                 slot = entry_slot(data, key);
             }
             (*data).len += 1;
         }
-        *slot = Some((key, value));
+        (*data).elements.set(slot, Some((key, value)));
     }
 }
 
@@ -179,13 +177,7 @@ pub unsafe extern "C" fn dlisp_map_assoc(
         let result = dlisp_make_map();
         let data = (*result).payload.map_val;
         if !old.is_null() {
-            let cap = (*old).cap;
-            if cap != (*data).cap {
-                (*data).elements = allocate_entries(cap);
-                (*data).cap = cap;
-            }
-            std::ptr::copy_nonoverlapping((*old).elements, (*data).elements, cap);
-            (*data).len = (*old).len;
+            *data = *old;
         }
         insert(data, key, val);
         result
@@ -264,13 +256,34 @@ pub unsafe extern "C" fn dlisp_contains(args: *mut DlispValue) -> *mut DlispValu
             return raise_message("contains? requires 2 arguments");
         };
         let present = match collection.as_ref().map(|value| value.type_) {
-            Some(ValueType::Map) => map_lookup((*collection).payload.map_val, key).is_some(),
+            Some(ValueType::Map | ValueType::Set) => {
+                map_lookup((*collection).payload.map_val, key).is_some()
+            }
             Some(ValueType::Vector) if !key.is_null() && (*key).type_ == ValueType::Int => {
                 vector_element(collection, (*key).payload.int_val).is_some()
             }
             _ => false,
         };
         dlisp_make_bool(present)
+    }
+}
+
+// Reinsert the rest of the probe cluster to keep lookups valid after deletion.
+pub(crate) unsafe fn remove(data: *mut MapData, key: *mut DlispValue) {
+    unsafe {
+        let mut slot = entry_slot(data, key);
+        if (*data).elements.get(slot).is_none() {
+            return;
+        }
+        (*data).elements.set(slot, None);
+        (*data).len -= 1;
+        slot = (slot + 1) % (*data).cap;
+        while let Some((k, v)) = (*data).elements.get(slot) {
+            (*data).elements.set(slot, None);
+            (*data).len -= 1;
+            insert(data, k, v);
+            slot = (slot + 1) % (*data).cap;
+        }
     }
 }
 
@@ -288,19 +301,11 @@ pub unsafe extern "C" fn dlisp_dissoc(args: *mut DlispValue) -> *mut DlispValue 
 
         let result = dlisp_make_map();
         let data = (*result).payload.map_val;
-        for (key, value) in map_entries((*map).payload.map_val) {
-            let mut remaining = keys;
-            let mut remove = false;
-            while let Some((requested, rest)) = list_cell(remaining) {
-                if values_eq(key, requested, true) {
-                    remove = true;
-                    break;
-                }
-                remaining = rest;
-            }
-            if !remove {
-                insert(data, key, value);
-            }
+        *data = *(*map).payload.map_val;
+        let mut remaining = keys;
+        while let Some((requested, rest)) = list_cell(remaining) {
+            remove(data, requested);
+            remaining = rest;
         }
         result
     }
@@ -432,6 +437,29 @@ unsafe fn transform_map(
         }
         // Keep the original keys and values traced across allocating callbacks.
         std::hint::black_box(map);
+        result
+    }
+}
+
+pub(crate) unsafe fn update_set(
+    base: *mut DlispValue,
+    items: &[*mut DlispValue],
+    delete: bool,
+) -> *mut DlispValue {
+    unsafe {
+        let result = dlisp_make_map();
+        (*result).type_ = ValueType::Set;
+        let data = (*result).payload.map_val;
+        if !base.is_null() {
+            *data = *(*base).payload.map_val;
+        }
+        for &key in items {
+            if delete {
+                remove(data, key)
+            } else {
+                insert(data, key, key)
+            }
+        }
         result
     }
 }

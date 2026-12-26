@@ -12,7 +12,7 @@ pub fn hash_map(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>
     for chunk in args.chunks(2) {
         m.insert(chunk[0].clone().into_data(), chunk[1].clone());
     }
-    Box::pin(future::ready(Ok(Value::Map(m))))
+    Box::pin(future::ready(Ok(Value::Map(m.into()))))
 }
 
 pub fn get(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
@@ -24,6 +24,13 @@ pub fn get(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     let default = args.get(2).unwrap_or(&Value::Nil);
     let view = args[0].map_view();
     let result = match view.as_ref() {
+        Value::Set(xs) => {
+            if xs.contains(args[1].data_key().as_ref()) {
+                &args[1]
+            } else {
+                default
+            }
+        }
         Value::Map(map) => map.get(args[1].data_key().as_ref()).unwrap_or(default),
         Value::Vector(items) => match args[1] {
             Value::Integer(index) => usize::try_from(index)
@@ -58,7 +65,7 @@ pub fn assoc(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
             for chunk in args[1..].chunks(2) {
                 new_m.insert(chunk[0].clone().into_data(), chunk[1].clone());
             }
-            Box::pin(future::ready(Ok(Value::Map(new_m))))
+            Box::pin(future::ready(Ok(Value::Map(new_m.into()))))
         }
         _ => Box::pin(future::ready(Err(
             "assoc first arg must be a map or nil".to_string()
@@ -92,9 +99,9 @@ pub fn keys(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     match args[0].map_view().as_ref() {
         Value::Map(m) => {
             let keys: Vec<Value> = m.keys().cloned().collect();
-            Box::pin(future::ready(Ok(Value::List(keys))))
+            Box::pin(future::ready(Ok(Value::List(keys.into()))))
         }
-        Value::Nil => Box::pin(future::ready(Ok(Value::List(vec![])))),
+        Value::Nil => Box::pin(future::ready(Ok(Value::list(vec![])))),
         _ => Box::pin(future::ready(Err(
             "keys requires a map argument".to_string()
         ))),
@@ -108,9 +115,9 @@ pub fn vals(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     match args[0].map_view().as_ref() {
         Value::Map(m) => {
             let vals: Vec<Value> = m.values().cloned().collect();
-            Box::pin(future::ready(Ok(Value::List(vals))))
+            Box::pin(future::ready(Ok(Value::List(vals.into()))))
         }
-        Value::Nil => Box::pin(future::ready(Ok(Value::List(vec![])))),
+        Value::Nil => Box::pin(future::ready(Ok(Value::list(vec![])))),
         _ => Box::pin(future::ready(Err(
             "vals requires a map argument".to_string()
         ))),
@@ -124,6 +131,9 @@ pub fn contains_q(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, Strin
         )));
     }
     match args[0].map_view().as_ref() {
+        Value::Set(xs) => Box::pin(future::ready(Ok(Value::Bool(
+            xs.contains(args[1].data_key().as_ref()),
+        )))),
         Value::Map(m) => Box::pin(future::ready(Ok(Value::Bool(
             m.contains_key(args[1].data_key().as_ref()),
         )))),
@@ -157,7 +167,7 @@ pub fn merge(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
             }
         }
     }
-    Box::pin(future::ready(Ok(Value::Map(m))))
+    Box::pin(future::ready(Ok(Value::Map(m.into()))))
 }
 
 pub fn select_keys(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
@@ -180,7 +190,7 @@ pub fn select_keys(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, Stri
 
     let keys = match &args[1] {
         Value::List(l) | Value::Vector(l) => l,
-        Value::Nil => return Box::pin(future::ready(Ok(Value::Map(HashMap::new())))),
+        Value::Nil => return Box::pin(future::ready(Ok(Value::Map(HashMap::new().into())))),
         _ => {
             return Box::pin(future::ready(Err(
                 "select-keys second argument must be a list, vector or nil".to_string(),
@@ -196,7 +206,7 @@ pub fn select_keys(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, Stri
         }
     }
 
-    Box::pin(future::ready(Ok(Value::Map(new_m))))
+    Box::pin(future::ready(Ok(Value::Map(new_m.into()))))
 }
 
 #[cfg(test)]
@@ -212,7 +222,7 @@ mod tests {
         for (k, v) in pairs {
             m.insert(k, v);
         }
-        Value::Map(m)
+        Value::Map(m.into())
     }
 
     #[test]
@@ -248,9 +258,9 @@ mod tests {
 
         assert_eq!(
             run(merge(&[Value::Nil, Value::Nil])).unwrap(),
-            Value::Map(HashMap::new())
+            Value::Map(HashMap::new().into())
         );
-        assert_eq!(run(merge(&[])).unwrap(), Value::Map(HashMap::new()));
+        assert_eq!(run(merge(&[])).unwrap(), Value::Map(HashMap::new().into()));
     }
 
     #[test]
@@ -266,7 +276,7 @@ mod tests {
             (Value::Keyword("b".to_string()), Value::Integer(2)),
             (Value::Keyword("c".to_string()), Value::Integer(3)),
         ]);
-        let keys = Value::List(vec![
+        let keys = Value::list(vec![
             Value::Keyword("a".to_string()),
             Value::Keyword("c".to_string()),
         ]);
@@ -291,7 +301,7 @@ mod tests {
     #[test]
     fn test_select_keys_missing_keys() {
         let m1 = make_map(vec![(Value::Keyword("a".to_string()), Value::Integer(1))]);
-        let keys = Value::List(vec![
+        let keys = Value::list(vec![
             Value::Keyword("a".to_string()),
             Value::Keyword("x".to_string()),
         ]);
@@ -310,19 +320,19 @@ mod tests {
 
     #[test]
     fn test_select_keys_nil_args() {
-        let keys = Value::List(vec![Value::Keyword("a".to_string())]);
+        let keys = Value::list(vec![Value::Keyword("a".to_string())]);
         assert_eq!(run(select_keys(&[Value::Nil, keys])).unwrap(), Value::Nil);
 
         let m1 = make_map(vec![(Value::Keyword("a".to_string()), Value::Integer(1))]);
         assert_eq!(
             run(select_keys(&[m1, Value::Nil])).unwrap(),
-            Value::Map(HashMap::new())
+            Value::Map(HashMap::new().into())
         );
     }
 
     #[test]
     fn test_select_keys_wrong_args() {
-        assert!(run(select_keys(&[Value::Integer(42), Value::List(vec![])])).is_err());
+        assert!(run(select_keys(&[Value::Integer(42), Value::list(vec![])])).is_err());
         let m1 = make_map(vec![]);
         assert!(run(select_keys(&[m1, Value::Integer(42)])).is_err());
     }

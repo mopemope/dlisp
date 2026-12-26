@@ -43,7 +43,7 @@ async fn eval_path_probe(compiled: bool, argument: i64) -> Value {
     }
     interpreter
         .eval(
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("path-probe".to_string()),
                 Value::Integer(argument),
             ]),
@@ -216,7 +216,7 @@ async fn test_collection_lookup_interpreter_and_jit_paths() {
             .unwrap();
         assert_eq!(
             result,
-            Value::Vector(vec![
+            Value::vector(vec![
                 Value::Integer(99),
                 Value::Integer(99),
                 Value::Integer(99),
@@ -232,7 +232,7 @@ async fn test_collection_lookup_interpreter_and_jit_paths() {
                 Value::String("vector".into()),
                 Value::String("map-key".into()),
                 Value::String("map-value".into()),
-                Value::Vector(vec![
+                Value::vector(vec![
                     Value::String("nth: index cannot be negative".into()),
                     Value::Integer(0),
                 ]),
@@ -248,7 +248,7 @@ async fn test_collection_lookup_interpreter_and_jit_paths() {
         let result = interpreter.eval(form, &mut env).await.unwrap();
         assert_eq!(
             result,
-            Value::Vector(vec![
+            Value::vector(vec![
                 Value::String("nth: index cannot be negative".into()),
                 Value::Integer(1),
             ])
@@ -265,7 +265,7 @@ async fn test_jit_higher_order_supports_vectors() {
              (f (vector 1 2 3))"
         )
         .await,
-        Value::Vector(vec![
+        Value::vector(vec![
             Value::Integer(2),
             Value::Integer(3),
             Value::Integer(4)
@@ -279,7 +279,7 @@ async fn test_jit_higher_order_supports_vectors() {
              (f (vector 0 1 2))"
         )
         .await,
-        Value::Vector(vec![Value::Integer(1), Value::Integer(2)])
+        Value::vector(vec![Value::Integer(1), Value::Integer(2)])
     );
 
     // reduce folds over vectors
@@ -302,7 +302,7 @@ async fn test_jit_vector_literal_construction() {
              (f)"
         )
         .await,
-        Value::Vector(vec![
+        Value::vector(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3)
@@ -486,7 +486,7 @@ async fn test_dolist_input_type_checks_match_interpreter() {
             let form = parse(&source).unwrap().remove(0);
             assert_eq!(
                 interpreter.eval(form, &mut env).await.unwrap(),
-                Value::Vector(vec![result, Value::Integer(1), Value::Integer(total)]),
+                Value::vector(vec![result, Value::Integer(1), Value::Integer(total)]),
                 "compiled={compiled}, input={input}"
             );
         }
@@ -628,7 +628,7 @@ async fn test_jit_match_semantics() {
                 (list (f 42) (f [3 4]) (f 5) (f :zz))"#
         )
         .await,
-        Value::List(vec![
+        Value::list(vec![
             Value::Keyword("answer".to_string()),
             Value::Integer(7),
             Value::Keyword("pos".to_string()),
@@ -645,8 +645,8 @@ async fn test_jit_match_semantics() {
                 (list (tail-of [1 2 3]) (point-y {:x 9 :y 4}))"#
         )
         .await,
-        Value::List(vec![
-            Value::Vector(vec![Value::Integer(2), Value::Integer(3)]),
+        Value::list(vec![
+            Value::vector(vec![Value::Integer(2), Value::Integer(3)]),
             Value::Integer(4),
         ])
     );
@@ -839,7 +839,7 @@ async fn test_jit_try_catch_inside_lambda() {
                (map (lambda (y) (try (f y) (catch e :caught))) '(1 2))"#
         )
         .await,
-        Value::List(vec![Value::Integer(2), Value::Integer(3)])
+        Value::list(vec![Value::Integer(2), Value::Integer(3)])
     );
 
     // The lambda-captured try still catches.
@@ -989,7 +989,7 @@ async fn test_jit_hof_throw_paths_match_interpreter() {
         env.borrow_mut().set("catcher".to_string(), function);
         let result = interpreter
             .eval(
-                Value::List(vec![Value::Symbol("catcher".to_string())]),
+                Value::list(vec![Value::Symbol("catcher".to_string())]),
                 &mut env,
             )
             .await
@@ -1093,7 +1093,7 @@ async fn test_closure_map_return_runs_side_effects_once() {
     .await;
     assert_eq!(
         result,
-        Value::Vector(vec![Value::Integer(1), Value::Integer(17)])
+        Value::vector(vec![Value::Integer(1), Value::Integer(17)])
     );
 }
 
@@ -1113,7 +1113,7 @@ async fn test_local_call_returning_closure_runs_side_effects_once() {
         );
         assert_eq!(
             eval_code(&code).await,
-            Value::Vector(vec![Value::Integer(1), Value::Integer(7)]),
+            Value::vector(vec![Value::Integer(1), Value::Integer(7)]),
             "{body}"
         );
     }
@@ -1333,7 +1333,7 @@ async fn test_distinct_named_closure_factories_remain_distinct_map_keys() {
     .await;
     assert_eq!(
         result,
-        Value::Vector(vec![Value::Keyword("first".into()), Value::Bool(false)])
+        Value::vector(vec![Value::Keyword("first".into()), Value::Bool(false)])
     );
 }
 
@@ -1712,7 +1712,7 @@ async fn assert_record_pipeline(format: &str, source: &str, expected: &str) {
             *jit_code = None;
             env.borrow_mut().set("pipeline".into(), function);
         }
-        let call = Value::List(vec![
+        let call = Value::list(vec![
             Value::Symbol("pipeline".into()),
             Value::String(path.to_str().unwrap().to_owned()),
         ]);
