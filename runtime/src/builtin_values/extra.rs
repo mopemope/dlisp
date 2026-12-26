@@ -119,20 +119,6 @@ unsafe fn number(v: Ptr) -> Option<f64> {
     }
 }
 
-unsafe fn compare(a: Ptr, b: Ptr) -> Option<std::cmp::Ordering> {
-    unsafe {
-        if (*a).type_ == Int && (*b).type_ == Int {
-            Some((*a).payload.int_val.cmp(&(*b).payload.int_val))
-        } else {
-            Some(
-                number(a)?
-                    .partial_cmp(&number(b)?)
-                    .unwrap_or(std::cmp::Ordering::Equal),
-            )
-        }
-    }
-}
-
 unsafe fn sorted(coll: Ptr) -> Ptr {
     unsafe {
         if (*coll).type_ == Nil {
@@ -248,15 +234,13 @@ pub(super) unsafe fn dispatch(name: &str, args: &[Ptr]) -> Ptr {
             ("min" | "max", [first, rest @ ..]) => {
                 let mut result = *first;
                 for &x in rest {
-                    let Some(order) = compare(x, result) else {
+                    let Some((candidate, current)) = crate::cmp::numbers(x, result) else {
                         return raise_message(&format!("Arguments to {name} must be numbers"));
                     };
-                    if if name == "max" {
-                        order.is_gt()
-                    } else {
-                        order.is_lt()
-                    } {
-                        result = x
+                    if (name == "max" && candidate > current)
+                        || (name == "min" && candidate < current)
+                    {
+                        result = x;
                     }
                 }
                 result

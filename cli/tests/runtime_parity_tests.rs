@@ -3775,6 +3775,27 @@ fn builtin_callbacks_preserve_local_shadowing_and_sort_order() {
 }
 
 #[test]
+fn numeric_comparisons_preserve_distinct_values_on_all_paths() {
+    run_case_in_modes(
+        r#"(let ((i 9007199254740993) (f 9007199254740992.0))
+             (print [(> i f) (< f i) (<= i f) (>= f i) (= i f) (/= f i)])
+             (print [(apply min [i f]) (max f i) (= [i] [f])]))
+           (print [(< 9223372036854775807 9223372036854775808.0)
+                   (= 0 0.0000000000000001) (= 0.0 0.0000000000000001)])
+           (let ((nan (pow -1.0 0.5)) (inf (pow 2.0 1024)))
+             (print [(= inf inf) (< 1 inf) (> nan 0) (<= 0 nan) (= nan nan)]))"#,
+        concat!(
+            "[true true false false false true]\n",
+            "[9007199254740992 9007199254740993 false]\n",
+            "[true false false]\n",
+            "[true true false false false]\n",
+        ),
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
 fn direct_builtin_calls_preserve_results_bindings_and_errors() {
     run_case_in_modes(
         r#"(print [(abs -3) (pow 2 10) (min 5 2 3) (max -4 -1) (sort [3 1 2])])

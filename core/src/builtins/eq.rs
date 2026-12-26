@@ -1,4 +1,5 @@
 use crate::ast::Value;
+use dlisp_runtime::cmp::Number;
 
 pub fn eq(args: &[Value]) -> futures::future::LocalBoxFuture<'static, Result<Value, String>> {
     let args = args.to_vec();
@@ -14,9 +15,10 @@ pub fn eq(args: &[Value]) -> futures::future::LocalBoxFuture<'static, Result<Val
 pub(super) fn is_equal(a: &Value, b: &Value) -> bool {
     match (a.map_view().as_ref(), b.map_view().as_ref()) {
         (Value::Integer(a), Value::Integer(b)) => a == b,
-        (Value::Float(a), Value::Float(b)) => (a - b).abs() < f64::EPSILON,
-        (Value::Integer(a), Value::Float(b)) => (*a as f64 - *b).abs() < f64::EPSILON,
-        (Value::Float(a), Value::Integer(b)) => (*a - *b as f64).abs() < f64::EPSILON,
+        (Value::Float(a), Value::Float(b)) => a == b,
+        (Value::Integer(i), Value::Float(f)) | (Value::Float(f), Value::Integer(i)) => {
+            Number::Integer(*i) == Number::Float(*f)
+        }
         (Value::List(a), Value::List(b)) => {
             if a.len() != b.len() {
                 return false;
