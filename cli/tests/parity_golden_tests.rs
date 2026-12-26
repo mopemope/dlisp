@@ -28,6 +28,7 @@ const GOLDEN_EXAMPLES: &[&str] = &[
     "higher_order_aot_test.lisp",
     "json_lines.lisp",
     "stream_json_lines.lisp",
+    "stream_delimited.lisp",
     "keyword_aot_test.lisp",
     "loop_recur.lisp",
     "macros.lisp",
@@ -289,6 +290,13 @@ fn examples_match_interpreter_and_aot_output() {
             assert_eq!(
                 compiled.stdout,
                 "[\"report\",\"csv\",\"run=42\"]\n[\"notes\",null,\"todo\"]\n"
+            );
+        }
+        if name == "stream_delimited.lisp" {
+            assert_eq!(compiled.code, 0);
+            assert_eq!(
+                compiled.stdout,
+                "dlisp stream_delimited.lisp csv|tsv input output\n"
             );
         }
         if name == "stream_json_lines.lisp" {

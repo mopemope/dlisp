@@ -232,6 +232,54 @@ pub fn compile_builtin<M: Module>(
             list,
             ctx.builtins.funcs.dlisp_generate_json_lines,
         ),
+        "reduce-csv" => compile_ternary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_reduce_csv,
+        ),
+        "map-csv" => compile_ternary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_map_csv,
+        ),
+        "filter-csv" => compile_ternary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_filter_csv,
+        ),
+        "generate-csv" => compile_ternary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_generate_csv,
+        ),
+        "reduce-tsv" => compile_ternary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_reduce_tsv,
+        ),
+        "map-tsv" => compile_ternary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_map_tsv,
+        ),
+        "filter-tsv" => compile_ternary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_filter_tsv,
+        ),
+        "generate-tsv" => compile_ternary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_generate_tsv,
+        ),
         "some" => {
             compile_binary_builtin_with_throw_escape(ctx, op, list, ctx.builtins.funcs.dlisp_some)
         }

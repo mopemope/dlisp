@@ -113,6 +113,14 @@ pub struct BuiltinDefinitions {
     pub dlisp_map_json_lines: FuncId,
     pub dlisp_filter_json_lines: FuncId,
     pub dlisp_generate_json_lines: FuncId,
+    pub dlisp_reduce_csv: FuncId,
+    pub dlisp_map_csv: FuncId,
+    pub dlisp_filter_csv: FuncId,
+    pub dlisp_generate_csv: FuncId,
+    pub dlisp_reduce_tsv: FuncId,
+    pub dlisp_map_tsv: FuncId,
+    pub dlisp_filter_tsv: FuncId,
+    pub dlisp_generate_tsv: FuncId,
     // Phase 2 additions
     pub dlisp_div: FuncId,
     pub dlisp_mod: FuncId,
@@ -563,6 +571,30 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
             Linkage::Import,
             &hof_ternary_sig,
         )
+        .map_err(|e| e.to_string())?;
+    let dlisp_reduce_csv = module
+        .declare_function("dlisp_reduce_csv", Linkage::Import, &hof_ternary_sig)
+        .map_err(|e| e.to_string())?;
+    let dlisp_map_csv = module
+        .declare_function("dlisp_map_csv", Linkage::Import, &hof_ternary_sig)
+        .map_err(|e| e.to_string())?;
+    let dlisp_filter_csv = module
+        .declare_function("dlisp_filter_csv", Linkage::Import, &hof_ternary_sig)
+        .map_err(|e| e.to_string())?;
+    let dlisp_generate_csv = module
+        .declare_function("dlisp_generate_csv", Linkage::Import, &hof_ternary_sig)
+        .map_err(|e| e.to_string())?;
+    let dlisp_reduce_tsv = module
+        .declare_function("dlisp_reduce_tsv", Linkage::Import, &hof_ternary_sig)
+        .map_err(|e| e.to_string())?;
+    let dlisp_map_tsv = module
+        .declare_function("dlisp_map_tsv", Linkage::Import, &hof_ternary_sig)
+        .map_err(|e| e.to_string())?;
+    let dlisp_filter_tsv = module
+        .declare_function("dlisp_filter_tsv", Linkage::Import, &hof_ternary_sig)
+        .map_err(|e| e.to_string())?;
+    let dlisp_generate_tsv = module
+        .declare_function("dlisp_generate_tsv", Linkage::Import, &hof_ternary_sig)
         .map_err(|e| e.to_string())?;
 
     // dlisp_add(DlispValue*, DlispValue*) -> DlispValue*
@@ -1216,6 +1248,14 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_map_json_lines,
         dlisp_filter_json_lines,
         dlisp_generate_json_lines,
+        dlisp_reduce_csv,
+        dlisp_map_csv,
+        dlisp_filter_csv,
+        dlisp_generate_csv,
+        dlisp_reduce_tsv,
+        dlisp_map_tsv,
+        dlisp_filter_tsv,
+        dlisp_generate_tsv,
         // Compiled list helpers (unary reuse car_sig, binary reuse mul_sig)
         dlisp_append: append_id,
         dlisp_reverse: reverse_id,
