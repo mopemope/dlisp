@@ -96,10 +96,10 @@ class DeviceCacheTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "not rejected"):
             power_loss.complete(lines, "false-create", "jit")
         evidence = ["JIT main: compiled", "write-file error: untrusted storage"]
-        for count in (1, 2, 3):
+        for count in (1, 2, 3, 4):
             with self.assertRaisesRegex(RuntimeError, "not rejected"):
                 power_loss.complete(evidence * count + ["REJECTED"], "false-create", "jit")
-        self.assertTrue(power_loss.complete(evidence * 4 + ["REJECTED"], "false-create", "jit"))
+        self.assertTrue(power_loss.complete(evidence * 5 + ["REJECTED"], "false-create", "jit"))
 
     def test_rejects_missing_flush_and_ineffective_negative_control(self):
         write = self.write(0, self.marker)

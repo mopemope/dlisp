@@ -99,6 +99,10 @@ case "$PHASE" in
     export DLISP_TRUSTED_WRITE_REGISTRY=/pending.json
     "$@"
     check_loss
+    # An offline controller must not leave an overdue approval usable.
+    export DLISP_TRUSTED_WRITE_REGISTRY=/overdue.json
+    "$@"
+    check_loss
     echo REJECTED
     ;;
   recover)

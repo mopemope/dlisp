@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
+<title>電源断試験の履歴 · dlisp</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6f8;color:#182e40;font:15px/1.6 system-ui,"Noto Sans JP",sans-serif}
+main{max-width:1110px;margin:auto;padding:40px 5vw 64px}
+header,section,footer{margin-bottom:24px}
+.mast,.line,summary,.strip,.stats{display:flex;align-items:center;gap:12px}
+.mast{font-weight:750;letter-spacing:.12em;font-size:13px;color:#146558}
+.mast:before{content:"";width:32px;height:22px;background:currentColor;clip-path:polygon(0 50%,25% 50%,40% 0,60% 80%,72% 50%,100% 50%,100% 63%,78% 63%,58% 100%,40% 24%,31% 63%,0 63%)}
+h1{font-size:clamp(25px,4vw,36px);letter-spacing:.03em;margin:10px 0 6px}
+h2{font-size:17px;margin:0}
+.line{justify-content:space-between;flex-wrap:wrap}
+small,footer,.muted{font-size:13px;color:#52697c}
+code,time,.number{font-family:ui-monospace,monospace;overflow-wrap:anywhere}
+code{font-size:.91em}
+.ident{display:flex;gap:8px 25px;flex-wrap:wrap;color:#52697c}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.card,section{border:1px solid #dae2e8;border-radius:13px;background:white}
+.card{padding:16px 20px}
+.number{display:block;font-size:32px;line-height:1.2;margin-top:7px;letter-spacing:-.04em}
+.passed{--tone:#08705d;--tint:#dff5ec}
+.failed{--tone:#b43133;--tint:#ffebea}
+.skipped{--tone:#576c82;--tint:#eaf0f5}
+.incomplete{--tone:#92520a;--tint:#fff1d6}
+.dot:before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--tone);margin-right:8px}
+.panel{padding:20px 22px}
+.strip{height:34px;gap:3px;margin:18px 0 5px;overflow-x:auto}
+.strip a{flex:1 0 7px;height:100%;background:var(--tone);border-radius:3px}
+.strip a:hover,.strip a:focus{outline:3px solid #182e40;outline-offset:-3px}
+details{border-top:1px solid #e4eaf0;scroll-margin-top:10px}
+details:first-child{border:0}
+details:target,details[open]{background:#f7fbfc}
+summary{cursor:pointer;list-style:none;display:grid;grid-template-columns:90px 1.4fr 1fr 1.2fr 1fr 16px;padding:18px 22px}
+summary::-webkit-details-marker{display:none}
+summary:after{content:"＋";font-size:17px;color:#63798a}
+details[open] summary:after{content:"−"}
+.badge{justify-self:start;font-size:13px;font-weight:650;padding:3px 11px;border-radius:20px;color:var(--tone);background:var(--tint)}
+time{font-size:14px}
+.cells{display:flex;align-items:center;gap:3px}
+.cells i{width:12px;height:16px;background:var(--tone,#dce5ec);border-radius:2px}
+.cells i:not([class]){background:#dce5ec}
+.cells small{margin-left:5px}
+.body{padding:0 22px 22px;overflow-wrap:anywhere}
+.note{padding:10px 14px;background:var(--tint);color:var(--tone);border-radius:7px}
+table{border-collapse:collapse;width:100%;font-size:13px}
+td,th{text-align:left;padding:8px 12px;border-bottom:1px solid #dbe5eb}
+th{color:#52697c}
+.scroll{overflow:auto}
+td code{display:block;min-width:230px}
+@media(max-width:780px){
+ main{padding:24px 4vw}.stats{grid-template-columns:1fr 1fr}
+ summary{grid-template-columns:76px auto 18px;padding:14px;gap:8px}
+ summary:after{grid-column:3;grid-row:1}summary .cells{grid-column:2}
+ summary .muted{grid-column:2}.card,.body,.panel{padding:14px}
+}
+@media print{body{background:white}.strip,.cells,.badge{print-color-adjust:exact}}
+</style>
+<main>
+<header>
+<div class="mast">dlisp &nbsp; / &nbsp; POWER LAB</div>
+<div class="line"><h1>電源断試験の履歴</h1><small>作成時刻　$generated UTC</small></div>
+<div class="ident"><span>試験機　<code>$machine</code></span><span>ボリューム　<code>$volume</code></span></div>
+</header>
+<div class="stats">$stats</div>
+$timeline
+<div class="line"><h2>実行記録　$total 件</h2><small>新しい順・UTC　／　結果の詳細は各行を開いて確認できます</small></div>
+<section style="margin-top:12px">$entries</section>
+<footer>表示中の記録のみを集計しています。各行の 6 枠は新規作成、置換の順で、それぞれ JIT、AOT、リリース版 AOT を示します。薄い灰色の枠は未実行です。未完了には実行中と中断された試験が含まれます。</footer>
+</main>
+</html>
