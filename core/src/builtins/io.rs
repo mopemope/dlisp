@@ -190,6 +190,6 @@ pub fn list_dir(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>
             dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
             items.push(Value::String(file));
         }
-        Ok(Value::List(items))
+        Ok(Value::List(items.into()))
     })
 }

@@ -288,9 +288,9 @@ async fn http_server_compiles_and_serves_with_and_without_jit() {
         assert!(reply.starts_with("HTTP/1.1 200 "), "{compiled} {reply}");
 
         env.borrow_mut()
-            .set("items".into(), Value::Vector(vec![Value::Integer(1); 1024]));
+            .set("items".into(), Value::vector(vec![Value::Integer(1); 1024]));
         env.borrow_mut()
-            .set("batch".into(), Value::Vector(vec![Value::Integer(1); 256]));
+            .set("batch".into(), Value::vector(vec![Value::Integer(1); 256]));
         env.borrow_mut()
             .set("text".into(), Value::String("ab".repeat(1024)));
         let mut waits = vec![

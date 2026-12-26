@@ -18,13 +18,7 @@ pub fn car(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
         return Box::pin(async { Err("car requires exactly 1 argument".to_string()) });
     }
     let result = match &args[0] {
-        Value::List(l) => {
-            if l.is_empty() {
-                Value::Nil
-            } else {
-                l[0].clone()
-            }
-        }
+        Value::List(l) => l.first().cloned().unwrap_or(Value::Nil),
         Value::Nil => Value::Nil,
         _ => {
             return Box::pin(async { Err("car requires a list argument".to_string()) });
@@ -44,7 +38,11 @@ pub fn cdr(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
             if l.len() <= 1 {
                 Value::Nil
             } else {
-                Value::List(l[1..].to_vec())
+                {
+                    let mut rest = l.clone();
+                    rest.pop_front();
+                    Value::List(rest)
+                }
             }
         }
         Value::Nil => Value::Nil,
@@ -64,14 +62,14 @@ pub fn cons(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     let elem = args[0].clone();
     let result = match &args[1] {
         Value::List(l) => {
-            let mut new_list = vec![elem];
-            new_list.extend(l.iter().cloned());
+            let mut new_list = l.clone();
+            new_list.push_front(elem);
             Value::List(new_list)
         }
-        Value::Nil => Value::List(vec![elem]),
+        Value::Nil => Value::list(vec![elem]),
         _ => {
             // Cons pair: create a list of the two elements
-            Value::List(vec![elem, args[1].clone()])
+            Value::list(vec![elem, args[1].clone()])
         }
     };
     Box::pin(async move { Ok(result) })
@@ -96,7 +94,7 @@ pub fn append(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> 
                 _ => return Err("append requires lists or vectors".to_string()),
             }
         }
-        Ok(Value::List(result_list))
+        Ok(Value::List(result_list.into()))
     })
 }
 
@@ -152,8 +150,8 @@ pub fn sort(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
             )
         };
         match &args[0] {
-            Value::List(l) => Ok(Value::List(do_sort(l.clone())?)),
-            Value::Vector(v) => Ok(Value::Vector(do_sort(v.clone())?)),
+            Value::List(l) => Ok(Value::List(do_sort(l.to_vec())?.into())),
+            Value::Vector(v) => Ok(Value::Vector(do_sort(v.to_vec())?.into())),
             Value::Nil => Ok(Value::Nil),
             _ => Err("sort requires a list or vector".to_string()),
         }
@@ -186,14 +184,14 @@ pub fn butlast(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>>
             if l.is_empty() {
                 Value::Nil
             } else {
-                Value::List(l[..l.len() - 1].to_vec())
+                Value::List(l[..l.len() - 1].to_vec().into())
             }
         }
         Value::Vector(v) => {
             if v.is_empty() {
                 Value::Nil
             } else {
-                Value::Vector(v[..v.len() - 1].to_vec())
+                Value::Vector(v[..v.len() - 1].to_vec().into())
             }
         }
         Value::Nil => Value::Nil,
@@ -231,7 +229,7 @@ pub fn flatten(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>>
     }
     let mut out = Vec::new();
     let result = do_flatten(&args[0], &mut out, &mut Default::default());
-    Box::pin(async move { result.map(|_| Value::List(out)) })
+    Box::pin(async move { result.map(|_| Value::List(out.into())) })
 }
 
 /// (take n list)
@@ -254,11 +252,11 @@ pub fn take(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     let result = match &args[1] {
         Value::List(l) => {
             let take_len = l.len().min(n);
-            Value::List(l[..take_len].to_vec())
+            Value::List(l[..take_len].to_vec().into())
         }
         Value::Vector(v) => {
             let take_len = v.len().min(n);
-            Value::Vector(v[..take_len].to_vec())
+            Value::Vector(v[..take_len].to_vec().into())
         }
         Value::Nil => Value::Nil,
         _ => {
@@ -290,11 +288,11 @@ pub fn drop_fn(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>>
     let result = match &args[1] {
         Value::List(l) => {
             let drop_len = l.len().min(n);
-            Value::List(l[drop_len..].to_vec())
+            Value::List(l[drop_len..].to_vec().into())
         }
         Value::Vector(v) => {
             let drop_len = v.len().min(n);
-            Value::Vector(v[drop_len..].to_vec())
+            Value::Vector(v[drop_len..].to_vec().into())
         }
         Value::Nil => Value::Nil,
         _ => {
@@ -312,7 +310,7 @@ pub fn zip(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     let args = args.to_vec();
     Box::pin(async move {
         if args.is_empty() {
-            return Ok(Value::List(vec![]));
+            return Ok(Value::list(vec![]));
         }
 
         let mut all_lists = Vec::new();
@@ -320,7 +318,7 @@ pub fn zip(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
             match arg {
                 Value::List(l) => all_lists.push(l),
                 Value::Vector(v) => all_lists.push(v),
-                Value::Nil => all_lists.push(vec![]),
+                Value::Nil => all_lists.push(vec![].into()),
                 _ => return Err("zip requires all arguments to be lists or vectors".to_string()),
             }
         }
@@ -335,10 +333,10 @@ pub fn zip(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
                 dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
                 sublist.push(list[i].clone());
             }
-            result.push(Value::List(sublist));
+            result.push(Value::List(sublist.into()));
         }
 
-        Ok(Value::List(result))
+        Ok(Value::List(result.into()))
     })
 }
 
@@ -367,7 +365,7 @@ mod tests {
 
     #[test]
     fn test_car_basic() {
-        let list = Value::List(vec![
+        let list = Value::list(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
@@ -377,7 +375,7 @@ mod tests {
 
     #[test]
     fn test_car_empty() {
-        assert_eq!(run(car(&[Value::List(vec![])])).unwrap(), Value::Nil);
+        assert_eq!(run(car(&[Value::list(vec![])])).unwrap(), Value::Nil);
     }
 
     #[test]
@@ -387,20 +385,20 @@ mod tests {
 
     #[test]
     fn test_cdr_basic() {
-        let list = Value::List(vec![
+        let list = Value::list(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
         ]);
         assert_eq!(
             run(cdr(&[list])).unwrap(),
-            Value::List(vec![Value::Integer(2), Value::Integer(3)])
+            Value::list(vec![Value::Integer(2), Value::Integer(3)])
         );
     }
 
     #[test]
     fn test_cdr_single() {
-        let list = Value::List(vec![Value::Integer(1)]);
+        let list = Value::list(vec![Value::Integer(1)]);
         assert_eq!(run(cdr(&[list])).unwrap(), Value::Nil);
     }
 
@@ -411,10 +409,10 @@ mod tests {
 
     #[test]
     fn test_cons_to_list() {
-        let list = Value::List(vec![Value::Integer(2), Value::Integer(3)]);
+        let list = Value::list(vec![Value::Integer(2), Value::Integer(3)]);
         assert_eq!(
             run(cons(&[Value::Integer(1), list])).unwrap(),
-            Value::List(vec![
+            Value::list(vec![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3)
@@ -426,36 +424,36 @@ mod tests {
     fn test_cons_to_nil() {
         assert_eq!(
             run(cons(&[Value::Integer(1), Value::Nil])).unwrap(),
-            Value::List(vec![Value::Integer(1)])
+            Value::list(vec![Value::Integer(1)])
         );
     }
 
     #[test]
     fn test_append() {
-        let list1 = Value::List(vec![Value::Integer(1), Value::Integer(2)]);
-        let list2 = Value::List(vec![Value::Integer(3), Value::Integer(4)]);
+        let list1 = Value::list(vec![Value::Integer(1), Value::Integer(2)]);
+        let list2 = Value::list(vec![Value::Integer(3), Value::Integer(4)]);
         assert_eq!(
             run(append(&[list1, list2])).unwrap(),
-            Value::List(vec![
+            Value::list(vec![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3),
                 Value::Integer(4)
             ])
         );
-        assert_eq!(run(append(&[])).unwrap(), Value::List(vec![]));
+        assert_eq!(run(append(&[])).unwrap(), Value::list(vec![]));
     }
 
     #[test]
     fn test_reverse() {
-        let list = Value::List(vec![
+        let list = Value::list(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
         ]);
         assert_eq!(
             run(reverse(&[list])).unwrap(),
-            Value::List(vec![
+            Value::list(vec![
                 Value::Integer(3),
                 Value::Integer(2),
                 Value::Integer(1)
@@ -465,28 +463,28 @@ mod tests {
 
     #[test]
     fn test_sort() {
-        let list = Value::List(vec![
+        let list = Value::list(vec![
             Value::Integer(3),
             Value::Integer(1),
             Value::Integer(2),
         ]);
         assert_eq!(
             run(sort(&[list])).unwrap(),
-            Value::List(vec![
+            Value::list(vec![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3)
             ])
         );
 
-        let str_list = Value::List(vec![
+        let str_list = Value::list(vec![
             Value::String("c".to_string()),
             Value::String("a".to_string()),
             Value::String("b".to_string()),
         ]);
         assert_eq!(
             run(sort(&[str_list])).unwrap(),
-            Value::List(vec![
+            Value::list(vec![
                 Value::String("a".to_string()),
                 Value::String("b".to_string()),
                 Value::String("c".to_string())
@@ -496,46 +494,46 @@ mod tests {
 
     #[test]
     fn test_last_basic() {
-        let list = Value::List(vec![Value::Integer(1), Value::Integer(2)]);
+        let list = Value::list(vec![Value::Integer(1), Value::Integer(2)]);
         assert_eq!(run(last(&[list])).unwrap(), Value::Integer(2));
     }
 
     #[test]
     fn test_last_empty() {
-        assert_eq!(run(last(&[Value::List(vec![])])).unwrap(), Value::Nil);
+        assert_eq!(run(last(&[Value::list(vec![])])).unwrap(), Value::Nil);
         assert_eq!(run(last(&[Value::Nil])).unwrap(), Value::Nil);
     }
 
     #[test]
     fn test_butlast_basic() {
-        let list = Value::List(vec![
+        let list = Value::list(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
         ]);
         assert_eq!(
             run(butlast(&[list])).unwrap(),
-            Value::List(vec![Value::Integer(1), Value::Integer(2)])
+            Value::list(vec![Value::Integer(1), Value::Integer(2)])
         );
     }
 
     #[test]
     fn test_butlast_empty_or_single() {
-        assert_eq!(run(butlast(&[Value::List(vec![])])).unwrap(), Value::Nil);
-        let single = Value::List(vec![Value::Integer(1)]);
-        assert_eq!(run(butlast(&[single])).unwrap(), Value::List(vec![]));
+        assert_eq!(run(butlast(&[Value::list(vec![])])).unwrap(), Value::Nil);
+        let single = Value::list(vec![Value::Integer(1)]);
+        assert_eq!(run(butlast(&[single])).unwrap(), Value::list(vec![]));
     }
 
     #[test]
     fn test_flatten_basic() {
-        let nested = Value::List(vec![
+        let nested = Value::list(vec![
             Value::Integer(1),
-            Value::List(vec![Value::Integer(2), Value::Integer(3)]),
-            Value::List(vec![Value::List(vec![Value::Integer(4)])]),
+            Value::list(vec![Value::Integer(2), Value::Integer(3)]),
+            Value::list(vec![Value::list(vec![Value::Integer(4)])]),
         ]);
         assert_eq!(
             run(flatten(&[nested])).unwrap(),
-            Value::List(vec![
+            Value::list(vec![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3),
@@ -546,18 +544,18 @@ mod tests {
 
     #[test]
     fn test_take_basic() {
-        let list = Value::List(vec![
+        let list = Value::list(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
         ]);
         assert_eq!(
             run(take(&[Value::Integer(2), list.clone()])).unwrap(),
-            Value::List(vec![Value::Integer(1), Value::Integer(2)])
+            Value::list(vec![Value::Integer(1), Value::Integer(2)])
         );
         assert_eq!(
             run(take(&[Value::Integer(5), list.clone()])).unwrap(),
-            Value::List(vec![
+            Value::list(vec![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3)
@@ -567,33 +565,33 @@ mod tests {
 
     #[test]
     fn test_drop_basic() {
-        let list = Value::List(vec![
+        let list = Value::list(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
         ]);
         assert_eq!(
             run(drop_fn(&[Value::Integer(2), list.clone()])).unwrap(),
-            Value::List(vec![Value::Integer(3)])
+            Value::list(vec![Value::Integer(3)])
         );
         assert_eq!(
             run(drop_fn(&[Value::Integer(5), list.clone()])).unwrap(),
-            Value::List(vec![])
+            Value::list(vec![])
         );
     }
 
     #[test]
     fn test_zip_basic() {
-        let l1 = Value::List(vec![Value::Integer(1), Value::Integer(2)]);
-        let l2 = Value::List(vec![
+        let l1 = Value::list(vec![Value::Integer(1), Value::Integer(2)]);
+        let l2 = Value::list(vec![
             Value::String("a".to_string()),
             Value::String("b".to_string()),
         ]);
         assert_eq!(
             run(zip(&[l1, l2])).unwrap(),
-            Value::List(vec![
-                Value::List(vec![Value::Integer(1), Value::String("a".to_string())]),
-                Value::List(vec![Value::Integer(2), Value::String("b".to_string())])
+            Value::list(vec![
+                Value::list(vec![Value::Integer(1), Value::String("a".to_string())]),
+                Value::list(vec![Value::Integer(2), Value::String("b".to_string())])
             ])
         );
     }
@@ -602,7 +600,7 @@ mod tests {
 
     #[test]
     fn test_last_vector() {
-        let v = Value::Vector(vec![Value::Integer(10), Value::Integer(20)]);
+        let v = Value::vector(vec![Value::Integer(10), Value::Integer(20)]);
         assert_eq!(run(last(&[v])).unwrap(), Value::Integer(20));
     }
 
@@ -619,14 +617,14 @@ mod tests {
 
     #[test]
     fn test_butlast_vector() {
-        let v = Value::Vector(vec![
+        let v = Value::vector(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
         ]);
         assert_eq!(
             run(butlast(&[v])).unwrap(),
-            Value::Vector(vec![Value::Integer(1), Value::Integer(2)])
+            Value::vector(vec![Value::Integer(1), Value::Integer(2)])
         );
     }
 
@@ -638,14 +636,14 @@ mod tests {
     #[test]
     fn test_flatten_empty() {
         assert_eq!(
-            run(flatten(&[Value::List(vec![])])).unwrap(),
-            Value::List(vec![])
+            run(flatten(&[Value::list(vec![])])).unwrap(),
+            Value::list(vec![])
         );
     }
 
     #[test]
     fn test_flatten_nil() {
-        assert_eq!(run(flatten(&[Value::Nil])).unwrap(), Value::List(vec![]));
+        assert_eq!(run(flatten(&[Value::Nil])).unwrap(), Value::list(vec![]));
     }
 
     #[test]
@@ -653,34 +651,34 @@ mod tests {
         // Flatten on a non-list atom: just wraps it in a list
         assert_eq!(
             run(flatten(&[Value::Integer(42)])).unwrap(),
-            Value::List(vec![Value::Integer(42)])
+            Value::list(vec![Value::Integer(42)])
         );
     }
 
     #[test]
     fn test_flatten_vector() {
-        let v = Value::Vector(vec![
+        let v = Value::vector(vec![
             Value::Integer(1),
-            Value::Vector(vec![Value::Integer(2)]),
+            Value::vector(vec![Value::Integer(2)]),
         ]);
         assert_eq!(
             run(flatten(&[v])).unwrap(),
-            Value::List(vec![Value::Integer(1), Value::Integer(2)])
+            Value::list(vec![Value::Integer(1), Value::Integer(2)])
         );
     }
 
     #[test]
     fn test_take_zero() {
-        let list = Value::List(vec![Value::Integer(1), Value::Integer(2)]);
+        let list = Value::list(vec![Value::Integer(1), Value::Integer(2)]);
         assert_eq!(
             run(take(&[Value::Integer(0), list])).unwrap(),
-            Value::List(vec![])
+            Value::list(vec![])
         );
     }
 
     #[test]
     fn test_take_negative_error() {
-        let list = Value::List(vec![Value::Integer(1)]);
+        let list = Value::list(vec![Value::Integer(1)]);
         assert!(run(take(&[Value::Integer(-1), list])).is_err());
     }
 
@@ -694,29 +692,29 @@ mod tests {
 
     #[test]
     fn test_take_vector() {
-        let v = Value::Vector(vec![
+        let v = Value::vector(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
         ]);
         assert_eq!(
             run(take(&[Value::Integer(2), v])).unwrap(),
-            Value::Vector(vec![Value::Integer(1), Value::Integer(2)])
+            Value::vector(vec![Value::Integer(1), Value::Integer(2)])
         );
     }
 
     #[test]
     fn test_drop_zero() {
-        let list = Value::List(vec![Value::Integer(1), Value::Integer(2)]);
+        let list = Value::list(vec![Value::Integer(1), Value::Integer(2)]);
         assert_eq!(
             run(drop_fn(&[Value::Integer(0), list])).unwrap(),
-            Value::List(vec![Value::Integer(1), Value::Integer(2)])
+            Value::list(vec![Value::Integer(1), Value::Integer(2)])
         );
     }
 
     #[test]
     fn test_drop_negative_error() {
-        let list = Value::List(vec![Value::Integer(1)]);
+        let list = Value::list(vec![Value::Integer(1)]);
         assert!(run(drop_fn(&[Value::Integer(-1), list])).is_err());
     }
 
@@ -730,28 +728,28 @@ mod tests {
 
     #[test]
     fn test_drop_vector() {
-        let v = Value::Vector(vec![
+        let v = Value::vector(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
         ]);
         assert_eq!(
             run(drop_fn(&[Value::Integer(1), v])).unwrap(),
-            Value::Vector(vec![Value::Integer(2), Value::Integer(3)])
+            Value::vector(vec![Value::Integer(2), Value::Integer(3)])
         );
     }
 
     #[test]
     fn test_zip_unequal_lengths() {
-        let l1 = Value::List(vec![
+        let l1 = Value::list(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
         ]);
-        let l2 = Value::List(vec![Value::Integer(10)]);
+        let l2 = Value::list(vec![Value::Integer(10)]);
         assert_eq!(
             run(zip(&[l1, l2])).unwrap(),
-            Value::List(vec![Value::List(vec![
+            Value::list(vec![Value::list(vec![
                 Value::Integer(1),
                 Value::Integer(10)
             ])])
@@ -760,17 +758,17 @@ mod tests {
 
     #[test]
     fn test_zip_empty() {
-        assert_eq!(run(zip(&[])).unwrap(), Value::List(vec![]));
+        assert_eq!(run(zip(&[])).unwrap(), Value::list(vec![]));
     }
 
     #[test]
     fn test_zip_single_list() {
-        let l1 = Value::List(vec![Value::Integer(1), Value::Integer(2)]);
+        let l1 = Value::list(vec![Value::Integer(1), Value::Integer(2)]);
         assert_eq!(
             run(zip(&[l1])).unwrap(),
-            Value::List(vec![
-                Value::List(vec![Value::Integer(1)]),
-                Value::List(vec![Value::Integer(2)])
+            Value::list(vec![
+                Value::list(vec![Value::Integer(1)]),
+                Value::list(vec![Value::Integer(2)])
             ])
         );
     }
@@ -782,25 +780,25 @@ mod tests {
 
     #[test]
     fn test_zip_with_nil() {
-        let l1 = Value::List(vec![Value::Integer(1), Value::Integer(2)]);
+        let l1 = Value::list(vec![Value::Integer(1), Value::Integer(2)]);
         // Nil is treated as empty list, so min_len = 0
-        assert_eq!(run(zip(&[l1, Value::Nil])).unwrap(), Value::List(vec![]));
+        assert_eq!(run(zip(&[l1, Value::Nil])).unwrap(), Value::list(vec![]));
     }
 
     #[test]
     fn test_zip_three_lists() {
-        let l1 = Value::List(vec![Value::Integer(1), Value::Integer(2)]);
-        let l2 = Value::List(vec![Value::Integer(3), Value::Integer(4)]);
-        let l3 = Value::List(vec![Value::Integer(5), Value::Integer(6)]);
+        let l1 = Value::list(vec![Value::Integer(1), Value::Integer(2)]);
+        let l2 = Value::list(vec![Value::Integer(3), Value::Integer(4)]);
+        let l3 = Value::list(vec![Value::Integer(5), Value::Integer(6)]);
         assert_eq!(
             run(zip(&[l1, l2, l3])).unwrap(),
-            Value::List(vec![
-                Value::List(vec![
+            Value::list(vec![
+                Value::list(vec![
                     Value::Integer(1),
                     Value::Integer(3),
                     Value::Integer(5)
                 ]),
-                Value::List(vec![
+                Value::list(vec![
                     Value::Integer(2),
                     Value::Integer(4),
                     Value::Integer(6)

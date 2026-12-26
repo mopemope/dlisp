@@ -54,6 +54,17 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut SyntaxMaps<'a>) -> Option<*m
             }
             Some(vec)
         }
+        Value::Set(xs) => {
+            let set = unsafe { dlisp_runtime::maps::dlisp_make_map() };
+            unsafe {
+                (*set).type_ = ValueType::Set;
+            }
+            let mut result = set;
+            for x in xs {
+                result = unsafe { dlisp_runtime::dlisp_conj(result, encode(x, syntax)?) };
+            }
+            Some(result)
+        }
         Value::Map(_) | Value::MapLiteral(_) => {
             let mut map = unsafe { dlisp_runtime::maps::dlisp_make_map() };
             for (k, v) in value.map_entries() {
@@ -67,7 +78,7 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut SyntaxMaps<'a>) -> Option<*m
             }
             Some(map)
         }
-        Value::Channel(addr) | Value::Atom(addr) => {
+        Value::Channel(addr) | Value::Atom(addr) | Value::Ref(addr) => {
             // The handle is the address of the canonical GC-allocated
             // wrapper `DlispValue`, so it can be passed to the FFI as-is.
             let ptr = *addr as *mut c_void;
@@ -124,11 +135,19 @@ unsafe fn decode(ptr: *mut DlispValue, syntax: &SyntaxMaps) -> Option<Value> {
         }
         ValueType::List => unsafe { list_to_value(ptr, syntax) },
         ValueType::Vector => unsafe { vector_to_value(ptr, syntax) },
+        ValueType::Set => {
+            let mut set = imbl::HashSet::new();
+            for (k, _) in unsafe { dlisp_runtime::maps::map_entries(value.payload.map_val) } {
+                set.insert(unsafe { decode(k, syntax) }?.into_data());
+            }
+            Some(Value::Set(set))
+        }
         ValueType::Map => match syntax.originals.get(&ptr) {
             Some(original) => Some((*original).clone()),
             None => unsafe { map_to_value(ptr, syntax) },
         },
         ValueType::Channel => Some(Value::Channel(ptr as u64)),
+        ValueType::Ref => Some(Value::Ref(ptr as u64)),
         ValueType::Atom => Some(Value::Atom(ptr as u64)),
         ValueType::Closure => {
             let closure = unsafe { value.payload.closure_val.as_ref() }?;
@@ -155,15 +174,15 @@ unsafe fn list_to_value(mut ptr: *mut DlispValue, syntax: &SyntaxMaps) -> Option
     let mut items = Vec::new();
     loop {
         if ptr.is_null() {
-            return Some(Value::List(items));
+            return Some(Value::List(items.into()));
         }
 
         let value = unsafe { &*ptr };
         match value.type_ {
-            ValueType::Nil => return Some(Value::List(items)),
+            ValueType::Nil => return Some(Value::List(items.into())),
             ValueType::List => {
                 let Some(list) = (unsafe { value.payload.list_val.as_ref() }) else {
-                    return Some(Value::List(items));
+                    return Some(Value::List(items.into()));
                 };
                 items.push(unsafe { decode(list.car, syntax) }?);
                 ptr = list.cdr;
@@ -182,10 +201,10 @@ unsafe fn vector_to_value(ptr: *mut DlispValue, syntax: &SyntaxMaps) -> Option<V
     let vec_data: &VectorData = unsafe { &*value.payload.vector_val };
     let mut items = Vec::with_capacity(vec_data.len);
     for i in 0..vec_data.len {
-        let item_ptr = unsafe { *vec_data.data.add(i) };
+        let item_ptr = unsafe { dlisp_runtime::vectors::vector_element(ptr, i as i64) }?;
         items.push(unsafe { decode(item_ptr, syntax) }?);
     }
-    Some(Value::Vector(items))
+    Some(Value::Vector(items.into()))
 }
 
 unsafe fn map_to_value(ptr: *mut DlispValue, syntax: &SyntaxMaps) -> Option<Value> {
@@ -196,15 +215,12 @@ unsafe fn map_to_value(ptr: *mut DlispValue, syntax: &SyntaxMaps) -> Option<Valu
 
     let map_data: &MapData = unsafe { &*value.payload.map_val };
     let mut entries = std::collections::HashMap::with_capacity(map_data.len);
-    for i in 0..map_data.cap {
-        let slot = unsafe { *map_data.elements.add(i) };
-        if let Some((k, v)) = slot {
-            let key = unsafe { decode(k, syntax) }?;
-            let val = unsafe { decode(v, syntax) }?;
-            entries.insert(key.into_data(), val);
-        }
+    for (k, v) in unsafe { dlisp_runtime::maps::map_entries(map_data) } {
+        let key = unsafe { decode(k, syntax) }?;
+        let val = unsafe { decode(v, syntax) }?;
+        entries.insert(key.into_data(), val);
     }
-    Some(Value::Map(entries))
+    Some(Value::Map(entries.into()))
 }
 
 unsafe fn call_compiled_function(
@@ -386,7 +402,7 @@ pub(crate) unsafe fn invoke_jit_function(
         rest_value = if rest.is_empty() {
             Value::Nil
         } else {
-            Value::List(rest.to_vec())
+            Value::List(rest.to_vec().into())
         };
         let Some(value) = (unsafe { encode(&rest_value, &mut syntax) }) else {
             return JitCall::NotExecuted;

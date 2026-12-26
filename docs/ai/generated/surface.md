@@ -54,6 +54,7 @@
 - `spawn`
 - `throw`
 - `try`
+- `txn-apply`
 - `unless`
 - `update`
 - `when`
@@ -92,6 +93,7 @@
 - `cwd`
 - `delete-file`
 - `deref`
+- `disj`
 - `dissoc`
 - `drop`
 - `empty?`
@@ -108,6 +110,7 @@
 - `get`
 - `getenv`
 - `hash-map`
+- `hash-set`
 - `http-alt-svc`
 - `http-body-next`
 - `http-body-open`
@@ -161,13 +164,18 @@
 - `read-line`
 - `read-stdin`
 - `recv`
+- `ref`
+- `ref?`
 - `reset!`
 - `rest`
 - `reverse`
 - `script-args`
 - `select-keys`
 - `send`
+- `set`
 - `set-cwd`
+- `set-items`
+- `set?`
 - `setenv`
 - `sh`
 - `sleep`
@@ -208,6 +216,8 @@
 - `tcp-write-line`
 - `tls-listen`
 - `try-recv`
+- `txn-commit!`
+- `txn-snapshot`
 - `type-of`
 - `vals`
 - `vector`

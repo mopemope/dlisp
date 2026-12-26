@@ -29,7 +29,7 @@ pub fn bind_destructure(
                                 .to_string());
                         }
                         let rest_val = if i < val_list.len() {
-                            Value::List(val_list[i..].to_vec())
+                            Value::List(val_list[i..].to_vec().into())
                         } else {
                             Value::Nil
                         };

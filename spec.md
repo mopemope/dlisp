@@ -17,10 +17,11 @@
 - `List`
 - `Vector`
 - `Map`
+- `Set`
 - `Bool`
 - `Nil`
 - 関数値、macro 値、error 値も内部的に扱う
-- channel / atom ハンドルも値として扱う。詳細は並行実行の節
+- channel / atom / ref ハンドルも値として扱う。詳細は並行実行の節
 
 整数と小数の整数部に先頭のゼロがあっても、一つの十進数として読む（`012` は 12、`-01.2` は -1.2）。整数の直後にシンボル文字が続く `012猫` などは単一の Symbol として扱う。
 小数リテラルは小数部の先頭のゼロを保持する（`0.001` は単一の Float）。整数部・小数部に整数型の範囲制限は適用しない。
@@ -143,22 +144,27 @@
 - 文字列操作の引数の型エラーと `char-at` の負の添字は、インタプリタ、JIT、AOT のいずれでも try / catch で処理できる。
 
 ## コレクションと高階操作
-- List、Vector、Map を扱う builtins がある
+List、Vector、Map、Set は不変。更新後の値から元の値の未変更部分を共有する。`cons`、`conj`、`assoc`、`dissoc`、`disj` を使っても既存の値は変わらない。実行経路間の値変換、表の拡張、全要素を変換する操作では全体を組み立て直す場合がある。
+
+- `#{1 2 2}` は `(hash-set 1 2 2)` の読み取り時の略記。各式を左から評価し、重複を除く。`quote` すると展開後の呼び出し式を得る。
+- `(set xs)` は List、Vector、Set、`nil` を集合に変換する。`nil` は空集合。`set?` で判定し、`(conj s x ...)` で追加、`(disj s x ...)` で削除する。等価性は Map のキーと同じで、`1` と `1.0` は別要素。
+- `(set-items s)` は列挙順を保証しない Vector を返す。`(require "core")` で2集合の `union`、`intersection`、`difference` が使える。
+- `(get s x default)` は Set に要素があればその値、なければ既定値を返す。
 - `(get collection key [default])` は Map のキーや Vector の 0 始まりの整数インデックスを参照する。キーがなければ既定値を返す。Vector の負数、整数以外、範囲外のキーと、コレクションが `nil` または空リストの場合にも既定値を返す。既定値の省略時は `nil`。取得した要素が `nil` ならそのまま返す。空でない List など、対応外の型のコレクションには `nil` を返す
 - Map のキー比較は型を区別する。List、Vector、Map は内部の値までこの規則で比較する。`=` は Map のキーを同じ規則で比較し、対応する値には通常の数値・構造比較を適用する
-- `(contains? m key)` は Map のキーが存在すれば、値が `nil` でも `true` を返す。Vector には範囲内の整数インデックスを受け付け、その他の型には `false` を返す
+- `(contains? m key)` は Map のキーが存在すれば、値が `nil` でも `true` を返す。Set には要素、Vector には範囲内の整数インデックスを受け付け、その他の型には `false` を返す
 - `(vals m)` は値のリストを返す。Map の列挙順は保証しない。`nil` と空 Map には空リストを返す
 - `(dissoc m &rest keys)` は指定したキーを取り除いた Map を返す。第一引数が Map 以外の場合は第一引数を返す。`(merge &rest maps)` は後の Map の値を優先し、`nil` を空 Map として扱う。`(merge)` は空 Map を返す
 - `(select-keys m keys)` は List または Vector に指定された存在するキーだけを残す。第一引数が `nil` の場合は `nil` を返し、キーの指定が `nil` の場合は空 Map を返す。これらの Map 操作は入力を変更せず、引数を左から右へ評価する。不正な引数は全経路で捕捉可能なエラーになる
 - `(nth collection index)` は List または Vector を 0 始まりの整数インデックスで参照し、範囲外や `nil` のコレクションには `nil` を返す。負数や整数以外のインデックス、対応外のコレクション型は `try` で捕捉できる。空リストをインデックスに渡した場合はエラーメッセージに `nil` と表示する。これらの規則は interpreter / JIT / AOT で共通
-- `(count xs)` は List / Vector の要素数、Map のキー数、文字列の文字数（`string-length` と同じ Unicode スカラー値の数）を返す。`nil` は 0。それ以外の型は `try` で捕捉できるエラーになる
+- `(count xs)` は List / Vector / Set の要素数、Map のキー数、文字列の文字数（`string-length` と同じ Unicode スカラー値の数）を返す。`nil` は 0。それ以外の型は `try` で捕捉できるエラーになる
 - `(zip xs ...)` は各列の同じ位置の要素を引数順にまとめた List の List を返す。List / Vector / `nil` を混在でき、最短の列で終わる。引数なし、空の列、`nil` を含む場合は空 List。型はすべての列について検査する
 - `map`, `filter`, `reduce`, `some`, `every`, `find`, `for-each`, `map-indexed`, `update`, `map-keys`, `map-vals` は全経路で利用できる特殊形式。コールバックを実際に呼び出すときに引数の数を検査し、`&rest` に残りを渡す。コールバックの引数個数の不一致、数値比較の型エラー、`throw` は処理を直ちに中断し、`try` で捕捉できる
 - `sort` は全要素が数値なら数値順（NaN はエラー）、他の型を含む場合は全要素の表示文字列順で安定ソートする。例は `(apply sort [[2 11 "15"]])`。
 - `(sort-by key-fn xs)` は元の順に各要素のキーを一度だけ計算し、昇順に安定ソートする。キーは数値同士または文字列同士。混在や非対応のキー、NaN は捕捉可能なエラー。List / Vector の種類を保ち、`nil` には `nil` を返す
 - `(map-indexed f xs)` は 0 始まりの位置と要素を順にコールバックに渡す。List / Vector の種類を保ち、`nil` には `nil` を返す
 - `(map-keys f m)` と `(map-vals f m)` はキーまたは値をそれぞれ一度変換し、新しい Map を返す。`nil` には `nil` を返す。列挙順は未規定で、変換後のキーが衝突すると最後に処理した値が残る。どの値が残るかに依存しないこと
-- `(update m key f args...)` は元の Map を変えず、指定キーの値を `(f old args...)` の結果で置き換える。キーがなければ元の値は `nil`。第 1 引数が `nil` なら空 Map から始める。先頭 3 引数を左から一度ずつ評価して Map の型を検査し、成功した場合のみ追加引数を左から評価する
+- `(update m key f args...)` は元の Map を変えず、指定キーの値を 更新関数に現在値と追加引数を渡した結果で置き換える。キーがなければ元の値は `nil`。第 1 引数が `nil` なら空 Map から始める。先頭 3 引数を左から一度ずつ評価して Map の型を検査し、成功した場合のみ追加引数を左から評価する
 - 登録済みのすべての組み込み関数は、interpreter / JIT / AOT で直接呼び出せるほか、関数値としても参照できる。例は `(map abs [-1 2])`、`(reduce max 0 [3 1])`、`(apply format ["{}" 42])`、`(let ((f pow)) (f 2 10))`。マクロや特殊形式は対象外。
 - `(require "core")` で以下の関数も使える。列の処理は即時評価で、List / Vector / `nil` の種類を保つ
   - `(keep f xs)` は各要素を変換し、結果が `nil` のものだけを除く。`(keep-indexed f xs)` では元の列の 0 始まりの位置も第 1 引数に渡す。どちらも `false` と 0 を残す。`(remove pred xs)` は判定が真となった要素を除く
@@ -184,11 +190,28 @@
 - `(string-blank? s)` は `nil`、空文字列、空白のみの文字列で真。`(string-join sep xs)` は要素を `str` と同様に文字列に変換し、文字列 *sep* を間に挟む。空の列と `nil` には空文字列を返す。
 
 ## 並行実行
+
+`(ref value)` はトランザクションで更新する参照を作る。`ref?` は Ref だけを判定する。`deref` は Ref と Atom のどちらも読める。`reset!` は Atom 専用。
+
+```lisp
+(require "core")
+(let ((a (ref {:qty 10})) (b (ref {:qty 0})))
+  (dosync ((left a) (right b))
+    (setq left (update left :qty - 3))
+    (setq right (update right :qty + 3))
+    [(get left :qty) (get right :qty)])) ; [7 3]
+```
+
+- `(dosync ((name ref-expr) ...) body...)` では、対象の Ref を1回ずつ評価してから、同じ時点の値をローカル変数に束縛する。読み取りもこの変数を使う。最後の値を全 Ref に一括で書き込み、本体の最後の式を返す。名前や Ref の重複はエラー。
+- `(swap! atom f args...)` は更新関数に現在値と追加引数を渡した結果を Atom に保存して返す。どちらも競合時には新しい値で本体や関数を再実行する。例外が外に伝われば書き込まない。取引の入れ子はエラー。I/O、別の Atom の変更、外部変数への代入やタスク生成は巻き戻せないため、本体に含めないこと。
+- 低水準の `(txn-snapshot cells)` は Ref の非空ベクターまたは単一 Atom のベクターから `[versions values]` を返す。`(txn-commit! cells versions values)` は同じ順序で全バージョンを検査し、一致すれば全件更新して `true`、競合時は変更せず `false` を返す。`(transact! cells f)` は各値を引数に更新関数を呼び、戻り値 `[new-values result]` を使って確定を試みる。`txn-apply` はコールバック内の入れ子の取引を禁止する `apply`。
+- REPL は入力待ち中もローカルタスクを進める。再定義した関数は次の名前解決から有効で、実行中の呼び出しや変数に保存した関数値の中身は置き換えない。
+
 - `spawn` は別タスクで関数適用を走らせる。`(spawn f arg...)` は zero-arg thunk に lower される
 - channel: `(chan)` で作る unbounded FIFO。`(send ch v)` は `nil` を含む値を配送できれば `true`、closed なら `false` を返す(例外は投げない)。`(recv ch)` は値が来るまで待ち、closed + drained なら `nil`。`(try-recv ch)` は非ブロック。`(close ch)` は冪等
 - atom: `(atom v)` で作る可変参照セル。`(deref a)` で読み、`(reset! a v)` で書き換える(新しい値を返す)。同一ハンドルの `=` 比較は identity
 - channel / atom は interpreter、JIT、AOT の全経路で同一の意味論を持つ。`send` が `true` を返した値は必ずいずれかの `recv` で受け取れる。待機方法のみ経路差があり、interpreted コードは最大 1ms の timeout poll + yield、compiled コードは OS thread 上で block する。評価器のローカルタスクが並行しているとき、`recv` に到達し得る JIT 関数は本体の実行前に協調実行へ切り替える。別の関数にある送信側のタスクも実行できる。このとき、関数値を取り出せる `deref` と `try-recv` も、実行前には値を確定できないため協調実行に切り替える
-- channel / atom オブジェクトは GC に対して process lifetime で pin される(大量生成は避けること)
+- channel / atom / ref オブジェクトは GC に対して process lifetime で pin される(大量生成は避けること)
 - compiled (AOT) `spawn` は、closure wrapper とその record も同様に process lifetime で pin する。
   spawn した closure を無限ループで大量生成すると registry が伸び続ける点は channel / atom と同じ
 - REPL と evaluator は async ベースで動作する

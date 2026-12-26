@@ -9,7 +9,7 @@ use help::ReplHelper;
 use rustyline::error::ReadlineError;
 use rustyline::{history::DefaultHistory, Editor};
 
-type ReplEditor = Editor<ReplHelper, DefaultHistory>;
+type ReplEditor = Editor<help::Completion, DefaultHistory>;
 
 pub async fn run_repl() -> anyhow::Result<()> {
     let mut rl = ReplEditor::new()?;
@@ -23,7 +23,7 @@ pub async fn run_repl() -> anyhow::Result<()> {
 
     let env = default_env();
     let mut interpreter = Interpreter::new();
-    rl.set_helper(Some(ReplHelper::new(env.clone(), &interpreter.forms)));
+    let mut helper = ReplHelper::new(env.clone(), &interpreter.forms);
     let mut pending = String::new();
 
     println!("Welcome to dlisp v0.1.0");
@@ -33,10 +33,17 @@ pub async fn run_repl() -> anyhow::Result<()> {
         } else {
             "... "
         };
-        rl.helper_mut().unwrap().continuation = !pending.is_empty();
-        match rl.readline(prompt) {
+        helper.continuation = !pending.is_empty();
+        rl.set_helper(Some(helper.completion()));
+        let (editor, line) = tokio::task::spawn_blocking(move || {
+            let line = rl.readline(prompt);
+            (rl, line)
+        })
+        .await?;
+        rl = editor;
+        match line {
             Ok(line) => {
-                if let Some(reply) = rl.helper().unwrap().command(&line) {
+                if let Some(reply) = helper.command(&line) {
                     println!("{reply}");
                     continue;
                 }

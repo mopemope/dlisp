@@ -41,6 +41,7 @@ pub(crate) fn is_codegen_special_form(name: &str) -> bool {
             | "map"
             | "map-indexed"
             | "apply"
+            | "txn-apply"
             | "sort-by"
             | "update"
             | "map-keys"
@@ -379,15 +380,15 @@ fn compilation_body<'a>(
         .filter(|name| env.imports.published.contains(name))
         .filter_map(|name| match env.get(&name) {
             None | Some(Value::UserFunc { .. }) => None,
-            Some(value) => Some(Value::List(vec![Value::Symbol(name), value])),
+            Some(value) => Some(Value::list(vec![Value::Symbol(name), value])),
         })
         .collect();
     if bindings.is_empty() {
         return Cow::Borrowed(body);
     }
-    let mut form = vec![Value::Symbol("let".into()), Value::List(bindings)];
+    let mut form = vec![Value::Symbol("let".into()), Value::List(bindings.into())];
     form.extend_from_slice(body);
-    Cow::Owned(vec![Value::List(form)])
+    Cow::Owned(vec![Value::List(form.into())])
 }
 
 fn retry_pending_jit_functions(

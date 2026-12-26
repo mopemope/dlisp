@@ -4,19 +4,13 @@ use crate::value::{DlispValue, ValueType, VectorData};
 use crate::{dlisp_gc_malloc, dlisp_make_int, dlisp_make_nil};
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dlisp_make_vector(capacity: usize) -> *mut DlispValue {
+pub extern "C" fn dlisp_make_vector(_capacity: usize) -> *mut DlispValue {
     unsafe {
         let vec_data = dlisp_gc_malloc(std::mem::size_of::<VectorData>()) as *mut VectorData;
-        (*vec_data).len = 0;
-        (*vec_data).cap = capacity;
-        if capacity > 0 {
-            let data = dlisp_gc_malloc(capacity * std::mem::size_of::<*mut DlispValue>())
-                as *mut *mut DlispValue;
-            (*vec_data).data = data;
-        } else {
-            (*vec_data).data = std::ptr::null_mut();
-        }
-
+        *vec_data = VectorData {
+            len: 0,
+            data: crate::pages::Pages::new(),
+        };
         let ptr = dlisp_gc_malloc(std::mem::size_of::<DlispValue>()) as *mut DlispValue;
         *ptr = DlispValue::new_vector(vec_data);
         ptr
@@ -42,24 +36,7 @@ pub unsafe extern "C" fn dlisp_vector_push(vec: *mut DlispValue, val: *mut Dlisp
         }
 
         let len = (*vec_data).len;
-        let cap = (*vec_data).cap;
-
-        if len >= cap {
-            // Reallocate (simple strategy: double capacity)
-            let new_cap = if cap == 0 { 4 } else { cap * 2 };
-            let new_data = dlisp_gc_malloc(new_cap * std::mem::size_of::<*mut DlispValue>())
-                as *mut *mut DlispValue;
-
-            if !(*vec_data).data.is_null() {
-                std::ptr::copy_nonoverlapping((*vec_data).data, new_data, len);
-            }
-
-            (*vec_data).data = new_data;
-            (*vec_data).cap = new_cap;
-        }
-
-        let data = (*vec_data).data;
-        *data.add(len) = val;
+        (*vec_data).data.set(len, val);
         (*vec_data).len = len + 1;
     }
 }
@@ -69,17 +46,14 @@ pub unsafe extern "C" fn dlisp_vector_push(vec: *mut DlispValue, val: *mut Dlisp
 ///
 /// # Safety
 /// `vector` must point to a valid vector.
-pub(crate) unsafe fn vector_element(
-    vector: *mut DlispValue,
-    index: i64,
-) -> Option<*mut DlispValue> {
+pub unsafe fn vector_element(vector: *mut DlispValue, index: i64) -> Option<*mut DlispValue> {
     let index = usize::try_from(index).ok()?;
     unsafe {
         let data = (*vector).payload.vector_val;
         if data.is_null() || index >= (*data).len {
             return None;
         }
-        Some(*(*data).data.add(index))
+        Some((*data).data.get(index))
     }
 }
 
@@ -182,7 +156,7 @@ pub unsafe extern "C" fn dlisp_vector_count(vec: *mut DlispValue) -> *mut DlispV
                 dlisp_make_int(len)
             }
             ValueType::Nil => dlisp_make_int(0),
-            ValueType::Map => dlisp_make_int((*(*vec).payload.map_val).len as i64),
+            ValueType::Map | ValueType::Set => dlisp_make_int((*(*vec).payload.map_val).len as i64),
             ValueType::String => crate::dlisp_string_length(vec),
             _ => raise_message(&format!(
                 "count: expected collection, got {}",
@@ -209,23 +183,8 @@ pub unsafe extern "C" fn dlisp_vector_copy(vec: *mut DlispValue) -> *mut DlispVa
             return dlisp_make_vector(0); // Copy of an empty vector is an empty vector
         }
 
-        let original_len = (*original_vec_data).len;
-        let original_cap = (*original_vec_data).cap;
-        let original_data = (*original_vec_data).data;
-
         let new_vec_data = dlisp_gc_malloc(std::mem::size_of::<VectorData>()) as *mut VectorData;
-        (*new_vec_data).len = original_len;
-        (*new_vec_data).cap = original_cap; // Keep same capacity for now
-
-        if original_len > 0 {
-            let new_data = dlisp_gc_malloc(original_cap * std::mem::size_of::<*mut DlispValue>())
-                as *mut *mut DlispValue;
-            std::ptr::copy_nonoverlapping(original_data, new_data, original_len);
-            (*new_vec_data).data = new_data;
-        } else {
-            (*new_vec_data).data = std::ptr::null_mut();
-        }
-
+        *new_vec_data = *original_vec_data;
         let ptr = dlisp_gc_malloc(std::mem::size_of::<DlispValue>()) as *mut DlispValue;
         *ptr = DlispValue::new_vector(new_vec_data);
         ptr

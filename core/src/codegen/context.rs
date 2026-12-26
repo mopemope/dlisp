@@ -271,7 +271,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 self.location = previous;
                 result
             }
-            Value::Vector(_) | Value::Map(_) | Value::MapLiteral(_) => {
+            Value::Set(_) | Value::Vector(_) | Value::Map(_) | Value::MapLiteral(_) => {
                 self.compile_collection(val, Self::compile_expr)
             }
             _ => Err(format!("Unsupported Value type for JIT: {:?}", val)),
@@ -284,6 +284,16 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         compile_item: fn(&mut Self, &Value) -> Result<IrValue, String>,
     ) -> Result<IrValue, String> {
         match val {
+            // A macro may return a materialized set. Its members are data,
+            // including symbols and lists that would be executable as forms.
+            Value::Set(set) => {
+                let constructor = self
+                    .builtin_function("hash-set")
+                    .expect("registered hash-set");
+                let items = Value::List(set.iter().cloned().collect());
+                let args = self.compile_quoted_value(&items)?;
+                self.call_closure(constructor, args, set.len())
+            }
             Value::Vector(vec) => {
                 let capacity = vec.len();
                 let cap_val = self.builder.ins().iconst(self.ptr_type, capacity as i64);
@@ -724,7 +734,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             | Value::Nil
             | Value::Keyword(_)
             | Value::String(_) => self.compile_expr(val),
-            Value::Vector(_) | Value::Map(_) | Value::MapLiteral(_) => {
+            Value::Set(_) | Value::Vector(_) | Value::Map(_) | Value::MapLiteral(_) => {
                 self.compile_collection(val, Self::compile_quoted_value)
             }
             Value::List(list) => {

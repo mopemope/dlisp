@@ -72,7 +72,7 @@ async fn test_macroexpand_basic() {
     let res = run_code(code).await.unwrap();
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("+".to_string()),
             Value::Integer(5),
             Value::Integer(1),
@@ -87,7 +87,7 @@ async fn test_macroexpand_non_macro() {
     let res = run_code(code).await.unwrap();
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("+".to_string()),
             Value::Integer(1),
             Value::Integer(2),
@@ -113,7 +113,7 @@ async fn test_macroexpand_with_backquote_macro() {
     let res = run_code(code).await.unwrap();
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("if".to_string()),
             Value::Bool(true),
             Value::Integer(42),
@@ -132,7 +132,7 @@ async fn test_macroexpand_with_rest_param() {
     let res = run_code(code).await.unwrap();
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("list".to_string()),
             Value::String("nums".to_string()),
             Value::Integer(1),
@@ -152,7 +152,7 @@ async fn test_macroexpand_with_rest_param_empty() {
     let res = run_code(code).await.unwrap();
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("list".to_string()),
             Value::String("empty".to_string()),
         ])

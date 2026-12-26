@@ -440,8 +440,25 @@ pub fn install(env: &mut Environment) {
         "channel?".to_string(),
         Value::NativeFunc(concurrency::channel_p),
     );
+    env.set("hash-set".to_string(), Value::NativeFunc(sets::hash_set));
+    env.set("set".to_string(), Value::NativeFunc(sets::set));
+    env.set("set?".to_string(), Value::NativeFunc(sets::set_p));
+    env.set("disj".to_string(), Value::NativeFunc(sets::disj));
+    env.set("set-items".to_string(), Value::NativeFunc(sets::items));
+    env.set("ref".to_string(), Value::NativeFunc(concurrency::ref_new));
+    env.set("ref?".to_string(), Value::NativeFunc(concurrency::ref_p));
+    env.set(
+        "txn-snapshot".to_string(),
+        Value::NativeFunc(concurrency::snapshot),
+    );
+    env.set(
+        "txn-commit!".to_string(),
+        Value::NativeFunc(concurrency::commit),
+    );
     env.set("atom".to_string(), Value::NativeFunc(concurrency::atom_new));
     env.set("deref".to_string(), Value::NativeFunc(concurrency::deref));
     env.set("reset!".to_string(), Value::NativeFunc(concurrency::reset));
     env.set("atom?".to_string(), Value::NativeFunc(concurrency::atom_p));
 }
+
+mod sets;

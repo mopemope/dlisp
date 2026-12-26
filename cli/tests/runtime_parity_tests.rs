@@ -4625,3 +4625,132 @@ fn streaming_conversion_reports_cell_errors_and_discards_partial_output() {
         &["interpreter", "checked-jit", "aot", "aot-release"],
     );
 }
+
+#[test]
+fn persistent_data_and_transactions_across_execution_modes() {
+    let body = r#"
+        (let ((a (ref {:qty 10})) (b (ref 5)) (counter (atom 0))
+              (s #{1 2 2}) (v [1 2]) (xs (list 1 2)))
+          (print [(= (union s #{3}) #{3 2 1}) (= (intersection s #{2 3}) #{2})
+                  (= (difference s #{1}) #{2}) (count s)])
+          (print [(conj v 3) v (cons 0 xs) xs])
+          (print (swap! counter + 2))
+          (print (dosync ((x a) (y b))
+                    (setq x (update x :qty - 3))
+                    (setq y (+ y 3))
+                    [(get x :qty) y]))
+          (print (try (dosync ((x a) (y b))
+                        (setq x nil) (setq y 0) (throw :cancel))
+                      (catch e (error-value e))))
+          (print [(get (deref a) :qty) (deref b) (deref counter)])
+          (print (try (dosync ((outer b))
+                         (dosync ((inner b)) (setq inner 99))
+                         (throw :invalid))
+                      (catch e (error-value e))))
+          (print (dosync ((vector b)) (setq vector (+ vector 1)) vector)))"#;
+    for mode in ["interpreter", "checked-jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("stm.lisp");
+        let program = if mode == "interpreter" {
+            body.to_string()
+        } else {
+            format!("(defun main () {body})")
+        };
+        fs::write(&source, format!("(require \"core\")\n{program}")).unwrap();
+        let output = source_command(&source, mode, &dir)
+            .timeout(Duration::from_secs(15))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{mode}: {output:?}");
+        if mode == "checked-jit" {
+            let log = String::from_utf8_lossy(&output.stderr);
+            for name in ["main", "transact!", "swap!"] {
+                assert!(
+                    log.lines().any(|s| s == format!("JIT {name}: compiled")),
+                    "{log}"
+                );
+            }
+        }
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "[true true true 2]\n[[1 2 3] [1 2] (0 1 2) (1 2)]\n2\n[7 8]\n:cancel\n[7 8 2]\nnested transactions are not supported\n9\n",
+            "{mode}"
+        );
+    }
+}
+
+#[test]
+fn set_order_operations_are_catchable() {
+    run_case_in_modes(
+        r#"(print [(try (last #{1}) (catch e :last))
+                (try (butlast #{2}) (catch e :butlast))
+                (try (apply last [#{1}]) (catch e :last))
+                (try (apply butlast [#{2}]) (catch e :butlast))])"#,
+        "[:last :butlast :last :butlast]\n",
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
+
+#[test]
+fn sets_returned_by_macros_contain_data() {
+    for mode in ["checked-jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("set.lisp");
+        fs::write(
+            &source,
+            r#"(defmacro data () (hash-set 'unbound '(throw 42)))
+             (defun main () (print (= (data) (hash-set 'unbound '(throw 42)))))"#,
+        )
+        .unwrap();
+        let out = source_command(&source, mode, &dir)
+            .timeout(Duration::from_secs(10))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"true\n");
+        if mode == "checked-jit" {
+            assert_eq!(out.stderr, b"JIT main: compiled\n");
+        }
+    }
+}
+
+#[test]
+fn reverse_order_transfers_and_atomic_increments_survive_contention() {
+    let program = r#"(require "core")
+(defun worker (a b counter done)
+  (dotimes (i 100)
+    (dosync ((x a) (y b))
+      (setq x (- x 1))
+      (setq y (+ y 1)))
+    (swap! counter inc))
+  (send done true))
+(defun main ()
+  (let ((a (ref 100)) (b (ref 100)) (counter (atom 0)) (done (chan)))
+    (spawn worker a b counter done)
+    (spawn worker b a counter done)
+    (recv done)
+    (recv done)
+    (print [(deref a) (deref b) (deref counter)])))
+"#;
+    for mode in ["checked-jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("transfer.lisp");
+        fs::write(&source, program).unwrap();
+        let out = source_command(&source, mode, &dir)
+            .timeout(Duration::from_secs(15))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{mode}: {out:?}");
+        assert_eq!(out.stdout, b"[100 100 200]\n");
+        if mode == "checked-jit" {
+            let log = String::from_utf8_lossy(&out.stderr);
+            for name in ["main", "worker", "transact!", "swap!"] {
+                assert!(
+                    log.lines().any(|s| s == format!("JIT {name}: compiled")),
+                    "{log}"
+                );
+            }
+        }
+    }
+}

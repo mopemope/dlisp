@@ -20,7 +20,7 @@ pub async fn let_star_form(
             .into());
     }
 
-    let empty_vec = Vec::new();
+    let empty_vec = crate::sequence::Sequence::default();
     let bindings = match &args[0] {
         Value::List(l) => l,
         Value::Nil => &empty_vec,

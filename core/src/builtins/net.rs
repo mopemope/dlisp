@@ -82,12 +82,12 @@ fn invoke(name: &'static str, args: &[Value]) -> LocalBoxFuture<'static, Result<
             Output::Int(n) => Value::Integer(n),
             Output::Text(s) => Value::String(s),
             Output::Bytes(data) => bytes(data),
-            Output::Part(kind, data, boundary) => Value::Vector(vec![
+            Output::Part(kind, data, boundary) => Value::vector(vec![
                 Value::String(kind.into()),
                 bytes(data),
                 Value::String(boundary.into()),
             ]),
-            Output::Request(req) => Value::Vector(vec![
+            Output::Request(req) => Value::vector(vec![
                 Value::String(req.method),
                 Value::String(req.target),
                 Value::Map(

@@ -46,7 +46,7 @@ pub async fn dolist_form(
     let elements = match list_val {
         Value::List(l) => l,
         Value::Vector(v) => v,
-        Value::Nil => Vec::new(),
+        Value::Nil => Vec::new().into(),
         _ => return Err(INVALID_COLLECTION_ERROR.to_string().into()),
     };
 

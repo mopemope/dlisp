@@ -96,7 +96,7 @@ pub fn get_args(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>
             return Err("args requires no arguments".to_string());
         }
         let arg_strings: Vec<Value> = env::args().map(Value::String).collect();
-        Ok(Value::List(arg_strings))
+        Ok(Value::List(arg_strings.into()))
     })
 }
 

@@ -32,7 +32,7 @@ async fn test_map_basic() {
     let res = eval_str("(map (lambda (x) (* x 2)) '(1 2 3))", &mut i, &mut e).await;
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(2),
             Value::Integer(4),
             Value::Integer(6)
@@ -44,7 +44,7 @@ async fn test_map_basic() {
 async fn test_map_empty() {
     let (mut i, mut e) = setup();
     let res = eval_str("(map (lambda (x) (* x 2)) '())", &mut i, &mut e).await;
-    assert_eq!(res, Value::List(vec![]));
+    assert_eq!(res, Value::list(vec![]));
 
     let res_nil = eval_str("(map (lambda (x) (* x 2)) nil)", &mut i, &mut e).await;
     assert_eq!(res_nil, Value::Nil);
@@ -57,7 +57,7 @@ async fn test_map_named_func() {
     let res = eval_str("(map double '(10 20))", &mut i, &mut e).await;
     assert_eq!(
         res,
-        Value::List(vec![Value::Integer(20), Value::Integer(40)])
+        Value::list(vec![Value::Integer(20), Value::Integer(40)])
     );
 }
 
@@ -67,7 +67,7 @@ async fn test_filter_basic() {
     let res = eval_str("(filter (lambda (x) (> x 2)) '(1 2 3 4 5))", &mut i, &mut e).await;
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(3),
             Value::Integer(4),
             Value::Integer(5)
@@ -79,14 +79,14 @@ async fn test_filter_basic() {
 async fn test_filter_all_out() {
     let (mut i, mut e) = setup();
     let res = eval_str("(filter (lambda (x) (> x 10)) '(1 2 3))", &mut i, &mut e).await;
-    assert_eq!(res, Value::List(vec![]));
+    assert_eq!(res, Value::list(vec![]));
 }
 
 #[tokio::test]
 async fn test_filter_empty() {
     let (mut i, mut e) = setup();
     let res = eval_str("(filter (lambda (x) (> x 0)) '())", &mut i, &mut e).await;
-    assert_eq!(res, Value::List(vec![]));
+    assert_eq!(res, Value::list(vec![]));
 }
 
 #[tokio::test]
@@ -174,7 +174,7 @@ async fn test_filter_truthiness() {
         &mut e,
     )
     .await;
-    assert_eq!(res, Value::List(vec![Value::Integer(1), Value::Integer(3)]));
+    assert_eq!(res, Value::list(vec![Value::Integer(1), Value::Integer(3)]));
 }
 
 #[tokio::test]
@@ -246,7 +246,7 @@ async fn test_map_vector() {
     let res = eval_str("(map (lambda (x) (* x 2)) [1 2 3])", &mut i, &mut e).await;
     assert_eq!(
         res,
-        Value::Vector(vec![
+        Value::vector(vec![
             Value::Integer(2),
             Value::Integer(4),
             Value::Integer(6)
@@ -260,7 +260,7 @@ async fn test_filter_vector() {
     let res = eval_str("(filter (lambda (x) (> x 2)) [1 2 3 4 5])", &mut i, &mut e).await;
     assert_eq!(
         res,
-        Value::Vector(vec![
+        Value::vector(vec![
             Value::Integer(3),
             Value::Integer(4),
             Value::Integer(5)
@@ -346,10 +346,10 @@ async fn test_map_indexed_basic() {
     .await;
     assert_eq!(
         res,
-        Value::List(vec![
-            Value::List(vec![Value::Integer(0), Value::String("a".to_string())]),
-            Value::List(vec![Value::Integer(1), Value::String("b".to_string())]),
-            Value::List(vec![Value::Integer(2), Value::String("c".to_string())]),
+        Value::list(vec![
+            Value::list(vec![Value::Integer(0), Value::String("a".to_string())]),
+            Value::list(vec![Value::Integer(1), Value::String("b".to_string())]),
+            Value::list(vec![Value::Integer(2), Value::String("c".to_string())]),
         ])
     );
 }
@@ -365,9 +365,9 @@ async fn test_map_indexed_vector() {
     .await;
     assert_eq!(
         res,
-        Value::Vector(vec![
-            Value::List(vec![Value::Integer(0), Value::String("a".to_string())]),
-            Value::List(vec![Value::Integer(1), Value::String("b".to_string())]),
+        Value::vector(vec![
+            Value::list(vec![Value::Integer(0), Value::String("a".to_string())]),
+            Value::list(vec![Value::Integer(1), Value::String("b".to_string())]),
         ])
     );
 }
@@ -502,7 +502,7 @@ async fn test_map_indexed_empty() {
         &mut e,
     )
     .await;
-    assert_eq!(res, Value::List(vec![]));
+    assert_eq!(res, Value::list(vec![]));
 }
 
 #[tokio::test]
@@ -560,7 +560,7 @@ async fn test_for_each_vector() {
     let items = eval_str("*items*", &mut i, &mut e).await;
     assert_eq!(
         items,
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(10),
             Value::Integer(20),
             Value::Integer(30)

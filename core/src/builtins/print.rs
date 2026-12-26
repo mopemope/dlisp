@@ -289,7 +289,7 @@ mod tests {
     async fn test_format_with_list_value() {
         let result = format_str(&[
             Value::String("list: {}".to_string()),
-            Value::List(vec![
+            Value::list(vec![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3),

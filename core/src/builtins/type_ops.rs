@@ -125,9 +125,11 @@ pub fn type_of(args: &[Value]) -> futures::future::LocalBoxFuture<'static, Resul
             Value::Macro { .. } => "macro",
             Value::List(_) => "list",
             Value::Vector(_) => "vector",
+            Value::Set(_) => "set",
             Value::Map(_) | Value::MapLiteral(_) => "map",
             Value::Nil => "nil",
             Value::Channel(_) => "channel",
+            Value::Ref(_) => "ref",
             Value::Atom(_) => "atom",
         };
         Ok(Value::String(type_name.to_string()))
@@ -156,6 +158,7 @@ pub fn is_empty(args: &[Value]) -> futures::future::LocalBoxFuture<'static, Resu
         match &args[0] {
             Value::List(l) => Ok(Value::Bool(l.is_empty())),
             Value::Vector(v) => Ok(Value::Bool(v.is_empty())),
+            Value::Set(xs) => Ok(Value::Bool(xs.is_empty())),
             Value::Map(m) => Ok(Value::Bool(m.is_empty())),
             Value::MapLiteral(m) => Ok(Value::Bool(m.is_empty())),
             Value::String(s) => Ok(Value::Bool(s.is_empty())),
@@ -177,7 +180,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_is_list() {
-        assert_eq!(is_list(&[Value::List(vec![])]).await, Ok(Value::Bool(true)));
+        assert_eq!(is_list(&[Value::list(vec![])]).await, Ok(Value::Bool(true)));
         assert_eq!(is_list(&[Value::Nil]).await, Ok(Value::Bool(true)));
         assert_eq!(is_list(&[Value::Integer(1)]).await, Ok(Value::Bool(false)));
     }
@@ -212,11 +215,11 @@ mod tests {
     async fn test_is_empty() {
         assert_eq!(is_empty(&[Value::Nil]).await, Ok(Value::Bool(true)));
         assert_eq!(
-            is_empty(&[Value::List(vec![])]).await,
+            is_empty(&[Value::list(vec![])]).await,
             Ok(Value::Bool(true))
         );
         assert_eq!(
-            is_empty(&[Value::List(vec![Value::Integer(1)])]).await,
+            is_empty(&[Value::list(vec![Value::Integer(1)])]).await,
             Ok(Value::Bool(false))
         );
         assert_eq!(

@@ -23,7 +23,7 @@ fn invoke(name: &str, args: &[Value]) -> Result<Value, String> {
                 ticks.step()?;
                 values.push(Value::String(part.to_owned()));
             }
-            Value::List(values)
+            Value::List(values.into())
         }
     })
 }

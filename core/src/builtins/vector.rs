@@ -3,7 +3,7 @@ use futures::future::LocalBoxFuture;
 
 pub fn vector(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     let args_vec = args.to_vec();
-    Box::pin(async move { Ok(Value::Vector(args_vec)) })
+    Box::pin(async move { Ok(Value::Vector(args_vec.into())) })
 }
 
 pub fn count(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
@@ -14,6 +14,7 @@ pub fn count(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     Box::pin(async move {
         match arg.into_map_view() {
             Value::List(l) | Value::Vector(l) => Ok(Value::Integer(l.len() as i64)),
+            Value::Set(xs) => Ok(Value::Integer(xs.len() as i64)),
             Value::Map(m) => Ok(Value::Integer(m.len() as i64)),
             Value::String(s) => Ok(Value::Integer(s.chars().count() as i64)),
             Value::Nil => Ok(Value::Integer(0)),
@@ -43,19 +44,8 @@ pub fn nth(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
         };
 
         match col {
-            Value::List(l) => {
-                if index < l.len() {
-                    Ok(l[index].clone())
-                } else {
-                    Ok(Value::Nil)
-                }
-            }
-            Value::Vector(v) => {
-                if index < v.len() {
-                    Ok(v[index].clone())
-                } else {
-                    Ok(Value::Nil)
-                }
+            Value::List(items) | Value::Vector(items) => {
+                Ok(items.get(index).cloned().unwrap_or(Value::Nil))
             }
             Value::Nil => Ok(Value::Nil),
             _ => Err(format!("nth: expected collection, got {}", col)),
@@ -78,7 +68,7 @@ pub fn conj(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
                 // Clojure: (conj '(1 2) 3 4) -> (4 3 1 2)
                 let mut new_list = l;
                 for item in items {
-                    new_list.insert(0, item);
+                    new_list.push_front(item);
                 }
                 Ok(Value::List(new_list))
             }
@@ -91,11 +81,17 @@ pub fn conj(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
                 }
                 Ok(Value::Vector(new_vec))
             }
+            Value::Set(mut xs) => {
+                for item in items {
+                    xs.insert(item.into_data());
+                }
+                Ok(Value::Set(xs))
+            }
             Value::Nil => {
                 // Treat nil as empty list
-                let mut new_list = Vec::new();
+                let mut new_list = crate::sequence::Sequence::default();
                 for item in items {
-                    new_list.insert(0, item);
+                    new_list.push_front(item);
                 }
                 Ok(Value::List(new_list))
             }

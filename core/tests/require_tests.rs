@@ -60,7 +60,7 @@ async fn test_require_core_loads_stdlib_functions_and_macros() {
 
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(2),
             Value::Integer(4),
             Value::Integer(20),
@@ -163,7 +163,7 @@ async fn test_require_file_loads_once_by_canonical_path() {
 
     assert_eq!(
         res,
-        Value::List(vec![Value::Integer(1), Value::Integer(15)])
+        Value::list(vec![Value::Integer(1), Value::Integer(15)])
     );
 
     let _ = fs::remove_dir_all(&dir);
@@ -300,16 +300,16 @@ async fn test_require_core_threading_macros() {
 
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(6),
             Value::Integer(2),
             Value::Integer(5),
-            Value::List(vec![
+            Value::list(vec![
                 Value::Integer(2),
                 Value::Integer(3),
                 Value::Integer(4)
             ]),
-            Value::List(vec![Value::Integer(3), Value::Integer(4)]),
+            Value::list(vec![Value::Integer(3), Value::Integer(4)]),
             Value::Integer(30),
             Value::Integer(100),
             Value::Nil,
@@ -335,7 +335,7 @@ async fn test_require_core_threading_macros_in_defun() {
     .await
     .unwrap();
 
-    assert_eq!(res, Value::List(vec![Value::Integer(0)]));
+    assert_eq!(res, Value::list(vec![Value::Integer(0)]));
 }
 
 #[tokio::test]
@@ -414,7 +414,7 @@ async fn local_imports_expose_only_qualified_exports_and_really_compile() {
         eval_str("(earlier (list 1 2))", &mut i, &mut env)
             .await
             .unwrap(),
-        Value::List(vec![Value::Integer(1), Value::Integer(2)])
+        Value::list(vec![Value::Integer(1), Value::Integer(2)])
     );
     assert_eq!(
         eval_str("(earlier-let)", &mut i, &mut env).await.unwrap(),

@@ -33,7 +33,7 @@ async fn lambda_bindings_match_in_the_interpreter_and_jit() {
             let call = if name == "parameter-binding-probe" {
                 parse("(parameter-binding-probe 1 6 7)").unwrap().remove(0)
             } else {
-                Value::List(vec![Value::Symbol(name.into())])
+                Value::list(vec![Value::Symbol(name.into())])
             };
             let result = interpreter.eval(call, &mut env).await.unwrap();
             let expected = parse(expected).unwrap().remove(0);

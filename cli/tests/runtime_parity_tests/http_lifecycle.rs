@@ -174,7 +174,12 @@ fn http_signal_drains_active_response_and_expires_stalled_body() {
         result.clear();
         stalled.read_to_string(&mut result).unwrap();
         assert!(result.is_empty(), "{mode} {result}");
-        assert!(start.elapsed() >= Duration::from_millis(1100));
+        assert!(
+            start.elapsed() >= Duration::from_millis(1100),
+            "{mode} drained in {:?}, child status {:?}",
+            start.elapsed(),
+            child.try_wait()
+        );
         exited(mode, child);
     });
 }

@@ -7,11 +7,11 @@ async fn test_defun_basic() {
     let mut interpreter = default_interpreter();
 
     // (defun add2 (x) (+ x 2))
-    let defun_expr = Value::List(vec![
+    let defun_expr = Value::list(vec![
         Value::Symbol("defun".to_string()),
         Value::Symbol("add2".to_string()),
-        Value::List(vec![Value::Symbol("x".to_string())]),
-        Value::List(vec![
+        Value::list(vec![Value::Symbol("x".to_string())]),
+        Value::list(vec![
             Value::Symbol("+".to_string()),
             Value::Symbol("x".to_string()),
             Value::Integer(2),
@@ -24,7 +24,7 @@ async fn test_defun_basic() {
         .unwrap();
 
     // (add2 3)
-    let call_expr = Value::List(vec![Value::Symbol("add2".to_string()), Value::Integer(3)]);
+    let call_expr = Value::list(vec![Value::Symbol("add2".to_string()), Value::Integer(3)]);
     let res = interpreter.eval(call_expr, &mut env.clone()).await;
     assert_eq!(res.unwrap(), Value::Integer(5));
 }
@@ -35,10 +35,10 @@ async fn test_defun_error_arg_count() {
     let mut interpreter = default_interpreter();
 
     // (defun func (x) x)
-    let defun_expr = Value::List(vec![
+    let defun_expr = Value::list(vec![
         Value::Symbol("defun".to_string()),
         Value::Symbol("func".to_string()),
-        Value::List(vec![Value::Symbol("x".to_string())]),
+        Value::list(vec![Value::Symbol("x".to_string())]),
         Value::Symbol("x".to_string()),
     ]);
     interpreter
@@ -47,7 +47,7 @@ async fn test_defun_error_arg_count() {
         .unwrap();
 
     // (func 1 2) -> Should fail
-    let call_expr = Value::List(vec![
+    let call_expr = Value::list(vec![
         Value::Symbol("func".to_string()),
         Value::Integer(1),
         Value::Integer(2),
@@ -67,11 +67,11 @@ async fn test_let_sequential_vs_parallel() {
     // If parallel, y gets value of x from OUTER scope (100).
     // If sequential, y gets value of x from CURRENT binding (1).
     // Current impl is parallel.
-    let let_expr = Value::List(vec![
+    let let_expr = Value::list(vec![
         Value::Symbol("let".to_string()),
-        Value::List(vec![
-            Value::List(vec![Value::Symbol("x".to_string()), Value::Integer(1)]),
-            Value::List(vec![
+        Value::list(vec![
+            Value::list(vec![Value::Symbol("x".to_string()), Value::Integer(1)]),
+            Value::list(vec![
                 Value::Symbol("y".to_string()),
                 Value::Symbol("x".to_string()),
             ]),
@@ -87,15 +87,15 @@ async fn test_let_shadowing() {
     let env = default_env();
     let mut interpreter = default_interpreter();
     // (let ((x 10)) (let ((x 20)) x)) -> 20
-    let let_expr = Value::List(vec![
+    let let_expr = Value::list(vec![
         Value::Symbol("let".to_string()),
-        Value::List(vec![Value::List(vec![
+        Value::list(vec![Value::list(vec![
             Value::Symbol("x".to_string()),
             Value::Integer(10),
         ])]),
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("let".to_string()),
-            Value::List(vec![Value::List(vec![
+            Value::list(vec![Value::list(vec![
                 Value::Symbol("x".to_string()),
                 Value::Integer(20),
             ])]),
@@ -115,11 +115,11 @@ async fn test_spawn_execution() {
             let mut interpreter = default_interpreter();
 
             // (defun task () (+ 1 2))
-            let defun_expr = Value::List(vec![
+            let defun_expr = Value::list(vec![
                 Value::Symbol("defun".to_string()),
                 Value::Symbol("task".to_string()),
-                Value::List(vec![]),
-                Value::List(vec![
+                Value::list(vec![]),
+                Value::list(vec![
                     Value::Symbol("+".to_string()),
                     Value::Integer(1),
                     Value::Integer(2),
@@ -131,7 +131,7 @@ async fn test_spawn_execution() {
                 .unwrap();
 
             // (spawn task)
-            let spawn_expr = Value::List(vec![
+            let spawn_expr = Value::list(vec![
                 Value::Symbol("spawn".to_string()),
                 Value::Symbol("task".to_string()),
             ]);
@@ -159,14 +159,14 @@ async fn test_spawn_with_arguments() {
             let mut interpreter = default_interpreter();
 
             // (defun increment_counter (amount) (setq counter (+ counter amount)))
-            let defun_expr = Value::List(vec![
+            let defun_expr = Value::list(vec![
                 Value::Symbol("defun".to_string()),
                 Value::Symbol("increment_counter".to_string()),
-                Value::List(vec![Value::Symbol("amount".to_string())]),
-                Value::List(vec![
+                Value::list(vec![Value::Symbol("amount".to_string())]),
+                Value::list(vec![
                     Value::Symbol("setq".to_string()),
                     Value::Symbol("counter".to_string()),
-                    Value::List(vec![
+                    Value::list(vec![
                         Value::Symbol("+".to_string()),
                         Value::Symbol("counter".to_string()),
                         Value::Symbol("amount".to_string()),
@@ -179,7 +179,7 @@ async fn test_spawn_with_arguments() {
                 .unwrap();
 
             // (spawn increment_counter 10)
-            let spawn_expr = Value::List(vec![
+            let spawn_expr = Value::list(vec![
                 Value::Symbol("spawn".to_string()),
                 Value::Symbol("increment_counter".to_string()),
                 Value::Integer(10),
@@ -209,11 +209,11 @@ async fn test_eval_form() {
     let mut interpreter = default_interpreter();
 
     // (eval '(+ 1 2)) -> 3
-    let eval_expr = Value::List(vec![
+    let eval_expr = Value::list(vec![
         Value::Symbol("eval".to_string()),
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("quote".to_string()),
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("+".to_string()),
                 Value::Integer(1),
                 Value::Integer(2),
@@ -231,12 +231,12 @@ async fn test_apply_form() {
     let mut interpreter = default_interpreter();
 
     // (apply + '(1 2 3)) -> 6
-    let apply_expr = Value::List(vec![
+    let apply_expr = Value::list(vec![
         Value::Symbol("apply".to_string()),
         Value::Symbol("+".to_string()),
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("quote".to_string()),
-            Value::List(vec![
+            Value::list(vec![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3),
@@ -254,7 +254,7 @@ async fn test_while_form() {
     let mut interpreter = default_interpreter();
 
     // Define a variable x = 0
-    let defvar_expr = Value::List(vec![
+    let defvar_expr = Value::list(vec![
         Value::Symbol("defvar".to_string()),
         Value::Symbol("x".to_string()),
         Value::Integer(0),
@@ -265,17 +265,17 @@ async fn test_while_form() {
         .unwrap();
 
     // (while (< x 3) (setq x (+ x 1))) -> nil or last result
-    let while_expr = Value::List(vec![
+    let while_expr = Value::list(vec![
         Value::Symbol("while".to_string()),
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("<".to_string()),
             Value::Symbol("x".to_string()),
             Value::Integer(3),
         ]),
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("setq".to_string()),
             Value::Symbol("x".to_string()),
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("+".to_string()),
                 Value::Symbol("x".to_string()),
                 Value::Integer(1),

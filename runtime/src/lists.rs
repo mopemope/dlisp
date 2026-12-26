@@ -81,7 +81,7 @@ pub(crate) unsafe fn vector_to_vec(val: *mut DlispValue) -> Vec<*mut DlispValue>
             let len = (*vec_data).len;
             let data = (*vec_data).data;
             for i in 0..len {
-                out.push(*data.add(i));
+                out.push(data.get(i));
             }
         }
         out
@@ -158,10 +158,7 @@ pub unsafe extern "C" fn dlisp_last(val: *mut DlispValue) -> *mut DlispValue {
                     .copied()
                     .unwrap_or_else(crate::constructors::nil_value)
             }
-            _ => {
-                eprintln!("Type Error: last requires a list or vector argument");
-                std::process::abort();
-            }
+            _ => crate::errors::raise_message("last requires a list or vector argument"),
         }
     }
 }
@@ -196,10 +193,7 @@ pub unsafe extern "C" fn dlisp_butlast(val: *mut DlispValue) -> *mut DlispValue 
                 }
                 rv
             }
-            _ => {
-                eprintln!("Type Error: butlast requires a list or vector argument");
-                std::process::abort();
-            }
+            _ => crate::errors::raise_message("butlast requires a list or vector argument"),
         };
         std::hint::black_box(val);
         result
@@ -218,7 +212,7 @@ pub(crate) unsafe fn visit_sequence(
                 if let Some(data) = (*val).payload.vector_val.as_ref() {
                     for i in 0..data.len {
                         ticks.step()?;
-                        visit(*data.data.add(i), ticks)?;
+                        visit(data.data.get(i), ticks)?;
                     }
                 }
             }

@@ -35,7 +35,7 @@ async fn test_defun_rest_basic() {
     let res = eval_str("(my-list 1 2 3)", &mut interp, &mut env).await;
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3)
@@ -63,9 +63,9 @@ async fn test_defun_mixed_and_rest() {
     let res = eval_str("(my-format \"hello\" 1 2 3)", &mut interp, &mut env).await;
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::String("hello".to_string()),
-            Value::List(vec![
+            Value::list(vec![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3)
@@ -86,7 +86,7 @@ async fn test_defun_mixed_rest_empty() {
     let res = eval_str("(my-format \"hello\")", &mut interp, &mut env).await;
     assert_eq!(
         res,
-        Value::List(vec![Value::String("hello".to_string()), Value::Nil])
+        Value::list(vec![Value::String("hello".to_string()), Value::Nil])
     );
 }
 
@@ -98,7 +98,7 @@ async fn test_lambda_rest_basic() {
     let res = eval_str("((lambda (&rest xs) xs) 10 20 30)", &mut interp, &mut env).await;
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(10),
             Value::Integer(20),
             Value::Integer(30)
@@ -117,10 +117,10 @@ async fn test_lambda_mixed_and_rest() {
     .await;
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(1),
             Value::Integer(2),
-            Value::List(vec![
+            Value::list(vec![
                 Value::Integer(3),
                 Value::Integer(4),
                 Value::Integer(5)

@@ -2223,3 +2223,44 @@ fn check_modules_uninitialized_defvar_does_not_reserve_alias() {
         serde_json::json!({"version": 1, "file": "entry.lisp", "diagnostics": []})
     );
 }
+
+#[test]
+fn repl_keeps_tasks_live_and_redefinitions_visible_between_submissions() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let state = TempDir::new().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dlisp"))
+        .env("XDG_STATE_HOME", state.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        for line in BufReader::new(output).lines() {
+            let line = line.unwrap();
+            if line.ends_with("ready") {
+                let _ = tx.send(());
+            }
+            text.push_str(&line);
+            text.push('\n');
+        }
+        text
+    });
+    writeln!(input,"(defun price () 1)\n(defun total () (+ 10 (price)))\n(total)\n(spawn (lambda () (sleep 25) (print \"ready\")))").unwrap();
+    let ready = rx.recv_timeout(Duration::from_secs(5));
+    writeln!(input, "(defun price () 2)\n(total)").unwrap();
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    let text = reader.join().unwrap();
+    assert!(ready.is_ok(), "{text}");
+    assert!(
+        text.contains("=> 11\n") && text.contains("=> 12\n"),
+        "{text}"
+    );
+}

@@ -20,7 +20,7 @@ async fn test_backquote_literals() {
     // Integers are self-evaluating, should pass through
     assert_eq!(
         run_code("`(1 2 3)").await.unwrap(),
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
@@ -34,7 +34,7 @@ async fn test_backquote_with_symbol() {
     let res = run_code("`(a b c)").await.unwrap();
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("a".to_string()),
             Value::Symbol("b".to_string()),
             Value::Symbol("c".to_string()),
@@ -68,7 +68,7 @@ async fn test_backquote_unquote() {
     let res = run_code("(let ((x 42)) `(1 2 ,x))").await.unwrap();
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(42),
@@ -82,7 +82,7 @@ async fn test_backquote_unquote_expression() {
     let res = run_code("`(a ,(+ 1 2))").await.unwrap();
     assert_eq!(
         res,
-        Value::List(vec![Value::Symbol("a".to_string()), Value::Integer(3),])
+        Value::list(vec![Value::Symbol("a".to_string()), Value::Integer(3),])
     );
 }
 
@@ -91,7 +91,7 @@ async fn test_backquote_unquote_first_position() {
     let res = run_code("(let ((x 'foo)) `(,x 1 2))").await.unwrap();
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Symbol("foo".to_string()),
             Value::Integer(1),
             Value::Integer(2),
@@ -106,7 +106,7 @@ async fn test_backquote_unquote_splicing() {
     let res = run_code("(let ((x '(3 4))) `(1 2 ,@x 5))").await.unwrap();
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
@@ -121,7 +121,7 @@ async fn test_backquote_splicing_at_beginning() {
     let res = run_code("(let ((x '(1 2))) `(,@x 3 4))").await.unwrap();
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
@@ -135,7 +135,7 @@ async fn test_backquote_splicing_at_end() {
     let res = run_code("(let ((x '(3 4))) `(1 2 ,@x))").await.unwrap();
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
@@ -149,7 +149,7 @@ async fn test_backquote_splicing_only() {
     let res = run_code("(let ((x '(1 2 3))) `(,@x))").await.unwrap();
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
@@ -164,7 +164,7 @@ async fn test_backquote_multiple_splicing() {
         .unwrap();
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
@@ -200,7 +200,7 @@ async fn test_backquote_vector() {
     let res = run_code("(let ((x 3)) `[1 2 ,x])").await.unwrap();
     assert_eq!(
         res,
-        Value::Vector(vec![
+        Value::vector(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
@@ -239,7 +239,7 @@ async fn test_backquote_macro_with_splicing() {
     "#;
     assert_eq!(
         run_code(code).await.unwrap(),
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),

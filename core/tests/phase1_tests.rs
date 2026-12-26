@@ -216,7 +216,7 @@ async fn test_first_alias() {
 async fn test_cdr_basic() {
     let (mut interp, mut env) = setup();
     let res = eval_str("(cdr '(1 2 3))", &mut interp, &mut env).await;
-    assert_eq!(res, Value::List(vec![Value::Integer(2), Value::Integer(3)]));
+    assert_eq!(res, Value::list(vec![Value::Integer(2), Value::Integer(3)]));
 }
 
 #[tokio::test]
@@ -230,7 +230,7 @@ async fn test_cdr_single() {
 async fn test_rest_alias() {
     let (mut interp, mut env) = setup();
     let res = eval_str("(rest '(10 20))", &mut interp, &mut env).await;
-    assert_eq!(res, Value::List(vec![Value::Integer(20)]));
+    assert_eq!(res, Value::list(vec![Value::Integer(20)]));
 }
 
 // --- cons ---
@@ -241,7 +241,7 @@ async fn test_cons_to_list() {
     let res = eval_str("(cons 1 '(2 3))", &mut interp, &mut env).await;
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3)
@@ -253,14 +253,14 @@ async fn test_cons_to_list() {
 async fn test_cons_to_nil() {
     let (mut interp, mut env) = setup();
     let res = eval_str("(cons 1 nil)", &mut interp, &mut env).await;
-    assert_eq!(res, Value::List(vec![Value::Integer(1)]));
+    assert_eq!(res, Value::list(vec![Value::Integer(1)]));
 }
 
 #[tokio::test]
 async fn test_cons_to_non_list() {
     let (mut interp, mut env) = setup();
     let res = eval_str("(cons 1 2)", &mut interp, &mut env).await;
-    assert_eq!(res, Value::List(vec![Value::Integer(1), Value::Integer(2)]));
+    assert_eq!(res, Value::list(vec![Value::Integer(1), Value::Integer(2)]));
 }
 
 // --- Combined usage ---
@@ -277,7 +277,7 @@ async fn test_car_cdr_cons_roundtrip() {
     .await;
     assert_eq!(
         res,
-        Value::List(vec![
+        Value::list(vec![
             Value::Integer(1),
             Value::Integer(20),
             Value::Integer(30)

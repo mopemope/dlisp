@@ -24,7 +24,7 @@
 - `dolist` は List、Vector、nil を受け付ける。それ以外の値は `try` で捕捉できるエラーになる
 
 評価と適用:
-- `eval`, `apply`, `quote`, `macroexpand`, `load`, `require`
+- `eval`, `apply`, `txn-apply`, `quote`, `macroexpand`, `load`, `require`
 - `import`, `export`（実験的な[ローカルモジュール](spec.md#ローカルモジュール実験機能)）
 - `quote` の糖衣構文と改行の扱いは [言語仕様](spec.md#評価補助とメタプログラミング) を参照
 
@@ -89,12 +89,15 @@ List:
 
 Vector:
 - `vector`, `conj`
-- `count` は List / Vector の要素数、Map のキー数、文字列の文字数を返す。nil なら 0
+- `count` は List / Vector / Set の要素数、Map のキー数、文字列の文字数を返す。nil なら 0
 - `nth` — List / Vector / nil の位置参照。無効な引数は全経路で捕捉可能なエラー。空リストをインデックスに渡した場合はエラー中に nil と表示
+
+### Set
+- `hash-set`, `set`, `set?`, `set-items`, `disj`。追加は `conj`、所属判定は `contains?` を使う
 
 Map:
 - `hash-map`, `assoc`, `keys` — compiled(JIT/AOT)対応
-- `get` — Map / Vector の参照。キーが存在しない場合や、コレクションが nil または空リストの場合は省略可能な既定値を返す。全経路で利用可能
+- `get` — Map / Vector / Set の参照。キーが存在しない場合や、コレクションが nil または空リストの場合は省略可能な既定値を返す。全経路で利用可能
 - `dissoc`, `vals`, `contains?`, `merge`, `select-keys` — 全経路で利用可能
 
 String:
@@ -120,6 +123,7 @@ Type / error:
 Concurrency:
 - `chan`, `send`, `recv`, `try-recv`, `close`, `channel?`
 - `atom`, `deref`, `reset!`, `atom?`
+- `ref`, `ref?`, `txn-snapshot`, `txn-commit!`。複数セルの更新には下記の dosync を使う
 
 上記の意味論: channel は unbounded FIFO で、send は配送可否を真偽で返し、recv は closed + drained で nil、close は冪等。atom は参照セルで、deref で読み reset! で書き換える(新しい値を返す)。詳細は spec.md 並行実行の節
 
@@ -147,6 +151,8 @@ Concurrency:
 - どちらの検証も成功時は `true`、失敗時は理由を文字列で送出する
 
 `core` module:
+- `union`, `intersection`, `difference` は集合の和・積・差を返す
+- `swap!` は Atom を関数で更新する。`dosync` は複数の Ref の更新をまとめて確定する。低水準の `transact!` とあわせて [並行実行](spec.md#並行実行) を参照
 - `inc`, `dec`, `identity`, `constantly`, `second`, `third`
 - `zero?`, `positive?`, `negative?`, `empty-list?`
 - `when-let`, `if-let` は真偽で分岐する。`when-some`, `if-some` は `nil` だけを欠損として扱う

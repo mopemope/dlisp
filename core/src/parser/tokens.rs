@@ -46,6 +46,7 @@ pub fn tokens(source: &str) -> impl Iterator<Item = Token<'_>> {
                 Kind::String,
                 input[1..].find('"').map_or(input.len(), |n| n + 2),
             ),
+            '#' if input.starts_with("#{") => (Kind::Open, 2),
             '(' | '[' | '{' => (Kind::Open, 1),
             ')' | ']' | '}' => (Kind::Close, 1),
             ',' if input.starts_with(",@") => (Kind::Prefix, 2),

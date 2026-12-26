@@ -1,6 +1,7 @@
+use crate::sequence::Sequence;
+use imbl::HashMap;
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::HashMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -32,19 +33,28 @@ pub enum Value {
         rest_param: Option<String>,
         body: Vec<Value>,
     },
-    List(Vec<Value>),
-    Vector(Vec<Value>),
+    List(Sequence),
+    Vector(Sequence),
     /// Unevaluated pairs in source order, including duplicate keys.
     MapLiteral(Vec<(Value, Value)>),
     Map(HashMap<Value, Value>),
+    Set(imbl::HashSet<Value>),
     /// Handle to a runtime channel (address of its GC-allocated state).
     Channel(u64),
     /// Handle to a runtime atom (address of its GC-allocated state).
     Atom(u64),
+    Ref(u64),
     Nil,
 }
 
 impl Value {
+    pub fn list(values: Vec<Value>) -> Self {
+        Self::List(values.into())
+    }
+    pub fn vector(values: Vec<Value>) -> Self {
+        Self::Vector(values.into())
+    }
+
     /// Visit syntax in source order or an already materialized map in its own order.
     pub(crate) fn map_entries(&self) -> impl Iterator<Item = (&Value, &Value)> {
         let (pairs, map) = match self {
@@ -131,6 +141,8 @@ impl Value {
             Value::Channel(_) => 14,
             Value::Atom(_) => 15,
             Value::MapLiteral(_) => 16,
+            Value::Set(_) => 17,
+            Value::Ref(_) => 18,
         }
     }
 
@@ -156,6 +168,7 @@ impl PartialEq for Value {
             (Value::Vector(a), Value::Vector(b)) => a == b,
             (Value::MapLiteral(a), Value::MapLiteral(b)) => a == b,
             (Value::Map(a), Value::Map(b)) => a == b,
+            (Value::Set(a), Value::Set(b)) => a == b,
             #[allow(clippy::fn_to_numeric_cast)]
             (Value::NativeFunc(a), Value::NativeFunc(b)) => (*a as usize) == (*b as usize),
             (
@@ -197,7 +210,7 @@ impl PartialEq for Value {
                 },
             ) => a_args == b_args && a_rest == b_rest && a_body == b_body,
             (Value::Channel(a), Value::Channel(b)) => a == b,
-            (Value::Atom(a), Value::Atom(b)) => a == b,
+            (Value::Ref(a), Value::Ref(b)) | (Value::Atom(a), Value::Atom(b)) => a == b,
             _ => false,
         }
     }
@@ -220,6 +233,11 @@ impl Hash for Value {
             Value::List(l) => l.hash(state),
             Value::Vector(v) => v.hash(state),
             Value::MapLiteral(m) => m.hash(state),
+            Value::Set(m) => {
+                let mut xs: Vec<_> = m.iter().collect();
+                xs.sort();
+                xs.hash(state);
+            }
             Value::Map(m) => {
                 // HashMap is not Hash, need custom strategy.
                 // Sort entries by key (Value implements Ord) and hash.
@@ -257,7 +275,7 @@ impl Hash for Value {
                 rest_param.hash(state);
                 body.hash(state);
             }
-            Value::Channel(addr) | Value::Atom(addr) => addr.hash(state),
+            Value::Channel(addr) | Value::Atom(addr) | Value::Ref(addr) => addr.hash(state),
         }
     }
 }
@@ -286,6 +304,13 @@ impl Ord for Value {
             (Value::List(a), Value::List(b)) => a.cmp(b),
             (Value::Vector(a), Value::Vector(b)) => a.cmp(b),
             (Value::MapLiteral(a), Value::MapLiteral(b)) => a.cmp(b),
+            (Value::Set(a), Value::Set(b)) => {
+                let mut left: Vec<_> = a.iter().collect();
+                let mut right: Vec<_> = b.iter().collect();
+                left.sort();
+                right.sort();
+                left.cmp(&right)
+            }
             (Value::Map(a), Value::Map(b)) => {
                 // To compare maps, we can sort them and compare entries
                 let mut entries_a: Vec<_> = a.iter().collect();
@@ -310,18 +335,27 @@ impl Ord for Value {
                     args: a_a,
                     rest_param: a_r,
                     body: a_b,
-                    ..
+                    jit_code: a_jit,
+                    env: a_env,
                 },
                 Value::UserFunc {
                     args: b_a,
                     rest_param: b_r,
                     body: b_b,
-                    ..
+                    jit_code: b_jit,
+                    env: b_env,
                 },
             ) => a_a
                 .cmp(b_a)
                 .then_with(|| a_r.cmp(b_r))
-                .then_with(|| a_b.cmp(b_b)),
+                .then_with(|| a_b.cmp(b_b))
+                .then_with(|| a_jit.cmp(b_jit))
+                .then_with(|| {
+                    a_env
+                        .as_ref()
+                        .map(Rc::as_ptr)
+                        .cmp(&b_env.as_ref().map(Rc::as_ptr))
+                }),
             (
                 Value::Macro {
                     args: a_a,
@@ -338,7 +372,7 @@ impl Ord for Value {
                 .then_with(|| a_r.cmp(b_r))
                 .then_with(|| a_b.cmp(b_b)),
             (Value::Channel(a), Value::Channel(b)) => a.cmp(b),
-            (Value::Atom(a), Value::Atom(b)) => a.cmp(b),
+            (Value::Ref(a), Value::Ref(b)) | (Value::Atom(a), Value::Atom(b)) => a.cmp(b),
             _ => Ordering::Equal, // Should be covered by discriminant check
         }
     }
@@ -384,12 +418,44 @@ impl fmt::Display for Value {
                 }
                 write!(f, "}}")
             }
+            Value::Set(xs) => {
+                write!(f, "#{{")?;
+                for (i, x) in xs.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, " ")?;
+                    }
+                    write!(f, "{x}")?;
+                }
+                write!(f, "}}")
+            }
             Value::Nil => write!(f, "nil"),
             Value::NativeFunc(_) => write!(f, "<native-func>"),
             Value::UserFunc { .. } => write!(f, "<user-func>"),
             Value::Macro { .. } => write!(f, "<macro>"),
             Value::Channel(_) => write!(f, "<channel>"),
+            Value::Ref(_) => write!(f, "<ref>"),
             Value::Atom(_) => write!(f, "<atom>"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn closure_key_order_distinguishes_scope_and_code() {
+        let function = |env, jit_code| Value::UserFunc {
+            args: vec![],
+            rest_param: None,
+            body: vec![Value::Nil],
+            env: Some(env),
+            jit_code,
+        };
+        let first = crate::interpreter::default_env();
+        let a = function(first.clone(), None);
+        let b = function(crate::interpreter::default_env(), None);
+        let c = function(first, Some(1));
+        assert_ne!(a.cmp(&b), Ordering::Equal);
+        assert_ne!(a.cmp(&c), Ordering::Equal);
     }
 }

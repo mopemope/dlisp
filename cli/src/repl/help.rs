@@ -133,14 +133,30 @@ fn signature(kind: &str, name: &str, params: &str) -> String {
     format!("{kind}: ({name}{space}{params})")
 }
 
-impl Helper for ReplHelper {}
-impl Highlighter for ReplHelper {}
-impl Validator for ReplHelper {}
-impl Hinter for ReplHelper {
+// Only names cross the blocking readline boundary. The live environment
+// and its Rc-backed values stay on the interpreter thread.
+pub(super) struct Completion {
+    names: Vec<String>,
+    continuation: bool,
+}
+
+impl ReplHelper {
+    pub fn completion(&self) -> Completion {
+        Completion {
+            names: self.names(|_| true),
+            continuation: self.continuation,
+        }
+    }
+}
+
+impl Helper for Completion {}
+impl Highlighter for Completion {}
+impl Validator for Completion {}
+impl Hinter for Completion {
     type Hint = String;
 }
 
-impl Completer for ReplHelper {
+impl Completer for Completion {
     type Candidate = String;
 
     fn complete(
@@ -191,7 +207,14 @@ impl Completer for ReplHelper {
         if comment || string || prefix.is_empty() || prefix.starts_with(':') {
             return none();
         }
-        Ok((start, self.names(|name| name.starts_with(prefix))))
+        Ok((
+            start,
+            self.names
+                .iter()
+                .filter(|name| name.starts_with(prefix))
+                .cloned()
+                .collect(),
+        ))
     }
 }
 
@@ -206,6 +229,7 @@ mod tests {
 
     fn complete(helper: &ReplHelper, line: &str) -> (usize, Vec<String>) {
         helper
+            .completion()
             .complete(line, line.len(), &Context::new(&DefaultHistory::new()))
             .unwrap()
     }
@@ -258,11 +282,13 @@ mod tests {
         let pos = line.find(')').unwrap();
         assert_eq!(
             helper
+                .completion()
                 .complete(line, pos, &Context::new(&ctx_history))
                 .unwrap(),
             (pos - 5, vec!["map-indexed".into()])
         );
         assert!(helper
+            .completion()
             .complete("json-parse", 6, &Context::new(&ctx_history))
             .unwrap()
             .1

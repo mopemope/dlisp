@@ -242,12 +242,28 @@ fn forms_parser<'src>() -> impl Parser<'src, &'src str, Vec<Parsed>, extra::Err<
         let list = items
             .clone()
             .delimited_by(just('('), just(')'))
-            .map_with(|forms, e| Parsed::collection(forms, e.span(), Value::List));
+            .map_with(|forms, e| Parsed::collection(forms, e.span(), |v| Value::List(v.into())));
 
         let vector = items
             .clone()
             .delimited_by(just('['), just(']'))
-            .map_with(|forms, e| Parsed::collection(forms, e.span(), Value::Vector));
+            .map_with(|forms, e| Parsed::collection(forms, e.span(), |v| Value::Vector(v.into())));
+
+        // Like a reader prefix, a set literal expands to an ordinary call.
+        let set = items
+            .clone()
+            .delimited_by(just("#{"), just('}'))
+            .map_with(|mut forms, e| {
+                let span: SimpleSpan = e.span();
+                forms.insert(
+                    0,
+                    Parsed::plain(
+                        Value::Symbol("hash-set".into()),
+                        (span.start..span.start + 2).into(),
+                    ),
+                );
+                Parsed::collection(forms, span, |v| Value::List(v.into()))
+            });
 
         let map = items
             .delimited_by(just('{'), just('}'))
@@ -287,7 +303,7 @@ fn forms_parser<'src>() -> impl Parser<'src, &'src str, Vec<Parsed>, extra::Err<
                 let mut span: SimpleSpan = e.span();
                 span.end = form.syntax.span.end;
                 Parsed::plain(
-                    Value::List(vec![Value::Symbol(name.to_string()), form.value]),
+                    Value::list(vec![Value::Symbol(name.to_string()), form.value]),
                     span,
                 )
             });
@@ -296,7 +312,7 @@ fn forms_parser<'src>() -> impl Parser<'src, &'src str, Vec<Parsed>, extra::Err<
         choice((
             choice((float, int, boolean, nil, string)).map_with(|v, e| Parsed::plain(v, e.span())),
             list,
-            choice((vector, map)),
+            choice((vector, map, set)),
             reader,
             choice((keyword, symbol)).map_with(|v, e| Parsed::plain(v, e.span())),
         ))
@@ -368,7 +384,7 @@ mod tests {
     fn decimal_runs_keep_token_boundaries() {
         assert_eq!(
             parse("[012 007 01.2 012猫]").unwrap(),
-            vec![Value::Vector(vec![
+            vec![Value::vector(vec![
                 Value::Integer(12),
                 Value::Integer(7),
                 Value::Float(1.2),
@@ -623,7 +639,7 @@ mod tests {
         let vals = parse("`a").unwrap();
         assert_eq!(
             vals[0],
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("backquote".to_string()),
                 Value::Symbol("a".to_string())
             ])
@@ -632,7 +648,7 @@ mod tests {
         let vals = parse(",a").unwrap();
         assert_eq!(
             vals[0],
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("unquote".to_string()),
                 Value::Symbol("a".to_string())
             ])
@@ -641,7 +657,7 @@ mod tests {
         let vals = parse(",@a").unwrap();
         assert_eq!(
             vals[0],
-            Value::List(vec![
+            Value::list(vec![
                 Value::Symbol("unquote-splicing".to_string()),
                 Value::Symbol("a".to_string())
             ])
@@ -656,14 +672,14 @@ mod tests {
                 assert_eq!(inner[0], Value::Integer(1));
                 assert_eq!(
                     inner[1],
-                    Value::List(vec![
+                    Value::list(vec![
                         Value::Symbol("unquote".to_string()),
                         Value::Integer(2)
                     ])
                 );
                 assert_eq!(
                     inner[2],
-                    Value::List(vec![
+                    Value::list(vec![
                         Value::Symbol("unquote-splicing".to_string()),
                         Value::Integer(3)
                     ])

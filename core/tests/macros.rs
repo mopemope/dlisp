@@ -95,7 +95,7 @@ async fn macros_inspect_map_data_and_forward_ordered_syntax() {
     }
     assert_eq!(
         result,
-        Value::Vector([1, 2, 3, 4, 6, 7].map(Value::Integer).to_vec())
+        Value::Vector([1, 2, 3, 4, 6, 7].map(Value::Integer).to_vec().into())
     );
 }
 

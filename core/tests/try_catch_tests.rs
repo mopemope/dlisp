@@ -101,7 +101,7 @@ async fn test_throw_list() {
     if let Value::Error(inner) = res {
         assert_eq!(
             *inner,
-            Value::List(vec![
+            Value::list(vec![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3)

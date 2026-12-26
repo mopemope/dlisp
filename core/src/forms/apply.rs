@@ -10,6 +10,15 @@ pub async fn apply_form(
     args: &[Value],
     env: &mut Rc<RefCell<Environment>>,
 ) -> Result<Option<Value>, EvalFailure> {
+    apply_scoped(interpreter, args, env, false).await
+}
+
+pub(super) async fn apply_scoped(
+    interpreter: &mut Interpreter,
+    args: &[Value],
+    env: &mut Rc<RefCell<Environment>>,
+    transactional: bool,
+) -> Result<Option<Value>, EvalFailure> {
     if args.len() < 2 {
         return Err(EvalFailure::message(
             "apply requires at least 2 arguments (function and a list of arguments)",
@@ -50,6 +59,11 @@ pub async fn apply_form(
         }
     }
 
-    let res = interpreter.apply(func_val, eval_args, env).await?;
+    let call = interpreter.apply(func_val, eval_args, env);
+    let res = if transactional {
+        dlisp_runtime::concurrency::in_transaction(call).await?
+    } else {
+        call.await?
+    };
     Ok(Some(res))
 }

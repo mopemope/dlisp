@@ -703,7 +703,7 @@ impl Analysis<'_> {
 
                 // Expand only a statically visible apply tail. Dynamic
                 // spreads still require the conservative forwarding rules.
-                if op == "apply"
+                if matches!(op.as_str(), "apply" | "txn-apply")
                     && let [callee @ Value::Symbol(_), prefix @ .., tail] = args
                     && self.binding(callee, bindings).conversion
                 {
@@ -885,8 +885,12 @@ impl Analysis<'_> {
                                     },
                                 );
                             }
-                            result
-                                .extend(self.body(clause.get(2..).unwrap_or_default(), &mut scope));
+                            result.extend(
+                                self.body(
+                                    clause.as_slice().get(2..).unwrap_or_default(),
+                                    &mut scope,
+                                ),
+                            );
                             bindings.leave_scope(scope);
                             bindings.join(completed);
                             result
@@ -904,7 +908,7 @@ impl Analysis<'_> {
                     | "nth" | "get" | "zip" | "append" | "conj" | "reverse" | "last"
                     | "butlast" | "flatten" | "take" | "drop" | "vector" | "hash-map" | "keys"
                     | "vals" | "assoc" | "dissoc" | "merge" | "select-keys" | "get-in"
-                    | "error-value" => {
+                    | "hash-set" | "set" | "disj" | "set-items" | "error-value" => {
                         if let Some(arguments) = &arguments {
                             arguments
                                 .iter()
@@ -934,6 +938,7 @@ impl Analysis<'_> {
                         || matches!(
                             name,
                             "apply"
+                                | "txn-apply"
                                 | "sort-by"
                                 | "map-indexed"
                                 | "map-keys"
@@ -967,7 +972,7 @@ impl Analysis<'_> {
                         // The output can retain keys, values or callback arguments.
                         let mut result: Sources =
                             inputs.iter().flat_map(|arg| &arg.value).copied().collect();
-                        if op == "apply" {
+                        if matches!(op.as_str(), "apply" | "txn-apply") {
                             self.forwarded_writes(&inputs, true, bindings);
                             // Any element of the spread sequence may supply a fixed or rest argument.
                             if let (Some(signature), Some(tail)) =

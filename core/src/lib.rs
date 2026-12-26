@@ -14,3 +14,4 @@ pub mod jit;
 pub mod jit_runner;
 pub mod macros;
 pub mod parser;
+pub mod sequence;

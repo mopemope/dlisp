@@ -355,6 +355,15 @@ static FUNCTIONS: &[(&str, Entry)] = &[
     custom!("path-extension", text_call),
     custom!("path-absolute?", text_call),
     variadic!("convert-records", crate::dlisp_convert_records),
+    custom!("hash-set"),
+    custom!("set"),
+    custom!("set?"),
+    custom!("disj"),
+    custom!("set-items"),
+    custom!("ref"),
+    custom!("ref?"),
+    custom!("txn-snapshot"),
+    custom!("txn-commit!"),
 ];
 
 const ALIASES: &[(&str, &str)] = &[
@@ -508,6 +517,8 @@ mod tests {
             ("delete-file", 81),
             ("path-absolute?", 151),
             ("convert-records", 152),
+            ("hash-set", 153),
+            ("txn-commit!", 161),
         ] {
             assert_eq!(id(name), Some(expected), "{name}");
         }

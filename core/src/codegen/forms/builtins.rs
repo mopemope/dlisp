@@ -29,6 +29,15 @@ pub fn compile_builtin<M: Module>(
         "pow" => ctx.compile_indirect_call(op, list),
         "min" => ctx.compile_indirect_call(op, list),
         "max" => ctx.compile_indirect_call(op, list),
+        "hash-set" => ctx.compile_indirect_call(op, list),
+        "set" => ctx.compile_indirect_call(op, list),
+        "set?" => ctx.compile_indirect_call(op, list),
+        "disj" => ctx.compile_indirect_call(op, list),
+        "set-items" => ctx.compile_indirect_call(op, list),
+        "ref" => ctx.compile_indirect_call(op, list),
+        "ref?" => ctx.compile_indirect_call(op, list),
+        "txn-snapshot" => ctx.compile_indirect_call(op, list),
+        "txn-commit!" => ctx.compile_indirect_call(op, list),
         "sort" => ctx.compile_indirect_call(op, list),
         "format" => ctx.compile_indirect_call(op, list),
         "gensym" => ctx.compile_indirect_call(op, list),
@@ -191,6 +200,11 @@ pub fn compile_builtin<M: Module>(
             // The evaluator checks the form before evaluating even the callee.
             let list = if list.len() < 3 { &list[..1] } else { list };
             compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_apply)
+        }
+        "txn-apply" => {
+            // The evaluator checks the form before evaluating even the callee.
+            let list = if list.len() < 3 { &list[..1] } else { list };
+            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_txn_apply)
         }
         "sort-by" => compile_binary_builtin_with_throw_escape(
             ctx,
@@ -447,7 +461,12 @@ pub fn compile_builtin<M: Module>(
         "channel?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_channel_p),
         "atom" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_atom_new),
         "deref" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_atom_deref),
-        "reset!" => compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_atom_reset),
+        "reset!" => compile_binary_builtin_with_throw_escape(
+            ctx,
+            op,
+            list,
+            ctx.builtins.funcs.dlisp_atom_reset,
+        ),
         "atom?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_atom_p),
         _ => unreachable!("Unknown builtin: {}", op),
     }
@@ -775,7 +794,7 @@ fn compile_vector_literal<M: Module>(
         return Err("vector form requires at least operator".to_string());
     }
     let args = list[1..].to_vec();
-    let vec_val = Value::Vector(args);
+    let vec_val = Value::Vector(args.into());
     ctx.compile_expr(&vec_val)
 }
 

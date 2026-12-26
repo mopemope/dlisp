@@ -19,6 +19,8 @@ fn type_name(v: &Value) -> &'static str {
         Value::Map(_) | Value::MapLiteral(_) => "map",
         Value::Nil => "nil",
         Value::Channel(_) => "channel",
+        Value::Set(_) => "set",
+        Value::Ref(_) => "ref",
         Value::Atom(_) => "atom",
         _ => "value",
     }
@@ -158,7 +160,11 @@ pub fn deref(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
         if args.len() != 1 {
             return Err("deref requires exactly 1 argument (atom)".to_string());
         }
-        let addr = require_atom(&args[0], "deref")?;
+        let addr = if let Value::Ref(addr) = args[0] {
+            addr
+        } else {
+            require_atom(&args[0], "deref")?
+        };
         let val = unsafe { dlisp_runtime::dlisp_atom_deref(handle_ptr(addr)) };
         unsafe { from_runtime(val) }
     })
@@ -185,4 +191,39 @@ pub fn atom_p(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
         }
         Ok(Value::Bool(matches!(args[0], Value::Atom(_))))
     })
+}
+
+fn transaction(name: &'static str, args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
+    let args = args.to_vec();
+    Box::pin(async move {
+        unsafe {
+            // A runtime vector keeps converted inputs visible to the collector.
+            let roots = dlisp_runtime::dlisp_make_vector(args.len());
+            let mut pointers = Vec::with_capacity(args.len());
+            for arg in &args {
+                let ptr = to_runtime(arg)?;
+                dlisp_runtime::dlisp_vector_push(roots, ptr);
+                pointers.push(ptr);
+            }
+            let result =
+                dlisp_runtime::concurrency::transaction(name, &pointers).map_err(str::to_owned)?;
+            std::hint::black_box(roots);
+            from_runtime(result)
+        }
+    })
+}
+pub fn ref_new(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
+    transaction("ref", args)
+}
+pub fn ref_p(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
+    Box::pin(futures::future::ready(match args {
+        [v] => Ok(Value::Bool(matches!(v, Value::Ref(_)))),
+        _ => Err("ref and ref? require exactly 1 argument".into()),
+    }))
+}
+pub fn snapshot(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
+    transaction("txn-snapshot", args)
+}
+pub fn commit(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
+    transaction("txn-commit!", args)
 }

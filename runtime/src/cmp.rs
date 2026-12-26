@@ -103,7 +103,11 @@ unsafe fn compare_values(
             && types.0 == types.1
             && matches!(
                 types.0,
-                ValueType::List | ValueType::Vector | ValueType::Map | ValueType::Error
+                ValueType::List
+                    | ValueType::Vector
+                    | ValueType::Map
+                    | ValueType::Set
+                    | ValueType::Error
             )
             && !compared.insert((a, b))
         {
@@ -155,9 +159,9 @@ unsafe fn compare_values(
                 };
                 x.len == y.len
                     && (0..x.len)
-                        .all(|i| compare_values(*x.data.add(i), *y.data.add(i), strict, compared))
+                        .all(|i| compare_values(x.data.get(i), y.data.get(i), strict, compared))
             }
-            (ValueType::Map, ValueType::Map) => {
+            (ValueType::Map, ValueType::Map) | (ValueType::Set, ValueType::Set) => {
                 let x = (*a).payload.map_val;
                 let y = (*b).payload.map_val;
                 if x.is_null() || y.is_null() {
@@ -165,13 +169,15 @@ unsafe fn compare_values(
                 }
                 (*x).len == (*y).len
                     && map_entries(x).all(|(key, value)| {
-                        map_lookup(y, key)
-                            .is_some_and(|other| compare_values(value, other, strict, compared))
+                        map_lookup(y, key).is_some_and(|other| {
+                            types.0 == ValueType::Set
+                                || compare_values(value, other, strict, compared)
+                        })
                     })
             }
-            (ValueType::Channel, ValueType::Channel) | (ValueType::Atom, ValueType::Atom) => {
-                (*a).opaque_ptr() == (*b).opaque_ptr()
-            }
+            (ValueType::Channel, ValueType::Channel)
+            | (ValueType::Ref, ValueType::Ref)
+            | (ValueType::Atom, ValueType::Atom) => (*a).opaque_ptr() == (*b).opaque_ptr(),
             (ValueType::Error, ValueType::Error) if strict => compare_values(
                 (*a).opaque_ptr().cast(),
                 (*b).opaque_ptr().cast(),

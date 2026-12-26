@@ -3,34 +3,13 @@ use std::ffi::c_void;
 use tokio::runtime::Runtime;
 
 use crate::constructors::dlisp_make_int;
-use crate::gc::{
-    GC_call_with_stack_base, GC_get_stack_base, GC_register_my_thread, GC_stack_base,
-    GC_unregister_my_thread, dlisp_gc_init,
-};
+use crate::gc::{GC_call_with_stack_base, dlisp_gc_init};
 use crate::value::{DlispValue, ValueType};
 
-const GC_SUCCESS: i32 = 0;
-
-/// Runs `f` on a GC-registered thread.
-///
-/// Compiled programs allocate from worker threads (tokio blocking pool);
-/// Boehm aborts with "Collecting from unknown thread" if such a thread
-/// triggers a collection without being registered. Registration is
-/// per-thread and must be undone before the pooled thread exits.
+/// Register the worker for its lifetime, including between pooled tasks.
 pub fn with_gc_registered<T>(f: impl FnOnce() -> T) -> T {
     dlisp_gc_init();
-    unsafe {
-        let mut stack_base = GC_stack_base {
-            mem_base: std::ptr::null_mut(),
-        };
-        let registered = GC_get_stack_base(&mut stack_base) == GC_SUCCESS
-            && GC_register_my_thread(&stack_base) == GC_SUCCESS;
-        let out = f();
-        if registered {
-            GC_unregister_my_thread();
-        }
-        out
-    }
+    f()
 }
 
 // Wrapper callbacks for GC_call_with_stack_base

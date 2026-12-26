@@ -82,7 +82,7 @@ async fn run_suite(file: &Path) -> Result<i32, String> {
 
         // Use the ordinary application path, in a fresh lambda scope per test.
         match interpreter
-            .eval(Value::List(vec![function]), &mut env)
+            .eval(Value::List(vec![function].into()), &mut env)
             .await
         {
             Ok(_) => {
@@ -105,7 +105,8 @@ fn test_parts(declaration: Value) -> Option<(String, Value)> {
     let Value::List(pair) = declaration else {
         return None;
     };
-    let [Value::Symbol(name), Value::List(function)]: [Value; 2] = pair.try_into().ok()? else {
+    let [Value::Symbol(name), Value::List(function)]: [Value; 2] = pair.to_vec().try_into().ok()?
+    else {
         return None;
     };
     if !matches!(function.as_slice(), [Value::Symbol(op), Value::List(params), _, ..] if op == "lambda" && params.is_empty())
