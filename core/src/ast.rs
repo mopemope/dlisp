@@ -1,4 +1,5 @@
 use crate::sequence::Sequence;
+use dlisp_runtime::gc::Root;
 use imbl::HashMap;
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -40,10 +41,11 @@ pub enum Value {
     Map(HashMap<Value, Value>),
     Set(imbl::HashSet<Value>),
     /// Handle to a runtime channel (address of its GC-allocated state).
-    Channel(u64),
+    Channel(Root),
     /// Handle to a runtime atom (address of its GC-allocated state).
-    Atom(u64),
-    Ref(u64),
+    Atom(Root),
+    Ref(Root),
+    Task(Root),
     Nil,
 }
 
@@ -143,6 +145,7 @@ impl Value {
             Value::MapLiteral(_) => 16,
             Value::Set(_) => 17,
             Value::Ref(_) => 18,
+            Value::Task(_) => 19,
         }
     }
 
@@ -210,7 +213,9 @@ impl PartialEq for Value {
                 },
             ) => a_args == b_args && a_rest == b_rest && a_body == b_body,
             (Value::Channel(a), Value::Channel(b)) => a == b,
-            (Value::Ref(a), Value::Ref(b)) | (Value::Atom(a), Value::Atom(b)) => a == b,
+            (Value::Task(a), Value::Task(b))
+            | (Value::Ref(a), Value::Ref(b))
+            | (Value::Atom(a), Value::Atom(b)) => a == b,
             _ => false,
         }
     }
@@ -275,7 +280,9 @@ impl Hash for Value {
                 rest_param.hash(state);
                 body.hash(state);
             }
-            Value::Channel(addr) | Value::Atom(addr) | Value::Ref(addr) => addr.hash(state),
+            Value::Channel(addr) | Value::Atom(addr) | Value::Ref(addr) | Value::Task(addr) => {
+                addr.hash(state)
+            }
         }
     }
 }
@@ -372,7 +379,9 @@ impl Ord for Value {
                 .then_with(|| a_r.cmp(b_r))
                 .then_with(|| a_b.cmp(b_b)),
             (Value::Channel(a), Value::Channel(b)) => a.cmp(b),
-            (Value::Ref(a), Value::Ref(b)) | (Value::Atom(a), Value::Atom(b)) => a.cmp(b),
+            (Value::Task(a), Value::Task(b))
+            | (Value::Ref(a), Value::Ref(b))
+            | (Value::Atom(a), Value::Atom(b)) => a.cmp(b),
             _ => Ordering::Equal, // Should be covered by discriminant check
         }
     }
@@ -433,6 +442,7 @@ impl fmt::Display for Value {
             Value::UserFunc { .. } => write!(f, "<user-func>"),
             Value::Macro { .. } => write!(f, "<macro>"),
             Value::Channel(_) => write!(f, "<channel>"),
+            Value::Task(_) => write!(f, "<task>"),
             Value::Ref(_) => write!(f, "<ref>"),
             Value::Atom(_) => write!(f, "<atom>"),
         }

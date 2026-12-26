@@ -196,6 +196,20 @@ unsafe fn handle_call(name: &str, args: &[Ptr]) -> Ptr {
 pub(super) unsafe fn dispatch(name: &str, args: &[Ptr]) -> Ptr {
     unsafe {
         match (name, args) {
+            (
+                "task" | "task-timeout" | "await" | "join" | "cancel" | "task-status" | "task?",
+                _,
+            ) => crate::jobs::dispatch(name, args),
+            (
+                "utf8-encode" | "utf8-decode" | "unix-ms" | "monotonic-ms" | "deadline-ms"
+                | "remaining-ms" | "gc-root-count",
+                _,
+            ) => crate::services::dispatch(name, args),
+            ("http-fetch", _) => crate::client::fetch(args),
+            (
+                "chan" | "try-send" | "send-timeout" | "recv-timeout" | "select" | "chan-count",
+                _,
+            ) => crate::concurrency::channel_op(name, args),
             ("error-value", [v]) if (**v).type_ == Error => crate::dlisp_error_value(*v),
             ("error-value", [_]) => raise_message("error-value requires an Error type"),
             ("send" | "recv" | "try-recv" | "close" | "deref" | "reset!", _) => {

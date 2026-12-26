@@ -36,6 +36,28 @@ pub fn compile_builtin<M: Module>(
         "set-items" => ctx.compile_indirect_call(op, list),
         "ref" => ctx.compile_indirect_call(op, list),
         "ref?" => ctx.compile_indirect_call(op, list),
+        "task" => ctx.compile_indirect_call(op, list),
+        "task-timeout" => ctx.compile_indirect_call(op, list),
+        "await" => ctx.compile_indirect_call(op, list),
+        "join" => ctx.compile_indirect_call(op, list),
+        "cancel" => ctx.compile_indirect_call(op, list),
+        "task-status" => ctx.compile_indirect_call(op, list),
+        "task?" => ctx.compile_indirect_call(op, list),
+        "utf8-encode" => ctx.compile_indirect_call(op, list),
+        "utf8-decode" => ctx.compile_indirect_call(op, list),
+        "unix-ms" => ctx.compile_indirect_call(op, list),
+        "monotonic-ms" => ctx.compile_indirect_call(op, list),
+        "deadline-ms" => ctx.compile_indirect_call(op, list),
+        "remaining-ms" => ctx.compile_indirect_call(op, list),
+        "gc-root-count" => ctx.compile_indirect_call(op, list),
+        "tcp-connect" => ctx.compile_indirect_call(op, list),
+        "http-fetch" => ctx.compile_indirect_call(op, list),
+        "try-send" => ctx.compile_indirect_call(op, list),
+        "send-timeout" => ctx.compile_indirect_call(op, list),
+        "recv-timeout" => ctx.compile_indirect_call(op, list),
+        "select" => ctx.compile_indirect_call(op, list),
+        "chan-count" => ctx.compile_indirect_call(op, list),
+        "http-format-headers" => ctx.compile_indirect_call(op, list),
         "txn-snapshot" => ctx.compile_indirect_call(op, list),
         "txn-commit!" => ctx.compile_indirect_call(op, list),
         "sort" => ctx.compile_indirect_call(op, list),
@@ -453,8 +475,17 @@ pub fn compile_builtin<M: Module>(
             ctx.builtins.funcs.dlisp_char_at,
         ),
         // Concurrency
-        "chan" => compile_nullary(ctx, op, list, ctx.builtins.funcs.dlisp_chan_new),
-        "send" => compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_chan_send),
+        "chan" => {
+            if list.len() == 1 {
+                compile_nullary(ctx, op, list, ctx.builtins.funcs.dlisp_chan_new)
+            } else {
+                ctx.compile_indirect_call(op, list)
+            }
+        }
+        "send" => {
+            let result = compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_chan_send)?;
+            ctx.escape_on_thrown(result)
+        }
         "recv" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_chan_recv),
         "try-recv" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_chan_try_recv),
         "close" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_chan_close),
@@ -568,6 +599,8 @@ fn compile_unary<M: Module>(
         op,
         "sleep"
             | "recv"
+            | "try-recv"
+            | "close"
             | "empty?"
             | "reverse"
             | "last"

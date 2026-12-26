@@ -1,5 +1,6 @@
 use crate::ast::Value;
 use crate::builtins::io;
+use crate::builtins::jobs;
 use crate::environment::Environment;
 use crate::eval_failure::EvalFailure;
 use crate::interpreter::Interpreter;
@@ -32,6 +33,20 @@ pub(super) async fn apply_with_source(
             if args.len() >= 6 && func == Value::NativeFunc(io::convert_records) =>
         {
             convert_records(interpreter, args, env).await
+        }
+        Value::NativeFunc(_)
+            if func == Value::NativeFunc(jobs::task)
+                || func == Value::NativeFunc(jobs::task_timeout) =>
+        {
+            jobs::start(
+                interpreter,
+                env,
+                args,
+                func == Value::NativeFunc(jobs::task_timeout),
+            )
+        }
+        Value::NativeFunc(_) if func == Value::NativeFunc(jobs::await_job) => {
+            jobs::await_result(interpreter, &args).await
         }
         Value::NativeFunc(f) => f(&args).await.map_err(EvalFailure::from),
         Value::UserFunc {
@@ -67,7 +82,10 @@ pub(super) async fn apply_with_source(
             // Use the evaluator for blocking I/O and channel receives when local peers need
             // the same thread. Choose before executing any of the body.
             if let Some(code_ptr) = jit_code {
-                let fallback = if interpreter.has_other_local_tasks()
+                let fallback = if dlisp_runtime::http_cancel::in_job() {
+                    // A local job must yield even in a CPU loop so its parent can cancel it.
+                    Some(Fallback::LocalTasks)
+                } else if interpreter.has_other_local_tasks()
                     && let Some(reason) = interpreter.jit.local_task_fallback(code_ptr, &args)
                 {
                     Some(reason)

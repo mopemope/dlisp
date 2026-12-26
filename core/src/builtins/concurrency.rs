@@ -1,5 +1,5 @@
 use crate::ast::Value;
-use dlisp_runtime::value::{DlispValue, ValueType};
+use dlisp_runtime::value::DlispValue;
 use futures::future::LocalBoxFuture;
 
 use crate::jit_runner::{runtime_to_value, value_to_runtime};
@@ -20,6 +20,7 @@ fn type_name(v: &Value) -> &'static str {
         Value::Nil => "nil",
         Value::Channel(_) => "channel",
         Value::Set(_) => "set",
+        Value::Task(_) => "task",
         Value::Ref(_) => "ref",
         Value::Atom(_) => "atom",
         _ => "value",
@@ -46,7 +47,7 @@ fn handle_ptr(addr: u64) -> *mut DlispValue {
 
 fn require_channel(arg: &Value, op: &str) -> Result<u64, String> {
     match arg {
-        Value::Channel(addr) => Ok(*addr),
+        Value::Channel(addr) => Ok(addr.address()),
         other => Err(format!(
             "{op} requires a channel as argument 1, got {}",
             type_name(other)
@@ -56,7 +57,7 @@ fn require_channel(arg: &Value, op: &str) -> Result<u64, String> {
 
 fn require_atom(arg: &Value, op: &str) -> Result<u64, String> {
     match arg {
-        Value::Atom(addr) => Ok(*addr),
+        Value::Atom(addr) => Ok(addr.address()),
         other => Err(format!(
             "{op} requires an atom as argument 1, got {}",
             type_name(other)
@@ -64,30 +65,60 @@ fn require_atom(arg: &Value, op: &str) -> Result<u64, String> {
     }
 }
 
-pub fn chan(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
+fn channel(name: &'static str, args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
     let args = args.to_vec();
     Box::pin(async move {
-        if !args.is_empty() {
-            return Err("chan requires no arguments".to_string());
+        // Futures are not scanned by Boehm. Keep the converted arguments,
+        // including a blocked sender's payload, alive until completion.
+        let roots =
+            unsafe { dlisp_runtime::gc::Root::new(dlisp_runtime::dlisp_make_vector(args.len())) };
+        let mut pointers = Vec::with_capacity(args.len());
+        for arg in &args {
+            let ptr = unsafe { to_runtime(arg)? };
+            unsafe { dlisp_runtime::dlisp_vector_push(roots.ptr(), ptr) };
+            pointers.push(ptr);
         }
-        unsafe { from_runtime(dlisp_runtime::dlisp_chan_new()) }
+        let begin = std::time::Instant::now();
+        let mut started = None;
+        loop {
+            let result = unsafe {
+                dlisp_runtime::concurrency::poll_channel_op(name, &pointers, started, true)?
+            };
+            if let Some(value) = result {
+                return unsafe { from_runtime(value) };
+            }
+            started = Some(begin);
+            tokio::task::yield_now().await;
+        }
     })
 }
 
+pub fn chan(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
+    channel("chan", args)
+}
+
 pub fn send(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
-    let args = args.to_vec();
-    Box::pin(async move {
-        if args.len() != 2 {
-            return Err("send requires exactly 2 arguments (channel value)".to_string());
-        }
-        let addr = require_channel(&args[0], "send")?;
-        let val = unsafe { to_runtime(&args[1])? };
-        let delivered = unsafe { *dlisp_runtime::dlisp_chan_send(handle_ptr(addr), val) };
-        if delivered.type_ != ValueType::Bool {
-            return Err("send: malformed runtime result".to_string());
-        }
-        Ok(Value::Bool(unsafe { delivered.payload.bool_val }))
-    })
+    channel("send", args)
+}
+
+pub fn try_send(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
+    channel("try-send", args)
+}
+
+pub fn send_timeout(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
+    channel("send-timeout", args)
+}
+
+pub fn recv_timeout(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
+    channel("recv-timeout", args)
+}
+
+pub fn select(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
+    channel("select", args)
+}
+
+pub fn chan_count(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
+    channel("chan-count", args)
 }
 
 pub fn try_recv(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
@@ -160,8 +191,8 @@ pub fn deref(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
         if args.len() != 1 {
             return Err("deref requires exactly 1 argument (atom)".to_string());
         }
-        let addr = if let Value::Ref(addr) = args[0] {
-            addr
+        let addr = if let Value::Ref(addr) = &args[0] {
+            addr.address()
         } else {
             require_atom(&args[0], "deref")?
         };

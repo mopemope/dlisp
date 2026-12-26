@@ -18,6 +18,7 @@ pub enum ValueType {
     Error,
     Set,
     Ref,
+    Task,
 }
 
 #[repr(C)]

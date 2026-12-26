@@ -211,10 +211,37 @@ List、Vector、Map、Set は不変。更新後の値から元の値の未変更
 - channel: `(chan)` で作る unbounded FIFO。`(send ch v)` は `nil` を含む値を配送できれば `true`、closed なら `false` を返す(例外は投げない)。`(recv ch)` は値が来るまで待ち、closed + drained なら `nil`。`(try-recv ch)` は非ブロック。`(close ch)` は冪等
 - atom: `(atom v)` で作る可変参照セル。`(deref a)` で読み、`(reset! a v)` で書き換える(新しい値を返す)。同一ハンドルの `=` 比較は identity
 - channel / atom は interpreter、JIT、AOT の全経路で同一の意味論を持つ。`send` が `true` を返した値は必ずいずれかの `recv` で受け取れる。待機方法のみ経路差があり、interpreted コードは最大 1ms の timeout poll + yield、compiled コードは OS thread 上で block する。評価器のローカルタスクが並行しているとき、`recv` に到達し得る JIT 関数は本体の実行前に協調実行へ切り替える。別の関数にある送信側のタスクも実行できる。このとき、関数値を取り出せる `deref` と `try-recv` も、実行前には値を確定できないため協調実行に切り替える
-- channel / atom / ref オブジェクトは GC に対して process lifetime で pin される(大量生成は避けること)
-- compiled (AOT) `spawn` は、closure wrapper とその record も同様に process lifetime で pin する。
-  spawn した closure を無限ループで大量生成すると registry が伸び続ける点は channel / atom と同じ
+- channel、atom、ref、task は同一性を持つ。評価器が保持する値や実行待ちのクロージャは Rust 側の所有者が生存する間だけ GC の回収対象から外す。`(gc-root-count)` はこうした明示的なルートの個数。到達可能なオブジェクト総数やメモリ使用量は示さない。Rust 側の非走査領域に生のランタイム値を保存する場合は `dlisp_runtime::gc::Root` を保持する。
 - REPL と evaluator は async ベースで動作する
+
+### 容量付きチャネルと期限
+
+`(chan n)` は正整数 n 件まで格納する FIFO。`send` は満杯なら空きまたは close まで待つ。`(chan-count ch)` はその時点の未受信件数。以下の ms は 0 以上の整数で、0 はその場で一度だけ試す。
+
+| 式 | 戻り値 |
+|---|---|
+| `(try-send ch value)` | `:sent`、`:full`、`:closed` |
+| `(send-timeout ch value ms)` | `:sent`、`:timeout`、`:closed` |
+| `(recv-timeout ch ms)` | `[:value value]`、`[:closed nil]`、`[:timeout nil]` |
+| `(select [a b] ms)` | `[:value index value]`、`[:closed index nil]`、`[:timeout nil nil]` |
+
+select は空でないベクターを左から調べ、受信または終了を確認できた最初のチャネルの 0 始まりの位置を返す。閉じても残りの値を先に届ける。閉じて空になったチャネルは次の監視対象から除くこと。待機中のキャンセルは例外になる。
+
+### 結果付きタスク
+
+`(task f args...)` は引数を評価して非同期に呼び出す。`(task-timeout ms f args...)` は投入からの実行期限を設定する。0 なら実行枠を使わず、即座に取消済みハンドルを返す。プロセスで同時に保持できる実行枠は 256。満杯なら例外を返す。`task?` でハンドルを判定する。タスク間で渡す結果には、チャネルと同様に実行経路間で変換可能なデータを使う。ユーザー定義関数を結果として渡すことは保証しない。
+
+- `(await t)` は完了を待って値を返す。失敗なら子の例外を再送出し、取消なら `task cancelled` を送出する。
+- `(join t)` は `[:ok value]`、`[:error value]`、`[:cancelled nil]` を返す。`(join t ms)` は待機期限で `[:timeout nil]` を返し、子の実行を継続する。結果は繰り返し取得できる。
+- `(cancel t)` は最初の取消要求を受理した場合に true を返す。`(task-status t)` は `:running`、`:cancelling`、`:ok`、`:error`、`:cancelled` のいずれか。
+- 取消は協調的に行う。子は親の期限と取消を継承する。sleep、チャネル待機、ループ、対応する I/O などで確認する。開始済みの外部操作は巻き戻せない。計算やブロッキング処理が次の確認点に達するまで終了しないことがある。main を抜ける前に長寿命の子を取り消して join すること。
+- `(require "core")` 後の `(with-task (t f args...) body...)` は本体終了時に子に cancel と join を行い、通常時は本体の結果を、例外時はその例外を返す。
+
+### 時計とタイマー
+
+`(unix-ms)` は Unix 時刻、`(monotonic-ms)` はプロセス内での単調時計。`(deadline-ms ms)` は 0 以上のミリ秒を単調時計に加えた期限を返す。`(remaining-ms deadline)` は負にならない残り時間。別プロセスに渡すときは残り時間に変換する。
+
+`(require "core")` で `(sleep-until deadline)`、一度だけ遅延実行する `(after-ms ms f args...)`、各呼び出しの前に正整数 ms ミリ秒待つ `(every-ms ms f args...)` が使える。後二者はタスクを返す。定期実行は同じタスク内で逐次処理し、例外または取消で終了する。
 
 ## スクリプト引数と入出力
 - 起動時に main 関数は引数なしで呼び出される。`(defun main (&rest xs) ...)` の残余引数は `nil` になる。AOT は必須引数のある main 関数をコンパイル時に拒否する
@@ -222,6 +249,7 @@ List、Vector、Map、Set は不変。更新後の値から元の値の未変更
 - AOT の `(script-args)` は実行ファイル名に続く全引数を返す。REPL では空リストを返す。アプリケーション引数の不正な UTF-8 は `try` で捕捉できる
 - `(string-byte-length text)` は UTF-8 のバイト数を返す。例として `"猫"` は 3 バイト。
 - TCP 操作は interpreter / JIT / AOT 共通。型・引数個数・無効なハンドル・通信エラーは `try` で捕捉できる。
+  - `(tcp-connect address timeout-ms)` はホスト名または IP とポートを指定して接続する。名前解決と接続試行を合わせて 1〜86400000 ミリ秒。戻り値は既存の TCP 操作で使える通信用ハンドルで、使い終えたら tcp-close する。
   - `(tcp-listen "127.0.0.1:0")` は IP アドレスとポートを指定して待ち受け、整数ハンドルを返す。IPv6 は `"[::1]:8080"` の形式。ポート 0 は OS が選ぶ。`(tcp-local-addr listener)` で実際の待受アドレスを文字列として取得する。
   - `(tls-listen address cert-file key-file)` は証明書チェーンと暗号化されていない秘密鍵を PEM ファイルから読み込み、TLS 1.2 / 1.3 で待ち受ける。第 4 引数に PEM ファイルを指定すると、そのファイルの CA を信頼し、クライアント証明書を必須とする。空の CA ストアや読み込み失敗は待受開始前にエラーになる。CA を省略するとサーバー認証のみ。失効確認と利用者ごとの認可は行わない。
   - 生の TCP 操作を使う場合は最初の I/O で TLS ハンドシェイクを行い、読み書きを接続単位で直列化する。HTTP/2 を使う場合は最初に `http-negotiate` を呼ぶ。
@@ -254,16 +282,38 @@ List、Vector、Map、Set は不変。更新後の値から元の値の未変更
 - compiled runtime の I/O は同期処理。`read-file`、`file-exists?`、`is-dir?`、`is-file?`、`list-dir`、`delete-file`、`json-parse`、`json-stringify`、`read-line`、`read-stdin`、`write-file`、`convert-records`、`tcp-accept`、`tcp-read-line`、`tcp-read-bytes`、`tcp-write-bytes`、`tcp-write`、`tcp-write-line`、`tls-listen`、`tcp-close`、`http-read-line`、`http-read-chunks`、`http-write-chunk`、`http-negotiate`、`http2-next`、`http2-reply` に到達し得る関数は、同じセッションで評価器が起動した `spawn` のタスクが並行する場合、評価器の協調実行を使う。実行経路は関数本体の評価前に選ぶ
 - `read-line`、`read-stdin`、`write-file`、`convert-records`、`script-args`、上記の TCP・TLS・HTTP 組み込み、`string-byte-length`、`json-parse`、`json-stringify` の束縛をユーザー定義で置き換えると、以前コンパイルされた呼び出しも新しい束縛を使う
 
+## HTTP クライアント
+
+`(utf8-encode text)` は UTF-8 の整数ベクターを返す。`(utf8-decode bytes)` は 0〜255 の整数を受け取り、不正な UTF-8 と NUL は例外とする。バイナリのまま扱う場合は復号しない。
+
+`(http-fetch url options)` は HTTP または HTTPS に発信し、`{:status 200 :headers {"content-type" "application/json"} :body [123 125]}` の形で返す。4xx と 5xx も応答として返す。応答ヘッダー名は小文字、重複は最後の値を残す。リダイレクトや環境変数によるプロキシの自動適用を行わない。接続先と TLS 設定、接続期限ごとにクライアントを共有し、キャッシュは最大 8 件。アイドル接続は各ホスト 4 本まで。
+
+| options のキー | 意味 |
+|---|---|
+| `:method` | 既定は文字列 GET |
+| `:headers` | 文字列同士のマップ。Content-Length と Transfer-Encoding は送信側が管理する |
+| `:body` | UTF-8 文字列またはバイトベクター |
+| `:timeout-ms`、`:connect-timeout-ms` | 送受信全体と接続の期限。各 1〜86400000、既定 30000 と 5000 |
+| `:max-bytes` | 応答本文の上限。0 以上、既定 1048576 |
+| `:ca-pem`、`:identity-pem` | HTTPS 用 PEM 文字列。指定 CA のみを信頼。クライアント認証には証明書チェーンと秘密鍵をまとめた文字列を渡す |
+
+失敗は `http-fetch: invalid-input`、`http-fetch: timeout`、`http-fetch: connect`、`http-fetch: tls`、`http-fetch: transport`、`http-fetch: body-too-large` のように共通の接頭辞付きで識別できる。送信後の切断や期限切れでは、相手の更新が確定している可能性がある。再送の前に冪等性を確認する。
+
+`(require "http")` 後の `(http-get url options)`、`(http-post url body options)`、`(http-post-json url value options)` は同じ形の応答を返す。最後の関数は JSON 化と Content-Type の設定を行う。`(http-read-json request-or-response)` はバッファ済みの本文を復号して解析する。JSON オブジェクトのキーは文字列にする。
+
 ## HTTP
 
 `(require "http")` は HTTP/1.1、HTTP/2、HTTP/3 の GET と POST を扱う。HTTP/1.1 では同じ接続で最大 100 件を受信順に処理し、Connection のトークンに close があればその応答後に接続を閉じる。リクエスト間のアイドルタイムアウトや EOF では応答せず終了する。完全な HTTP 構文検証には対応しない。
 
-- `(http-serve listener handler)` は既定で最大 4 接続を同時に処理する。待受を閉じると処理中の接続が終了してから戻る。接続受付が中断された場合や接続が確立前に破棄された場合は再試行し、その他の受付エラーでは待受を閉じて全ワーカー終了後にエラーを送出する。`(http-serve-one listener handler)` はワーカーを生成せず、1 接続だけを HTTP/2 でも逐次処理する。待受ハンドルは呼び出し元で管理する。
+- `(http-serve listener handler)` は既定で最大 4 接続を同時に処理する。待受を閉じると処理中の接続が終了してから戻る。接続受付が中断された場合や接続が確立前に破棄された場合は再試行し、その他の受付エラーでは待受を閉じて全ワーカー終了後にエラーを送出する。`(task http-serve listener handler)` または `(task http-serve-with listener handler options)` で起動したタスクを取り消すと、待受を閉じ、処理中の要求を中断してワーカーの終了を待つ。`(http-serve-one listener handler)` はワーカーを生成せず、1 接続だけを HTTP/2 でも逐次処理する。待受ハンドルは呼び出し元で管理する。
 - `(http-read-request client)` の戻り値を handler に渡す。リクエスト開始前の EOF とアイドルタイムアウトでは `nil` を返す。`:method` は文字列、`:target` はクエリを含む未加工のリクエストターゲット、`:headers` は小文字の名前から文字列へのマップ、`:body` はバイトの整数ベクター。
 - HTTP/1.1 では Host 必須。ヘッダーは ASCII の最大 64 行、名前は最大 128 文字。WebSocket のサブプロトコル・拡張候補を除くヘッダーの重複と GET の非空本文は 400、Expect は 417。POST は 20 桁以内の十進 Content-Length か Transfer-Encoding: chunked の一方が必要。両方を指定した場合や他の転送符号化、途中 EOF は 400、両方の欠落は 411、通常の受信で桁数超過またはデコード後 65536 バイト超は 413。構文エラー後は接続を閉じる。
 - `(http-read-line client)` は CRLF を必須とし、改行込み 8192 バイトまで。`(http-read-chunks client)` は 16 進のサイズ行、データ、終端、トレーラーまで消費し、バイトベクターを返す。拡張は読み飛ばし、最大 64 行のトレーラーはヘッダーに混ぜず破棄する。本文またはサイズ行合計が 65536 バイトを超えると `nil` を返し、呼び出し側で接続を閉じる。
 - `(http-chunked-response status chunks)` は文字列またはバイトベクターを要素とするベクターを受け取り、空要素を飛ばして順に送信する。文字列だけなら text/plain、それ以外は application/octet-stream。Content-Length は併用しない。`(http-write-chunk client data)` は 1 チャンクを送信し、空データなら終端を送る。
-- handler は `(http-response status body)` で応答を作る。ステータスは 200、201、400、404、411、413、417、500、504 に対応する。`(http-write-response client response)` は文字列を UTF-8 の text/plain、バイトベクターを application/octet-stream として送る。応答開始前の handler の例外には、要求期限切れの場合は 504、それ以外は 500 を返す。
+- handler は `(http-response status body)` で応答を作る。ステータスは 200、201、202、204、400、401、403、404、405、409、411、413、415、417、422、429、500、502、503、504 に対応する。`(http-write-response client response)` は文字列を UTF-8 の text/plain、バイトベクターを application/octet-stream として送る。応答開始前の handler の例外には、要求期限切れの場合は 504、それ以外は 500 を返す。
+
+- `(http-json-response status value)` は application/json を付けた応答を作る。`(http-read-json request)` が投げる `:http-invalid-json` をハンドラーが捕捉しなければ 400 を返す。204 では本文を送らない。
+- 応答マップの `:headers` は文字列同士のマップ。通常の HTTP/1.1・2・3 に適用する。`(http-format-headers headers [default-content-type])` は検査後に各行を CRLF で終える。ユーザー指定は 64 件、合計 32 KiB、1 行 8192 バイトまで。名前は ASCII トークン 1〜128 バイト、大文字小文字を区別しない重複は禁止。値は可視 ASCII と内部タブを許し、前後の空白と改行は禁止。Content-Length、Transfer-Encoding、Connection、Keep-Alive、Proxy-Connection、Upgrade、TE、Trailer、Host、Alt-Svc は指定できない。不正な応答は送信前に 500 とする。
 
 ### サーバー設定と終了処理
 

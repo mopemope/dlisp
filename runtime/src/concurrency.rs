@@ -4,13 +4,9 @@
 //! `DlispValue` pointers are traced by the conservative collector on every
 //! path (interpreter tasks and OS-thread spawned tasks alike).
 //!
-//! Handles handed to the interpreter are raw addresses, and interpreter
-//! environments are invisible to Boehm. Every channel/atom wrapper is
-//! therefore also pinned in a process-lifetime registry (itself GC
-//! allocated) so a collection triggered elsewhere can never reclaim an
-//! object the interpreter still references. Sync primitives are created in
-//! bounded numbers by real programs; pinning them is deliberate.
-//!
+//! Runtime values are traced on registered stacks and through GC objects.
+//! The evaluator and queued workers use gc::Root while holding pointers
+//! outside those scanned regions.
 //! Semantics are identical between interpreted and compiled code:
 //! - `(send ch v)` returns `true` if delivered, `false` when closed.
 //! - `(recv ch)` blocks until a value is available; returns `nil` once the
@@ -18,58 +14,13 @@
 //! - `(try-recv ch)` never blocks: the next value or `nil`.
 //! - `(close ch)` is idempotent.
 
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::constructors::{dlisp_make_bool, dlisp_make_nil};
 use crate::gc::dlisp_gc_malloc;
 use crate::value::{DlispValue, ValueType};
-
-/// Process-lifetime registry of channel/atom wrappers.
-///
-/// The item array is GC allocated, so every stored pointer is traced for as
-/// long as the registry array itself is reachable from the static root.
-struct HandleRegistry {
-    items: *mut *mut DlispValue,
-    len: usize,
-    cap: usize,
-}
-
-unsafe impl Send for HandleRegistry {}
-
-fn registry() -> &'static Mutex<HandleRegistry> {
-    static REGISTRY: OnceLock<Mutex<HandleRegistry>> = OnceLock::new();
-    REGISTRY.get_or_init(|| {
-        Mutex::new(HandleRegistry {
-            items: std::ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        })
-    })
-}
-
-/// Pins a freshly created channel/atom wrapper so the collector keeps it
-/// alive even when only non-scanned memory (interpreter environments, tokio
-/// task state) holds its address.
-pub(crate) fn pin_handle(wrapper: *mut DlispValue) {
-    debug_assert!(!wrapper.is_null());
-    let mut reg = registry()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe {
-        if reg.len == reg.cap {
-            let new_cap = if reg.cap == 0 { 16 } else { reg.cap * 2 };
-            let new_items = dlisp_gc_malloc(new_cap * std::mem::size_of::<*mut DlispValue>())
-                as *mut *mut DlispValue;
-            if !reg.items.is_null() {
-                std::ptr::copy_nonoverlapping(reg.items, new_items, reg.len);
-            }
-            reg.items = new_items;
-            reg.cap = new_cap;
-        }
-        *reg.items.add(reg.len) = wrapper;
-        reg.len += 1;
-    }
-}
 
 /// Linked queue node, GC-allocated so `value` stays traced while parked.
 #[repr(C)]
@@ -81,6 +32,8 @@ struct ChanNode {
 struct ChanState {
     head: *mut ChanNode,
     tail: *mut ChanNode,
+    count: i64,
+    capacity: Option<i64>,
     closed: bool,
 }
 
@@ -90,6 +43,7 @@ struct ChanState {
 pub struct ChanData {
     state: Mutex<ChanState>,
     not_empty: Condvar,
+    not_full: Condvar,
 }
 
 #[repr(C)]
@@ -144,19 +98,24 @@ fn wrap(type_: ValueType, state: *mut std::ffi::c_void) -> *mut DlispValue {
 /// Allocates a fresh unbounded channel. Never fails.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_chan_new() -> *mut DlispValue {
+    new_channel(None)
+}
+
+fn new_channel(capacity: Option<i64>) -> Ptr {
     unsafe {
         let data = dlisp_gc_malloc(std::mem::size_of::<ChanData>()) as *mut ChanData;
         *data = ChanData {
             state: Mutex::new(ChanState {
                 head: std::ptr::null_mut(),
                 tail: std::ptr::null_mut(),
+                count: 0,
+                capacity,
                 closed: false,
             }),
             not_empty: Condvar::new(),
+            not_full: Condvar::new(),
         };
-        let wrapper = wrap(ValueType::Channel, data as *mut std::ffi::c_void);
-        pin_handle(wrapper);
-        wrapper
+        wrap(ValueType::Channel, data as *mut std::ffi::c_void)
     }
 }
 
@@ -167,15 +126,72 @@ pub unsafe extern "C" fn dlisp_chan_send(
     chan: *mut DlispValue,
     val: *mut DlispValue,
 ) -> *mut DlispValue {
-    let Some(data) = chan_data(chan) else {
+    if chan.is_null() {
         return dlisp_make_bool(false);
-    };
-    let mut state = match data.state.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    }
+    unsafe { channel_op("send", &[chan, val]) }
+}
+
+// A select snapshots the generation before scanning. A send or close on
+// any channel between the scan and the wait will prevent a lost wakeup.
+// Never hold this lock while acquiring a channel lock.
+static GENERATION: Mutex<u64> = Mutex::new(0);
+static SELECT_READY: Condvar = Condvar::new();
+static SELECTORS: AtomicUsize = AtomicUsize::new(0);
+
+struct Subscription;
+impl Subscription {
+    fn start() -> Self {
+        SELECTORS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        SELECTORS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn wake_selectors() {
+    // Ordinary channel traffic needs no shared lock in the absence of select.
+    if SELECTORS.load(Ordering::SeqCst) == 0 {
+        return;
+    }
+    let mut generation = GENERATION.lock().unwrap_or_else(|p| p.into_inner());
+    *generation = generation.wrapping_add(1);
+    drop(generation);
+    SELECT_READY.notify_all();
+}
+
+fn send_once(
+    data: &ChanData,
+    val: Ptr,
+    wait: Duration,
+    deadline: Option<Instant>,
+) -> Result<Option<bool>, String> {
+    let mut state = data.state.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(capacity) = state.capacity {
+        crate::http_cancel::check()?;
+        if state.count == capacity && !state.closed && !wait.is_zero() {
+            (state, _) = data
+                .not_full
+                .wait_timeout_while(state, wait, |s| !s.closed && s.count == capacity)
+                .unwrap_or_else(|p| p.into_inner());
+            if let Err(err) = crate::http_cancel::check() {
+                data.not_full.notify_one();
+                return Err(err);
+            }
+        }
+        if !state.closed && state.count == capacity {
+            return Ok(None);
+        }
+    }
+    if expired(deadline) {
+        data.not_full.notify_one();
+        return Ok(None);
+    }
     if state.closed {
-        return dlisp_make_bool(false);
+        return Ok(Some(false));
     }
     unsafe {
         let node = dlisp_gc_malloc(std::mem::size_of::<ChanNode>()) as *mut ChanNode;
@@ -190,9 +206,242 @@ pub unsafe extern "C" fn dlisp_chan_send(
         }
         state.tail = node;
     }
+    state.count += 1;
     drop(state);
     data.not_empty.notify_one();
-    dlisp_make_bool(true)
+    wake_selectors();
+    Ok(Some(true))
+}
+
+fn status(text: &'static std::ffi::CStr) -> Ptr {
+    unsafe { crate::dlisp_make_keyword(text.as_ptr().cast_mut()) }
+}
+
+fn read_result(index: Option<usize>, message: Option<Ptr>) -> Ptr {
+    let kind = status(if message.is_some() {
+        c"value"
+    } else {
+        c"closed"
+    });
+    let value = message.unwrap_or_else(crate::constructors::nil_value);
+    unsafe {
+        match index {
+            Some(i) => crate::higher_order::build_collection(
+                true,
+                &[kind, crate::dlisp_make_int(i as i64), value],
+            ),
+            None => crate::higher_order::build_collection(true, &[kind, value]),
+        }
+    }
+}
+
+fn timeout_result(name: &str) -> Ptr {
+    if name == "try-send" {
+        return status(c"full");
+    }
+    let timeout = status(c"timeout");
+    let nil = dlisp_make_nil();
+    unsafe {
+        match name {
+            "select" => crate::higher_order::build_collection(true, &[timeout, nil, nil]),
+            "recv-timeout" => crate::higher_order::build_collection(true, &[timeout, nil]),
+            _ => timeout,
+        }
+    }
+}
+
+fn integer(value: Ptr) -> Option<i64> {
+    unsafe {
+        (!value.is_null() && (*value).type_ == ValueType::Int).then(|| (*value).payload.int_val)
+    }
+}
+
+fn channel_error(name: &str, value: Ptr) -> String {
+    let actual = match unsafe { value.as_ref() }.map(|v| v.type_) {
+        Some(ValueType::List) => "list".to_string(),
+        Some(ValueType::Error | ValueType::Closure) => "value".to_string(),
+        _ => unsafe { crate::print::format_lisp_value(crate::dlisp_type_of(value)) },
+    };
+    format!("{name} requires a channel as argument 1, got {actual}")
+}
+
+fn expired(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|d| Instant::now() >= d)
+}
+
+fn select_once(
+    vector: Ptr,
+    wait: Duration,
+    deadline: Option<Instant>,
+) -> Result<Option<Ptr>, String> {
+    const INVALID: &str = "select requires a non-empty vector of channels";
+    if vector.is_null() || unsafe { (*vector).type_ } != ValueType::Vector {
+        return Err(INVALID.into());
+    }
+    // Validate every entry before destructively receiving from any of them.
+    let mut channels = Vec::new();
+    unsafe {
+        crate::lists::visit_sequence(
+            vector,
+            &mut crate::http_cancel::NativeLoop::default(),
+            |ch, _| {
+                channels.push(chan_data(ch).ok_or(INVALID)?);
+                Ok(())
+            },
+        )?;
+    }
+    if channels.is_empty() {
+        return Err(INVALID.into());
+    }
+    let request = crate::http_cancel::current();
+    let scan = || -> Result<Option<Ptr>, String> {
+        let mut ticks = crate::http_cancel::NativeLoop::default();
+        for (i, &data) in channels.iter().enumerate() {
+            ticks.step()?;
+            if expired(deadline) {
+                return Ok(None);
+            }
+            if let Some((value, _)) =
+                receive(data, Some(Duration::ZERO), request.as_deref(), deadline)
+            {
+                return Ok(Some(read_result(Some(i), value)));
+            }
+        }
+        Ok(None)
+    };
+    if wait.is_zero() {
+        return scan();
+    }
+    // Subscribe before scanning. A sender either sees the subscription or
+    // completed its state change before our acquisition of the channel lock.
+    let _subscription = Subscription::start();
+    let generation = *GENERATION.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(value) = scan()? {
+        return Ok(Some(value));
+    }
+    let guard = GENERATION.lock().unwrap_or_else(|p| p.into_inner());
+    let wait = deadline.map_or(wait, |d| {
+        wait.min(d.saturating_duration_since(Instant::now()))
+    });
+    drop(
+        SELECT_READY
+            .wait_timeout_while(guard, wait, |g| *g == generation)
+            .unwrap_or_else(|p| p.into_inner()),
+    );
+    crate::http_cancel::check()?;
+    scan()
+}
+
+/// Perform at most one wait, yielding None when the caller should retry.
+/// Reuse the original start time after yielding to a local task.
+///
+/// # Safety
+/// The caller must keep all evaluated arguments live through the call.
+pub unsafe fn poll_channel_op(
+    name: &str,
+    args: &[Ptr],
+    started: Option<Instant>,
+    cooperative: bool,
+) -> Result<Option<Ptr>, String> {
+    let timeout = match (name, args) {
+        ("chan", []) => return Ok(Some(new_channel(None))),
+        ("chan", [cap]) => {
+            let cap = integer(*cap)
+                .filter(|&n| n > 0)
+                .ok_or("chan requires a positive integer capacity")?;
+            return Ok(Some(new_channel(Some(cap))));
+        }
+        ("chan", _) => return Err("chan requires zero or one argument".into()),
+        ("chan-count", [_]) | ("send", [_, _]) => None,
+        ("try-send", [_, _]) => Some(Duration::ZERO),
+        ("send-timeout", [_, _, ms]) | ("recv-timeout" | "select", [_, ms]) => {
+            let ms = integer(*ms)
+                .filter(|&n| n >= 0)
+                .ok_or_else(|| format!("{name} requires a non-negative integer timeout"))?;
+            Some(Duration::from_millis(ms as u64))
+        }
+        ("send" | "try-send", _) => {
+            return Err(format!(
+                "{name} requires exactly 2 arguments (channel value)"
+            ));
+        }
+        ("chan-count", _) => return Err("chan-count requires exactly 1 argument (channel)".into()),
+        ("send-timeout", _) => {
+            return Err("send-timeout requires exactly 3 arguments (channel value ms)".into());
+        }
+        ("recv-timeout", _) => {
+            return Err("recv-timeout requires exactly 2 arguments (channel ms)".into());
+        }
+        ("select", _) => return Err("select requires exactly 2 arguments (channels ms)".into()),
+        _ => return Err(format!("unknown channel operation: {name}")),
+    };
+    let begin = started.unwrap_or_else(Instant::now);
+    let step = if cooperative {
+        Duration::from_millis(1)
+    } else {
+        crate::http_cancel::STEP
+    };
+    if name != "send" && name != "chan-count" {
+        crate::http_cancel::check()?;
+    }
+    let remaining = || timeout.map(|d| d.saturating_sub(begin.elapsed()));
+    if started.is_some() && remaining() == Some(Duration::ZERO) {
+        return Ok(Some(timeout_result(name)));
+    }
+    // Zero means one nonblocking attempt, even on a large channel set.
+    let deadline = timeout
+        .filter(|d| !d.is_zero())
+        .and_then(|d| begin.checked_add(d));
+    let wait = remaining().unwrap_or(step).min(step);
+    let first = args[0];
+    let result = if name == "select" {
+        select_once(first, wait, deadline)?
+    } else {
+        let data = chan_data(first).ok_or_else(|| channel_error(name, first))?;
+        match name {
+            "chan-count" => {
+                let count = data.state.lock().unwrap_or_else(|p| p.into_inner()).count;
+                Some(crate::dlisp_make_int(count))
+            }
+            "recv-timeout" => receive(
+                data,
+                Some(wait),
+                crate::http_cancel::current().as_deref(),
+                deadline,
+            )
+            .map(|(value, _)| read_result(None, value)),
+            _ => send_once(data, args[1], wait, deadline)?.map(|sent| {
+                if name == "send" {
+                    dlisp_make_bool(sent)
+                } else {
+                    status(if sent { c"sent" } else { c"closed" })
+                }
+            }),
+        }
+    };
+    if result.is_none() {
+        crate::http_cancel::check()?;
+        if remaining() == Some(Duration::ZERO) {
+            return Ok(Some(timeout_result(name)));
+        }
+    }
+    Ok(result)
+}
+
+/// Blocking dispatch for compiled code.
+///
+/// # Safety
+/// All arguments must be live runtime values for the duration of the call.
+pub unsafe fn channel_op(name: &str, args: &[Ptr]) -> Ptr {
+    let begin = Instant::now();
+    let mut started = None;
+    loop {
+        match unsafe { poll_channel_op(name, args, started, false) } {
+            Ok(Some(result)) => return result,
+            Ok(None) => started = Some(begin),
+            Err(err) => return crate::errors::raise_message(&err),
+        }
+    }
 }
 
 /// Non-blocking receive. Returns the next value, or nil when the queue is
@@ -202,30 +451,25 @@ pub unsafe extern "C" fn dlisp_chan_send(
 /// `chan` must be a channel `DlispValue` (or null).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_chan_try_recv(chan: *mut DlispValue) -> *mut DlispValue {
-    let Some(data) = chan_data(chan) else {
-        return dlisp_make_nil();
-    };
-    let mut state = match data.state.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let value = pop_locked(&mut state);
-    if value.is_null() {
-        dlisp_make_nil()
-    } else {
-        value
+    if !chan.is_null() && chan_data(chan).is_none() {
+        return crate::errors::raise_message(&channel_error("try-recv", chan));
     }
+    unsafe { dlisp_chan_poll(chan, 0, std::ptr::null_mut()) }
 }
+
 /// Blocking receive. A closed and drained channel also returns nil.
 ///
 /// # Safety
 /// `chan` must be a channel `DlispValue` (or null).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_chan_recv(chan: *mut DlispValue) -> *mut DlispValue {
+    if !chan.is_null() && chan_data(chan).is_none() {
+        return crate::errors::raise_message(&channel_error("recv", chan));
+    }
     if let Some(request) = crate::http_cancel::current() {
         loop {
-            if request.cancelled() {
-                return crate::errors::raise_message(crate::http_cancel::CANCELLED);
+            if let Err(error) = crate::http_cancel::check() {
+                return crate::errors::raise_message(&error);
             }
             if let Some((value, _)) = unsafe {
                 poll_inner(
@@ -270,51 +514,54 @@ unsafe fn poll_inner(
     let Some(data) = chan_data(chan) else {
         return Some((dlisp_make_nil(), false));
     };
-    let deadline = (timeout_ms >= 0)
-        .then(|| std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64));
-    let mut state = match data.state.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    loop {
-        // Value presence and closed flag are read under one lock hold: no
-        // concurrent send can be dropped in favour of a later close.
-        if !state.head.is_null() || state.closed {
-            if request.is_some_and(|r| r.cancelled()) {
-                // Pass the wakeup on to another receiver.
-                data.not_empty.notify_one();
-                return None;
-            }
-            let closed = state.closed;
-            let value = pop_locked(&mut state);
-            drop(state);
-            let value = if value.is_null() {
-                dlisp_make_nil()
-            } else {
-                value
-            };
-            return Some((value, closed));
-        }
-        // Open and empty: wait for progress or deadline expiry.
-        state = match deadline {
-            None => match data.not_empty.wait(state) {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            },
-            Some(deadline) => {
-                let now = std::time::Instant::now();
-                if now >= deadline {
-                    return None;
-                }
-                let remaining = deadline.saturating_duration_since(now);
-                let (guard, _) = match data.not_empty.wait_timeout(state, remaining) {
-                    Ok(result) => result,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                guard
+    let wait = (timeout_ms >= 0).then(|| Duration::from_millis(timeout_ms as u64));
+    receive(data, wait, request, None)
+        .map(|(value, closed)| (value.unwrap_or_else(crate::constructors::nil_value), closed))
+}
+
+// A drained channel has no message. A queued nil is a real message even
+// when close has already been called. Preserve both facts under one lock.
+fn receive(
+    data: &ChanData,
+    wait: Option<Duration>,
+    request: Option<&crate::http_cancel::Request>,
+    deadline: Option<Instant>,
+) -> Option<(Option<Ptr>, bool)> {
+    let mut state = data.state.lock().unwrap_or_else(|p| p.into_inner());
+    let empty = |s: &mut ChanState| !s.closed && s.head.is_null();
+    if empty(&mut state) {
+        state = match wait {
+            None => data
+                .not_empty
+                .wait_while(state, empty)
+                .unwrap_or_else(|p| p.into_inner()),
+            Some(duration) if duration.is_zero() => return None,
+            Some(duration) => {
+                data.not_empty
+                    .wait_timeout_while(state, duration, empty)
+                    .unwrap_or_else(|p| p.into_inner())
+                    .0
             }
         };
+        if empty(&mut state) {
+            return None;
+        }
     }
+    if request.is_some_and(|r| r.cancelled()) || expired(deadline) {
+        data.not_empty.notify_one();
+        return None;
+    }
+    let closed = state.closed;
+    if state.head.is_null() {
+        return Some((None, closed));
+    }
+    let value = pop_locked(&mut state);
+    let bounded = state.capacity.is_some();
+    drop(state);
+    if bounded {
+        data.not_full.notify_one();
+    }
+    Some((Some(value), closed))
 }
 
 /// Atomic poll: pops the next value if present and reports the closed flag
@@ -344,6 +591,7 @@ fn pop_locked(state: &mut ChanState) -> *mut DlispValue {
     }
     unsafe {
         let node = state.head;
+        state.count -= 1;
         let value = (*node).value;
         state.head = (*node).next;
         if state.head.is_null() {
@@ -359,6 +607,9 @@ fn pop_locked(state: &mut ChanState) -> *mut DlispValue {
 /// `chan` must be a channel `DlispValue` (or null). Idempotent.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_chan_close(chan: *mut DlispValue) -> *mut DlispValue {
+    if !chan.is_null() && chan_data(chan).is_none() {
+        return crate::errors::raise_message(&channel_error("close", chan));
+    }
     let Some(data) = chan_data(chan) else {
         return dlisp_make_nil();
     };
@@ -369,6 +620,8 @@ pub unsafe extern "C" fn dlisp_chan_close(chan: *mut DlispValue) -> *mut DlispVa
     state.closed = true;
     drop(state);
     data.not_empty.notify_all();
+    data.not_full.notify_all();
+    wake_selectors();
     dlisp_make_nil()
 }
 
@@ -388,9 +641,7 @@ fn new_cell(kind: ValueType, val: *mut DlispValue) -> *mut DlispValue {
                 version: 0,
             }),
         };
-        let wrapper = wrap(kind, data as *mut std::ffi::c_void);
-        pin_handle(wrapper);
-        wrapper
+        wrap(kind, data as *mut std::ffi::c_void)
     }
 }
 
@@ -556,6 +807,23 @@ mod tests {
     use crate::constructors::dlisp_make_int;
 
     #[test]
+    fn expired_select_does_not_consume_a_late_value() {
+        unsafe {
+            crate::gc::dlisp_gc_init();
+            let ch = dlisp_chan_new();
+            let channels = crate::higher_order::build_collection(true, &[ch]);
+            let deadline = Instant::now();
+            let value = dlisp_make_int(42);
+            dlisp_chan_send(ch, value);
+            assert_eq!(
+                select_once(channels, Duration::ZERO, Some(deadline)),
+                Ok(None)
+            );
+            assert_eq!(poll_channel(ch, 0), Some((value, false)));
+        }
+    }
+
+    #[test]
     fn channel_roundtrip() {
         unsafe {
             crate::gc::dlisp_gc_init();
@@ -605,6 +873,35 @@ mod tests {
             dlisp_chan_send(ch, message);
             assert!(poll_inner(ch, 10, Some(&request)).is_none());
             assert_eq!(poll_channel(ch, 0), Some((message, false)));
+        }
+    }
+
+    #[test]
+    fn cancellation_preserves_capacity_and_messages_across_waits() {
+        use crate::http_cancel::{self, Request, Source};
+        let (sender, lifetime) = tokio::sync::watch::channel(crate::http_server::Server::new());
+        let request = Request::new(Source::Stream(lifetime));
+        unsafe {
+            crate::gc::dlisp_gc_init();
+            let ch = new_channel(Some(1));
+            let value = dlisp_make_int(42);
+            let timeout = dlisp_make_int(1000);
+            let channels = crate::higher_order::build_collection(true, &[ch]);
+            http_cancel::enter(-101, -101, request);
+            let start = Instant::now();
+            assert_eq!(
+                poll_channel_op("select", &[channels, timeout], None, true),
+                Ok(None)
+            );
+            dlisp_chan_send(ch, value);
+            assert_eq!(poll_channel_op("send", &[ch, value], None, true), Ok(None));
+            drop(sender);
+            assert!(poll_channel_op("select", &[channels, timeout], Some(start), true).is_err());
+            assert!(poll_channel_op("recv-timeout", &[ch, timeout], Some(start), true).is_err());
+            assert_eq!(poll_channel(ch, 0), Some((value, false)));
+            assert!(poll_channel_op("send", &[ch, value], Some(start), true).is_err());
+            assert_eq!(poll_channel(ch, 0), None);
+            http_cancel::leave(-101);
         }
     }
 

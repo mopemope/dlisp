@@ -84,7 +84,7 @@ unsafe fn key_hash(val: *mut DlispValue, depth: usize) -> u64 {
                 hash.hash(&mut hasher);
             }
             ValueType::Error => key_hash((*val).opaque_ptr().cast(), next).hash(&mut hasher),
-            ValueType::Ref | ValueType::Atom | ValueType::Channel => {
+            ValueType::Task | ValueType::Ref | ValueType::Atom | ValueType::Channel => {
                 (*val).opaque_ptr().hash(&mut hasher)
             }
             ValueType::Closure => (*(*val).payload.closure_val).key().hash(&mut hasher),

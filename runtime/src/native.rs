@@ -180,7 +180,7 @@ pub async fn evaluate<T: Send + 'static>(
     };
     tokio::select! {
         biased;
-        _ = http_cancel::cancelled(Some(request)) => Err(CANCELLED.into()),
+        message = http_cancel::cancelled(Some(request)) => Err(message.into()),
         result = submit(work) => result,
     }
 }

@@ -27,6 +27,17 @@ fn invoke(name: &'static str, args: &[Value]) -> LocalBoxFuture<'static, Result<
         .iter()
         .enumerate()
         .map(|(i, v)| match (name, i, v) {
+            ("http-format-headers", 0, Value::Map(fields))
+            | ("http2-reply", 3, Value::Map(fields)) => fields
+                .iter()
+                .map(|(key, value)| match (key, value) {
+                    (Value::String(key), Value::String(value)) => {
+                        Some((key.clone(), value.clone()))
+                    }
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .map_or(Arg::Other, Arg::Headers),
             ("http2-reply", 2, Value::Vector(items)) => {
                 Arg::Parts(items.iter().map(argument).collect())
             }
@@ -37,6 +48,7 @@ fn invoke(name: &'static str, args: &[Value]) -> LocalBoxFuture<'static, Result<
         let result = if matches!(
             name,
             "tcp-accept"
+                | "tcp-connect"
                 | "tcp-read-bytes"
                 | "tcp-write-bytes"
                 | "tcp-read-line"
@@ -112,6 +124,10 @@ pub fn tcp_listen(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, Strin
     invoke("tcp-listen", args)
 }
 
+pub fn tcp_connect(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("tcp-connect", args)
+}
+
 pub fn tcp_local_addr(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     invoke("tcp-local-addr", args)
 }
@@ -185,6 +201,9 @@ pub fn http2_next(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, Strin
 }
 pub fn http2_reply(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     invoke("http2-reply", args)
+}
+pub fn http_format_headers(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
+    invoke("http-format-headers", args)
 }
 pub fn tls_listen(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> {
     invoke("tls-listen", args)

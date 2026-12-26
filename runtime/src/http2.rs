@@ -44,7 +44,10 @@ impl Reply {
         let mut response = Response::new(());
         *response.status_mut() = self.status;
         *response.headers_mut() = std::mem::take(&mut self.headers);
-        if !self.tunnel {
+        if !self.tunnel
+            && self.status != StatusCode::NO_CONTENT
+            && !response.headers().contains_key("content-type")
+        {
             response.headers_mut().insert(
                 "content-type",
                 http::HeaderValue::from_static(if self.binary {
@@ -111,8 +114,13 @@ impl Session {
         Ok(Output::Eof)
     }
 
-    pub(crate) fn reply(&mut self, status: i64, parts: &[Arg]) -> Result<Output, String> {
-        send_reply(&mut self.pending, status, parts)
+    pub(crate) fn reply(
+        &mut self,
+        status: i64,
+        parts: &[Arg],
+        headers: http::HeaderMap,
+    ) -> Result<Output, String> {
+        send_reply(&mut self.pending, status, parts, headers)
     }
 }
 
@@ -173,11 +181,19 @@ impl Exchange {
         })
     }
 
-    pub(crate) fn begin(&mut self, status: i64) -> Result<Output, String> {
+    pub(crate) fn begin(
+        &mut self,
+        status: i64,
+        headers: http::HeaderMap,
+    ) -> Result<Output, String> {
         if self.tunnel {
             return Err("expected HTTP request".into());
         }
-        self.output = Some(self.start(status_code(status)?, http::HeaderMap::new())?);
+        let status = status_code(status)?;
+        if status == StatusCode::NO_CONTENT {
+            return Err("204 response cannot stream a body".into());
+        }
+        self.output = Some(self.start(status, headers)?);
         Ok(Output::Success)
     }
 
@@ -222,8 +238,13 @@ impl Exchange {
         )
     }
 
-    pub(crate) fn reply(&mut self, status: i64, parts: &[Arg]) -> Result<Output, String> {
-        send_reply(&mut self.pending, status, parts)
+    pub(crate) fn reply(
+        &mut self,
+        status: i64,
+        parts: &[Arg],
+        headers: http::HeaderMap,
+    ) -> Result<Output, String> {
+        send_reply(&mut self.pending, status, parts, headers)
     }
 }
 
@@ -299,8 +320,14 @@ fn send_reply(
     pending: &mut Option<oneshot::Sender<Reply>>,
     status: i64,
     parts: &[Arg],
+    headers: http::HeaderMap,
 ) -> Result<Output, String> {
     let status = status_code(status)?;
+    let parts = if status == StatusCode::NO_CONTENT {
+        &[]
+    } else {
+        parts
+    };
     let mut binary = false;
     let mut data = Vec::new();
     for part in parts {
@@ -316,7 +343,7 @@ fn send_reply(
     let reply = pending.take().ok_or("no HTTP/2 request")?;
     // A peer resetting one stream must not terminate the connection.
     let _ = reply.send(Reply {
-        headers: http::HeaderMap::new(),
+        headers,
         status,
         binary,
         data: data.into(),

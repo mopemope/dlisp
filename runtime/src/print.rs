@@ -102,6 +102,7 @@ impl fmt::Display for ValueDisplay {
                     }
                 }
                 ValueType::Channel => f.write_str("<channel>"),
+                ValueType::Task => f.write_str("<task>"),
                 ValueType::Ref => f.write_str("<ref>"),
                 ValueType::Atom => f.write_str("<atom>"),
                 ValueType::NativePtr => f.write_str("<native_ptr>"),

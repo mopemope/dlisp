@@ -58,7 +58,9 @@ pub(super) fn is_equal(a: &Value, b: &Value) -> bool {
         (Value::Bool(a), Value::Bool(b)) => a == b,
         // Handles compare by identity (same underlying object).
         (Value::Channel(a), Value::Channel(b)) => a == b,
-        (Value::Ref(a), Value::Ref(b)) | (Value::Atom(a), Value::Atom(b)) => a == b,
+        (Value::Task(a), Value::Task(b))
+        | (Value::Ref(a), Value::Ref(b))
+        | (Value::Atom(a), Value::Atom(b)) => a == b,
         _ => false,
     }
 }

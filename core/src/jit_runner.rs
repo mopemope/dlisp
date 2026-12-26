@@ -78,10 +78,10 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut SyntaxMaps<'a>) -> Option<*m
             }
             Some(map)
         }
-        Value::Channel(addr) | Value::Atom(addr) | Value::Ref(addr) => {
+        Value::Channel(addr) | Value::Atom(addr) | Value::Ref(addr) | Value::Task(addr) => {
             // The handle is the address of the canonical GC-allocated
             // wrapper `DlispValue`, so it can be passed to the FFI as-is.
-            let ptr = *addr as *mut c_void;
+            let ptr = addr.ptr() as *mut c_void;
             if ptr.is_null() {
                 return None;
             }
@@ -146,9 +146,10 @@ unsafe fn decode(ptr: *mut DlispValue, syntax: &SyntaxMaps) -> Option<Value> {
             Some(original) => Some((*original).clone()),
             None => unsafe { map_to_value(ptr, syntax) },
         },
-        ValueType::Channel => Some(Value::Channel(ptr as u64)),
-        ValueType::Ref => Some(Value::Ref(ptr as u64)),
-        ValueType::Atom => Some(Value::Atom(ptr as u64)),
+        ValueType::Channel => Some(Value::Channel(unsafe { dlisp_runtime::gc::Root::new(ptr) })),
+        ValueType::Ref => Some(Value::Ref(unsafe { dlisp_runtime::gc::Root::new(ptr) })),
+        ValueType::Task => Some(Value::Task(unsafe { dlisp_runtime::gc::Root::new(ptr) })),
+        ValueType::Atom => Some(Value::Atom(unsafe { dlisp_runtime::gc::Root::new(ptr) })),
         ValueType::Closure => {
             let closure = unsafe { value.payload.closure_val.as_ref() }?;
             let name = dlisp_runtime::builtin_values::name(closure)?;

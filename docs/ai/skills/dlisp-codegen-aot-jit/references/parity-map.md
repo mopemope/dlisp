@@ -290,14 +290,13 @@ forward definitions separately.
 Value-level semantics are identical on every path by construction: the
 interpreter builtins and the compiled lowerings call the same runtime FFI
 (`runtime/src/concurrency.rs`), whose state lives in GC-allocated blocks so
-queued values stay traced. `send` returns a bool instead of raising, so no
-catchable-error divergence exists for these builtins.
+queued values stay traced. A bounded send waits for capacity. Closing
+wakes blocked senders and receivers. A closed channel returns false from
+`send`. Invalid channel arguments raise catchable errors.
 
-Handles handed to the interpreter are raw wrapper addresses, which Boehm
-cannot see inside interpreter environments; every channel/atom wrapper is
-therefore pinned for process lifetime in a registry allocated from GC
-memory (`pin_handle` in `concurrency.rs`). Creating sync primitives in
-unbounded loops would grow that registry accordingly.
+Interpreter handles and worker arguments hold `gc::Root` guards while
+outside traced memory. The last owner releases the root. Raw pointers in
+Rust containers need the same guard.
 
 Interpreted `recv` calls `poll_channel` with a 1 ms timeout and yields only
 when it returns `None`. A queued Lisp nil is a delivered message. Compiled
@@ -307,7 +306,7 @@ retains its nil-on-timeout behavior.
 
 When another task is running or pending on the same local executor, the
 JIT boundary selects cooperative evaluation for functions that may call
-`recv`, including through helpers. It does this before the body runs, so
+`recv`, bounded sends, select or task waits, including callbacks in sets. It does this before the body runs, so
 side effects occur once. With no local peers the compiled path remains
 available. See `cli/tests/explain_jit_tests.rs` and `core/tests/concurrency_tests.rs`.
 

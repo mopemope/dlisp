@@ -2,6 +2,7 @@ use crate::ast::Value;
 use crate::environment::Environment;
 
 pub mod add;
+mod client;
 pub mod cmp;
 pub mod concurrency;
 pub mod div;
@@ -9,6 +10,7 @@ pub mod eq;
 pub mod error_ops;
 pub mod gt;
 pub mod io;
+pub(crate) mod jobs;
 pub(crate) mod json;
 pub mod list;
 pub mod list_ops;
@@ -20,6 +22,7 @@ pub mod mul;
 mod net;
 pub mod os;
 pub mod print;
+mod services;
 pub mod sleep;
 pub mod string_ops;
 pub mod sub;
@@ -51,6 +54,73 @@ pub(crate) static TRACKED_COMPILED_BUILTINS: std::sync::LazyLock<Vec<(&'static s
 /// The set of names bound here is the authoritative language surface for
 /// builtins; language docs must stay in sync with it.
 pub fn install(env: &mut Environment) {
+    env.set("task".to_string(), Value::NativeFunc(jobs::task));
+    env.set(
+        "task-timeout".to_string(),
+        Value::NativeFunc(jobs::task_timeout),
+    );
+    env.set("await".to_string(), Value::NativeFunc(jobs::await_job));
+    env.set("join".to_string(), Value::NativeFunc(jobs::join));
+    env.set("cancel".to_string(), Value::NativeFunc(jobs::cancel));
+    env.set(
+        "task-status".to_string(),
+        Value::NativeFunc(jobs::task_status),
+    );
+    env.set("task?".to_string(), Value::NativeFunc(jobs::task_p));
+    env.set(
+        "utf8-encode".to_string(),
+        Value::NativeFunc(services::utf8_encode),
+    );
+    env.set(
+        "utf8-decode".to_string(),
+        Value::NativeFunc(services::utf8_decode),
+    );
+    env.set("unix-ms".to_string(), Value::NativeFunc(services::unix_ms));
+    env.set(
+        "monotonic-ms".to_string(),
+        Value::NativeFunc(services::monotonic_ms),
+    );
+    env.set(
+        "deadline-ms".to_string(),
+        Value::NativeFunc(services::deadline_ms),
+    );
+    env.set(
+        "remaining-ms".to_string(),
+        Value::NativeFunc(services::remaining_ms),
+    );
+    env.set(
+        "gc-root-count".to_string(),
+        Value::NativeFunc(services::gc_root_count),
+    );
+    env.set(
+        "http-fetch".to_string(),
+        Value::NativeFunc(client::http_fetch),
+    );
+    env.set(
+        "try-send".to_string(),
+        Value::NativeFunc(concurrency::try_send),
+    );
+    env.set(
+        "send-timeout".to_string(),
+        Value::NativeFunc(concurrency::send_timeout),
+    );
+    env.set(
+        "recv-timeout".to_string(),
+        Value::NativeFunc(concurrency::recv_timeout),
+    );
+    env.set("select".to_string(), Value::NativeFunc(concurrency::select));
+    env.set(
+        "chan-count".to_string(),
+        Value::NativeFunc(concurrency::chan_count),
+    );
+    env.set(
+        "http-format-headers".to_string(),
+        Value::NativeFunc(net::http_format_headers),
+    );
+    env.set(
+        "tcp-connect".to_string(),
+        Value::NativeFunc(net::tcp_connect),
+    );
     // Arithmetic
     env.set("+".to_string(), Value::NativeFunc(add::add));
     env.set("-".to_string(), Value::NativeFunc(sub::sub));

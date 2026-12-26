@@ -219,6 +219,11 @@ impl Server {
 
     fn transition(&self, phase: Phase) {
         let _state = self.state.lock().unwrap();
+        // A graceful shutdown racing a cancelled owner must not restart
+        // the grace period after workers have already seen the forced stop.
+        if *self.phase.borrow() == Phase::Forced {
+            return;
+        }
         self.phase.send_replace(phase);
         self.changed.notify_all();
     }
@@ -266,6 +271,11 @@ impl Server {
         }
     }
 
+    pub fn force_stop(&self) {
+        self.transition(Phase::Forced);
+        self.interrupt(true);
+    }
+
     pub fn shutdown(self: &Arc<Self>, rt: &tokio::runtime::Runtime) {
         self.transition(Phase::Draining);
         self.interrupt(false);
@@ -274,8 +284,7 @@ impl Server {
         rt.spawn(async move {
             tokio::time::sleep(grace).await;
             if let Some(server) = server.upgrade() {
-                server.transition(Phase::Forced);
-                server.interrupt(true);
+                server.force_stop();
             }
         });
     }
@@ -396,6 +405,14 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graceful_shutdown_cannot_undo_a_forced_stop() {
+        let server = Server::new();
+        server.force_stop();
+        server.transition(Phase::Draining);
+        assert!(server.cancelled(Duration::ZERO));
+    }
 
     #[test]
     fn one_shot_socket_error_remains_cancelled() {
