@@ -147,7 +147,7 @@ impl ClosureReturn {
 
 #[derive(Clone, Default)]
 struct ClosureInfo {
-    // A known convert-records alias cannot return its predicate.
+    // A known convert-records alias cannot return its callbacks.
     conversion: bool,
     value: Sources,
     callback_result: Sources,
@@ -453,7 +453,7 @@ impl Analysis<'_> {
         args.iter().map(|arg| self.binding(arg, bindings)).collect()
     }
 
-    // Any option value can be the predicate because keyword arguments can
+    // Any option value can be a callback because keyword arguments can
     // be computed. A file row contains no closures. Only effects escape.
     fn conversion_effects(&mut self, arguments: &[ClosureInfo], bindings: &mut Bindings<'_>) {
         let row = [ClosureInfo::default()];
@@ -516,7 +516,7 @@ impl Analysis<'_> {
             target.conversion = false;
             target.value.extend(&values);
             if let Some(assigned) = self.assignments.get_mut(&id) {
-                // A predicate may install a different callable in a captured
+                // A callback may install a different callable in a captured
                 // slot. Later invocations must see its returns and throws,
                 // even if the slot previously held a known function.
                 target.join(assigned.clone());

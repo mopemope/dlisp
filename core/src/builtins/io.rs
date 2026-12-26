@@ -9,6 +9,7 @@ pub(crate) fn conversion(args: &[Value]) -> Result<Conversion, String> {
         values.push(match arg {
             Value::Keyword(name) => Argument::Keyword(name),
             Value::String(s) => Argument::Text(s),
+            Value::Integer(n) => Argument::Data((*n).into()),
             Value::Vector(_) | Value::Map(_) | Value::MapLiteral(_) => {
                 Argument::Data(super::json::to_json(arg, 0, &mut ticks)?)
             }

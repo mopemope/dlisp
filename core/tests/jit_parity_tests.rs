@@ -1670,6 +1670,29 @@ async fn streaming_conversion_filters_original_rows_and_projects_selected_column
     .await;
 }
 
+#[tokio::test]
+async fn streaming_conversion_compiles_typed_transform_and_compute_callbacks() {
+    assert_record_pipeline(
+        "typed",
+        r#"(defun pipeline (path)
+             (write-file path "name,n
+ cat ,2
+dog,3
+")
+             (let ((factor 4))
+               (convert-records :csv :jsonl path path :header
+                 :compute "total" (lambda (r) (* factor (get r "n")))
+                 :transform "name" string-trim
+                 :transform 1 (lambda (x) (+ x 1))
+                 :cast "n" :integer :columns ["total" "name"]))
+             (apply convert-records (list :jsonl :tsv path path :header
+               :cast "total" :int :transform "total" (lambda (x) (+ x 2))))
+             (reduce-tsv (lambda (acc row) (conj acc row)) [] path))"#,
+        r#"[["total" "name"] ["14" "cat"] ["18" "dog"]]"#,
+    )
+    .await;
+}
+
 async fn assert_record_pipeline(format: &str, source: &str, expected: &str) {
     let dir =
         std::env::temp_dir().join(format!("dlisp-stream-test-{format}-{}", std::process::id()));

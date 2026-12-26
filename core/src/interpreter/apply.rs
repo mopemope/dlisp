@@ -26,7 +26,7 @@ pub(super) async fn apply_with_source(
     source: Option<Rc<[SourceSpan]>>,
 ) -> Result<Value, EvalFailure> {
     match func {
-        // NativeFunc receives only the arguments. Dispatch predicates here,
+        // NativeFunc receives only the arguments. Dispatch callbacks here,
         // by the resolved value, so aliases, shadowing and apply all work.
         Value::NativeFunc(_)
             if args.len() >= 6 && func == Value::NativeFunc(io::convert_records) =>
@@ -160,11 +160,11 @@ async fn convert_records(
 ) -> Result<Value, EvalFailure> {
     use dlisp_runtime::records::ConversionStep;
     let conversion = io::conversion(&args)?;
-    let Some(index) = conversion.filter_index() else {
+    if !conversion.has_callbacks() {
         return Ok(Value::Integer(
             io::blocking(move || conversion.run()).await?,
         ));
-    };
+    }
     let mut step = io::blocking(move || conversion.start()).await?;
     let mut ticks = dlisp_runtime::http_cancel::NativeLoop::default();
     loop {
@@ -175,10 +175,15 @@ async fn convert_records(
             }
             ConversionStep::Row(pending, value) => {
                 let row = crate::builtins::json::from_json(value, &mut ticks)?;
-                let keep = Box::pin(interpreter.apply(args[index].clone(), vec![row], env))
-                    .await?
-                    .is_truthy();
-                step = io::blocking(move || pending.advance(keep)).await?;
+                let callback = args[pending.callback_index()].clone();
+                let result = Box::pin(interpreter.apply(callback, vec![row], env)).await?;
+                let value = if pending.is_filter() {
+                    result.is_truthy().into()
+                } else {
+                    crate::builtins::json::to_json(&result, 0, &mut ticks)
+                        .map_err(|e| pending.result_error(e))?
+                };
+                step = io::blocking(move || pending.advance(value)).await?;
             }
         }
     }

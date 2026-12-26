@@ -13,8 +13,8 @@ pub use stream::{Finished, Format, Operation, Plan, Step, Stream};
 /// # Safety
 /// Arguments must be null or a valid list of DLisp values on a registered GC thread.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dlisp_convert_records(args: *mut DlispValue) -> *mut DlispValue {
-    let args = unsafe { crate::lists::list_to_vec(args) }.unwrap_or_default();
+pub unsafe extern "C" fn dlisp_convert_records(raw_args: *mut DlispValue) -> *mut DlispValue {
+    let args = unsafe { crate::lists::list_to_vec(raw_args) }.unwrap_or_default();
     let mut values = Vec::with_capacity(args.len());
     let mut ticks = NativeLoop::default();
     for &arg in &args {
@@ -28,15 +28,17 @@ pub unsafe extern "C" fn dlisp_convert_records(args: *mut DlispValue) -> *mut Dl
             Some(v) if matches!(v.type_, ValueType::Vector | ValueType::Map) => {
                 Argument::Data(native_try!(unsafe { from_runtime(arg, 0, &mut ticks) }))
             }
+            Some(v) if v.type_ == ValueType::Int => {
+                Argument::Data(unsafe { v.payload.int_val }.into())
+            }
             Some(v) if v.type_ == ValueType::Closure => Argument::Function,
             _ => Argument::Other,
         });
     }
     let conversion = native_try!(Conversion::new(&values));
-    let Some(index) = conversion.filter_index() else {
+    if !conversion.has_callbacks() {
         return dlisp_make_int(native_try!(conversion.run()));
-    };
-    let predicate = args[index];
+    }
     let mut step = native_try!(conversion.start());
     loop {
         match step {
@@ -46,11 +48,22 @@ pub unsafe extern "C" fn dlisp_convert_records(args: *mut DlispValue) -> *mut Dl
             }
             ConversionStep::Row(pending, value) => {
                 let row = native_try!(unsafe { into_runtime(value, &mut ticks) });
-                let keep = unsafe { call_callback(predicate, &[row]) };
-                if keep == dlisp_throw_sentinel() {
-                    return keep;
+                let result = unsafe { call_callback(args[pending.callback_index()], &[row]) };
+                // Boehm does not scan the Rust Vec. Keep the original list
+                // rooted across allocations, including later callbacks.
+                std::hint::black_box(raw_args);
+                if result == dlisp_throw_sentinel() {
+                    return result;
                 }
-                step = native_try!(pending.advance(unsafe { dlisp_is_truthy(keep) } != 0));
+                let value = if pending.is_filter() {
+                    (unsafe { dlisp_is_truthy(result) } != 0).into()
+                } else {
+                    native_try!(
+                        unsafe { from_runtime(result, 0, &mut ticks) }
+                            .map_err(|e| pending.result_error(e))
+                    )
+                };
+                step = native_try!(pending.advance(value));
             }
         }
     }
