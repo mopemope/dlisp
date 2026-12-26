@@ -1,0 +1,214 @@
+//! Record-at-a-time I/O for JSON Lines, CSV and TSV.
+mod delimited;
+mod stream;
+use crate::higher_order::call_callback;
+use crate::http_cancel::{NativeLoop, native_try};
+use crate::json::{from_runtime, into_runtime, runtime_string};
+use crate::value::{DlispValue, ValueType};
+use crate::{dlisp_is_truthy, dlisp_make_int, dlisp_throw_sentinel};
+pub use stream::{Finished, Format, Operation, Plan, Step, Stream};
+
+unsafe fn string(value: &DlispValue) -> Result<Option<&str>, String> {
+    if value.type_ == ValueType::String {
+        unsafe { runtime_string(value).map(Some) }
+    } else {
+        Ok(None)
+    }
+}
+
+unsafe fn run(
+    format: Format,
+    op: Operation,
+    function: *mut DlispValue,
+    second: *mut DlispValue,
+    path: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe {
+        let count = ((*second).type_ == ValueType::Int).then(|| (*second).payload.int_val);
+        let plan = native_try!(op.plan_for(
+            format,
+            native_try!(string(&*second)),
+            count,
+            native_try!(string(&*path))
+        ));
+        let mut step = native_try!(plan.start());
+        let mut acc = second;
+        loop {
+            let (stream, value) = match step {
+                Step::Done(end) => {
+                    let n = native_try!(end.commit());
+                    return if op == Operation::Reduce {
+                        acc
+                    } else {
+                        dlisp_make_int(n)
+                    };
+                }
+                Step::Row(stream, value) => (stream, value),
+            };
+            let row = native_try!(into_runtime(value, &mut NativeLoop::default()));
+            let result = if op == Operation::Reduce {
+                call_callback(function, &[acc, row])
+            } else {
+                call_callback(function, &[row])
+            };
+            if result == dlisp_throw_sentinel() {
+                return result;
+            }
+            let output = match op {
+                Operation::Reduce => {
+                    acc = result;
+                    None
+                }
+                Operation::Filter if dlisp_is_truthy(result) == 0 => None,
+                _ => {
+                    let item = if op == Operation::Filter { row } else { result };
+                    Some(native_try!(
+                        from_runtime(item, 0, &mut NativeLoop::default())
+                            .map_err(|error| stream.encode_error(error))
+                    ))
+                }
+            };
+            step = native_try!(stream.advance(output));
+        }
+    }
+}
+
+/// # Safety
+/// All arguments must be valid DLisp values on a registered GC thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_reduce_json_lines(
+    function: *mut DlispValue,
+    init: *mut DlispValue,
+    path: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe { run(Format::JsonLines, Operation::Reduce, function, init, path) }
+}
+
+/// # Safety
+/// All arguments must be valid DLisp values on a registered GC thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_map_json_lines(
+    function: *mut DlispValue,
+    input: *mut DlispValue,
+    path: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe { run(Format::JsonLines, Operation::Map, function, input, path) }
+}
+
+/// # Safety
+/// All arguments must be valid DLisp values on a registered GC thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_filter_json_lines(
+    function: *mut DlispValue,
+    input: *mut DlispValue,
+    path: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe { run(Format::JsonLines, Operation::Filter, function, input, path) }
+}
+
+/// # Safety
+/// All arguments must be valid DLisp values on a registered GC thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_generate_json_lines(
+    function: *mut DlispValue,
+    count: *mut DlispValue,
+    path: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe {
+        run(
+            Format::JsonLines,
+            Operation::Generate,
+            function,
+            count,
+            path,
+        )
+    }
+}
+
+/// # Safety
+/// All arguments must be valid DLisp values on a registered GC thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_reduce_csv(
+    function: *mut DlispValue,
+    init: *mut DlispValue,
+    path: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe { run(Format::Csv, Operation::Reduce, function, init, path) }
+}
+
+/// # Safety
+/// All arguments must be valid DLisp values on a registered GC thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_map_csv(
+    function: *mut DlispValue,
+    input: *mut DlispValue,
+    path: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe { run(Format::Csv, Operation::Map, function, input, path) }
+}
+
+/// # Safety
+/// All arguments must be valid DLisp values on a registered GC thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_filter_csv(
+    function: *mut DlispValue,
+    input: *mut DlispValue,
+    path: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe { run(Format::Csv, Operation::Filter, function, input, path) }
+}
+
+/// # Safety
+/// All arguments must be valid DLisp values on a registered GC thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_generate_csv(
+    function: *mut DlispValue,
+    count: *mut DlispValue,
+    path: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe { run(Format::Csv, Operation::Generate, function, count, path) }
+}
+
+/// # Safety
+/// All arguments must be valid DLisp values on a registered GC thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_reduce_tsv(
+    function: *mut DlispValue,
+    init: *mut DlispValue,
+    path: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe { run(Format::Tsv, Operation::Reduce, function, init, path) }
+}
+
+/// # Safety
+/// All arguments must be valid DLisp values on a registered GC thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_map_tsv(
+    function: *mut DlispValue,
+    input: *mut DlispValue,
+    path: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe { run(Format::Tsv, Operation::Map, function, input, path) }
+}
+
+/// # Safety
+/// All arguments must be valid DLisp values on a registered GC thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_filter_tsv(
+    function: *mut DlispValue,
+    input: *mut DlispValue,
+    path: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe { run(Format::Tsv, Operation::Filter, function, input, path) }
+}
+
+/// # Safety
+/// All arguments must be valid DLisp values on a registered GC thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_generate_tsv(
+    function: *mut DlispValue,
+    count: *mut DlispValue,
+    path: *mut DlispValue,
+) -> *mut DlispValue {
+    unsafe { run(Format::Tsv, Operation::Generate, function, count, path) }
+}

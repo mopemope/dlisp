@@ -13,12 +13,12 @@ struct VariableUse {
 #[derive(Default)]
 struct Uses {
     variables: HashMap<String, VariableUse>,
-    streams_json: bool,
+    streams_records: bool,
 }
 
 pub(crate) struct Symbols {
     pub names: Vec<String>,
-    pub streams_json: bool,
+    pub streams_records: bool,
 }
 
 pub(crate) fn free_variables(body: &[Value], args: &[String]) -> Vec<String> {
@@ -32,7 +32,7 @@ pub(crate) fn symbols(body: &[Value], args: &[String]) -> Symbols {
     names.sort();
     Symbols {
         names,
-        streams_json: uses.streams_json,
+        streams_records: uses.streams_records,
     }
 }
 
@@ -132,11 +132,8 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
         ("quote", _) => {}
         // These special forms can block a local task, even though the
         // operator itself is not a variable or a replaceable builtin.
-        (
-            "reduce-json-lines" | "map-json-lines" | "filter-json-lines" | "generate-json-lines",
-            _,
-        ) => {
-            uses.streams_json = true;
+        (name, _) if crate::forms::records::stream_operation(name).is_some() => {
+            uses.streams_records = true;
             visit_body(args, bound, in_lambda, uses);
         }
         ("defvar", args) => {

@@ -958,7 +958,9 @@ fn script_io_untrusted_storage_rejects_before_staging() {
         let mut cmd = program_command(
             r#"(try (write-file "target" "new") (catch e (print (error-value e))))
                (try (write-file "missing" "new") (catch e (print (error-value e))))
-               (try (generate-json-lines abs 1 "target") (catch e (print (error-value e))))"#,
+               (try (generate-json-lines abs 1 "target") (catch e (print (error-value e))))
+               (try (generate-csv (lambda (i) [i]) 1 "target") (catch e (print (error-value e))))
+               (try (map-tsv (lambda (row) row) "target" "missing") (catch e (print (error-value e))))"#,
             mode,
             &dir,
         );
@@ -978,7 +980,7 @@ fn script_io_untrusted_storage_rejects_before_staging() {
                 .env(key, value)
                 .assert()
                 .success()
-                .stdout("write-file error: untrusted storage\n".repeat(3))
+                .stdout("write-file error: untrusted storage\n".repeat(5))
                 .stderr(if mode == "checked-jit" {
                     "JIT main: compiled\n"
                 } else {
@@ -4131,5 +4133,109 @@ fn streaming_json_lines_spawn_resolves_the_callee_as_a_value() {
             b"old",
             "{mode}"
         );
+    }
+}
+
+#[test]
+fn streaming_delimited_files_generate_transform_filter_and_fold() {
+    for ext in ["csv", "tsv"] {
+        let body = r#"
+           (print (generate-EXT (lambda (i) [i false nil]) 6 "rows"))
+           (print (map-EXT (lambda (row) [(+ 1 (string->number (nth row 0))) (nth row 1) (nth row 2)])
+                           "rows" "rows"))
+           (let ((cutoff 3))
+             (print (filter-EXT (lambda (row) (> (string->number (nth row 0)) cutoff))
+                                "rows" "out")))
+           (print (reduce-EXT (lambda (acc row) (+ acc (string->number (nth row 0)))) 0 "out"))
+           (print (generate-EXT (lambda (i) (throw :unexpected)) 0 "out"))
+           (print [(reduce-EXT + 42 "out") (= (read-file "out") "")])
+           (print (try (generate-EXT abs -1 "out") (catch e (error-value e))))
+           (print (try (filter-EXT number? nil "out") (catch e (error-value e))))
+           (print (try (map-EXT abs "missing" "out") (catch e :missing)))
+           (print (= (read-file "out") ""))"#.replace("EXT", ext);
+        run_case_in_modes(
+            &body,
+            &format!("6\n6\n3\n15\n0\n[42 true]\ngenerate-{ext} requires a non-negative integer count\nfilter-{ext} requires a string input path\n:missing\ntrue\n"),
+            0,
+            &["interpreter", "checked-jit", "aot", "aot-release"],
+        );
+    }
+}
+
+#[test]
+fn streaming_delimited_records_keep_headers_report_logical_positions_and_protect_files() {
+    let body = r#"
+       (print (map-csv (lambda (row) row) "csv" "csv"))
+       (print (filter-tsv (lambda (row) true) "tsv" "tsv"))
+       (let ((seen (atom 0)))
+         (print (try (map-csv (lambda (row) (do (reset! seen (+ 1 (deref seen))) row)) "bad" "saved")
+                     (catch e (error-value e))))
+         (print (deref seen)))
+       (print (try (reduce-csv (lambda (acc row) (throw :stop)) 0 "bad")
+                   (catch e (error-value e))))
+       (print (try (map-tsv (lambda (row) (throw :stop)) "tsv" "saved")
+                   (catch e (error-value e))))
+       (print (try (filter-tsv (lambda (row) true) "invalid" "invalid")
+                   (catch e (error-value e))))
+       (print (try (generate-csv (lambda (i) (if (= i 1) [] [i])) 3 "new")
+                   (catch e (error-value e))))
+       (print (try (map-tsv (lambda (row) [(read-file "tab")]) "tsv" "saved")
+                   (catch e (error-value e))))"#;
+    for mode in ["interpreter", "checked-jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let wide = "猫".repeat(30000);
+        let row = format!("001,\"{wide},\r\n\"\"abc\"\"\",");
+        fs::write(root.join("csv"), format!("\u{feff}id,text,n\r\n{row}")).unwrap();
+        fs::write(
+            root.join("tsv"),
+            format!("id\ttext\tn\r\n002\t\"{wide}\"\t"),
+        )
+        .unwrap();
+        fs::write(root.join("bad"), format!("{row}\n2,ok,\n3,\"unclosed\n")).unwrap();
+        fs::write(root.join("tab"), b"\t").unwrap();
+        fs::write(root.join("saved"), b"original").unwrap();
+        fs::write(root.join("invalid"), b"x\ty\nz\t\xff").unwrap();
+        let output = program_command(body, mode, &dir)
+            .current_dir(root)
+            .env("XDG_STATE_HOME", root.join("state"))
+            .timeout(Duration::from_secs(10))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{mode}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            if mode == "checked-jit" {
+                "JIT main: compiled\n"
+            } else {
+                ""
+            }
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            concat!(
+                "2\n2\ncsv read record 3: unterminated quoted field\n2\n:stop\n:stop\n",
+                "tsv read record 2: invalid UTF-8\n",
+                "csv write record 2: expected a non-empty vector\n",
+                "tsv write record 1: field 1 contains a tab or line break\n"
+            ),
+            "{mode}"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("csv")).unwrap(),
+            format!("id,text,n\n{row}\n")
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("tsv")).unwrap(),
+            format!("id\ttext\tn\n002\t\"{wide}\"\t\n")
+        );
+        assert_eq!(fs::read(root.join("saved")).unwrap(), b"original");
+        assert_eq!(fs::read(root.join("invalid")).unwrap(), b"x\ty\nz\t\xff");
+        assert!(!root.join("new").exists());
+        assert!(!fs::read_dir(root).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".dlisp-write-")));
     }
 }

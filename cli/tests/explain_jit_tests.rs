@@ -774,3 +774,36 @@ fn streaming_json_lines_track_closures_from_earlier_records() {
         );
     }
 }
+
+#[test]
+fn streaming_delimited_io_and_closure_accumulators_use_safe_jit_boundaries() {
+    for ext in ["csv", "tsv"] {
+        let dir = TempDir::new().unwrap();
+        let source = r#"
+            (defun emit () (generate-EXT (lambda (i) [i]) 2 "rows"))
+            (defun saved ()
+              (let ((out nil))
+                (reduce-EXT (lambda (acc row) (setq out acc) (lambda () (nth row 0))) nil "rows")
+                out))
+            (let ((done (chan)))
+              (spawn (lambda () (send done 1)))
+              (print (emit))
+              (recv done))
+            (print ((saved)))"#
+            .replace("EXT", ext);
+        let output = run(&dir, &source, &["--explain-jit"], &[]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"2\n0\n");
+        let log = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            log.contains(
+                "JIT emit: compiled (interpreter boundary: blocking script I/O with local tasks)"
+            ),
+            "{log}"
+        );
+        assert!(
+            log.contains("JIT saved: compiled (interpreter boundary: closure-bearing return)"),
+            "{log}"
+        );
+    }
+}

@@ -7,11 +7,27 @@ use crate::builtins::{
 use crate::environment::Environment;
 use crate::interpreter::Interpreter;
 use dlisp_runtime::http_cancel::NativeLoop;
-use dlisp_runtime::json::stream::{Operation, Step};
+use dlisp_runtime::records::{Format, Operation, Step};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-pub(super) struct JsonLinesForm(pub Operation);
+pub(super) struct RecordForm(pub Operation, pub Format);
+
+/// Share the same classification for compiled calls, closure analysis and
+/// deciding whether synchronous record I/O would stall another local task.
+pub(crate) fn stream_operation(name: &str) -> Option<Operation> {
+    let (operation, format) = name.split_once('-')?;
+    if !matches!(format, "json-lines" | "csv" | "tsv") {
+        return None;
+    }
+    match operation {
+        "reduce" => Some(Operation::Reduce),
+        "map" => Some(Operation::Map),
+        "filter" => Some(Operation::Filter),
+        "generate" => Some(Operation::Generate),
+        _ => None,
+    }
+}
 
 fn string(value: &Value) -> Option<&str> {
     if let Value::String(text) = value {
@@ -21,17 +37,17 @@ fn string(value: &Value) -> Option<&str> {
     }
 }
 
-impl SpecialForm for JsonLinesForm {
+impl SpecialForm for RecordForm {
     fn call<'a>(
         &self,
         interpreter: &'a mut Interpreter,
         args: &'a [Value],
         env: &'a mut Rc<RefCell<Environment>>,
     ) -> FormFuture<'a> {
-        let op = self.0;
+        let Self(op, format) = *self;
         Box::pin(async move {
             let [func, second, path] = args else {
-                return Err(format!("{} requires exactly 3 arguments", op.name()).into());
+                return Err(format!("{} requires exactly 3 arguments", op.name_for(format)).into());
             };
             let func = interpreter.eval(func.clone(), env).await?;
             let mut acc = interpreter.eval(second.clone(), env).await?;
@@ -41,7 +57,7 @@ impl SpecialForm for JsonLinesForm {
             } else {
                 None
             };
-            let plan = op.plan(string(&acc), count, string(&path))?;
+            let plan = op.plan_for(format, string(&acc), count, string(&path))?;
             let mut step = blocking(move || plan.start()).await?;
             loop {
                 let (stream, value) = match step {
@@ -71,12 +87,12 @@ impl SpecialForm for JsonLinesForm {
                         Some(interpreter.apply(func.clone(), vec![row], env).await?)
                     }
                 };
-                let json = output
+                let record = output
                     .as_ref()
                     .map(|item| to_json(item, 0, &mut NativeLoop::default()))
                     .transpose()
                     .map_err(|e| stream.encode_error(e))?;
-                step = blocking(move || stream.advance(json)).await?;
+                step = blocking(move || stream.advance(record)).await?;
             }
         })
     }

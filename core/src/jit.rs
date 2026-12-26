@@ -312,6 +312,32 @@ impl JIT {
             dlisp_runtime::dlisp_generate_json_lines as *const u8,
         );
         builder.symbol(
+            "dlisp_reduce_csv",
+            dlisp_runtime::dlisp_reduce_csv as *const u8,
+        );
+        builder.symbol("dlisp_map_csv", dlisp_runtime::dlisp_map_csv as *const u8);
+        builder.symbol(
+            "dlisp_filter_csv",
+            dlisp_runtime::dlisp_filter_csv as *const u8,
+        );
+        builder.symbol(
+            "dlisp_generate_csv",
+            dlisp_runtime::dlisp_generate_csv as *const u8,
+        );
+        builder.symbol(
+            "dlisp_reduce_tsv",
+            dlisp_runtime::dlisp_reduce_tsv as *const u8,
+        );
+        builder.symbol("dlisp_map_tsv", dlisp_runtime::dlisp_map_tsv as *const u8);
+        builder.symbol(
+            "dlisp_filter_tsv",
+            dlisp_runtime::dlisp_filter_tsv as *const u8,
+        );
+        builder.symbol(
+            "dlisp_generate_tsv",
+            dlisp_runtime::dlisp_generate_tsv as *const u8,
+        );
+        builder.symbol(
             "dlisp_some",
             dlisp_runtime::higher_order::dlisp_some as *const u8,
         );
