@@ -68,7 +68,13 @@ pub(super) fn record(slot: &Slot, path: &Path) -> io::Result<Record> {
         return Err(io::Error::other("parent changed"));
     }
     let info = slot.lock.metadata()?;
-    let key = format!("{}-{}-{}", info.dev(), info.ino(), slot.directory);
+    let key = format!(
+        "{}-{}-p{}-{}",
+        info.dev(),
+        info.ino(),
+        pinned.ino(),
+        slot.directory
+    );
     let dirs = bases()
         .into_iter()
         .filter_map(|base| {
@@ -91,6 +97,18 @@ fn recover(dir: &File, key: &str) -> io::Result<()> {
     let Some(name) = parts.next() else {
         return Ok(());
     };
+    // Earlier keys have no parent inode, only the slot device and inode.
+    let (parent_ino, name) = if let Some(tagged) = name.strip_prefix('p') {
+        let Some((ino, name)) = tagged.split_once('-') else {
+            return Ok(());
+        };
+        let Ok(ino) = ino.parse::<u64>() else {
+            return Ok(());
+        };
+        (Some(ino), name)
+    } else {
+        (None, name)
+    };
     if !name
         .strip_prefix(PREFIX)
         .is_some_and(|s| s.len() == RANDOM && s.bytes().all(|b| b.is_ascii_alphanumeric()))
@@ -108,6 +126,12 @@ fn recover(dir: &File, key: &str) -> io::Result<()> {
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )?);
+    // A temporarily unmounted or replaced directory can still open at
+    // this path. ENOENT there says nothing about the original slot.
+    let info = parent.metadata()?;
+    if info.dev() != dev || parent_ino.is_some_and(|ino| info.ino() != ino) {
+        return Ok(());
+    }
     match Slot::lock(&parent, name, Some((dev, ino))) {
         Ok(mut slot) => {
             slot.record = Some(Record {

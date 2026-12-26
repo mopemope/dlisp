@@ -857,8 +857,18 @@ fn startup_recovers_only_recorded_unlocked_slots_before_user_code() {
         fs::remove_file(record(meta.ino())).unwrap();
         symlink(&parent, record(meta.ino() + 1)).unwrap();
         probe().assert().success().stderr(stderr).stdout("true\n");
+        // Legacy records lack a parent inode. At least retain them if
+        // the device at the mount point is different and the slot absent.
+        let other_device = registry.join(format!(
+            "{}-{}-.dlisp-write-{}",
+            meta.dev() ^ 1,
+            meta.ino(),
+            "b".repeat(24)
+        ));
+        symlink(&parent, &other_device).unwrap();
         symlink(&parent, record(meta.ino())).unwrap();
         probe().assert().success().stderr(stderr).stdout("false\n");
+        assert!(other_device.is_symlink());
         assert!(!slot.exists());
         assert!(!record(meta.ino()).is_symlink());
     }

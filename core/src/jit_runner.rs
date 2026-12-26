@@ -394,6 +394,8 @@ pub(crate) unsafe fn invoke_jit_function(
         runtime_args[fixed_arity] = value;
     }
 
+    // Exit-time diagnostics are unavailable if the process is interrupted.
+    tracing::trace!(argc = runtime_args.len(), "entering compiled JIT function");
     let Some(result) = (unsafe { call_compiled_function(code_ptr, runtime_args) }) else {
         return JitCall::NotExecuted;
     };
