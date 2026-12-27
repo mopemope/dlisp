@@ -1,3 +1,5 @@
+mod cycles;
+pub use cycles::{TraceMarker, trace_cycles};
 use std::ffi::{c_int, c_void};
 
 // Boehm GC bindings (Manual FFI)
@@ -181,6 +183,10 @@ impl Root {
         }
     }
     pub fn ptr(&self) -> *mut DlispValue {
+        assert!(
+            !unsafe { *(self._slot.0 as *const *mut DlispValue) }.is_null(),
+            "unreachable GC pin"
+        );
         self.address as *mut DlispValue
     }
     pub fn address(&self) -> u64 {

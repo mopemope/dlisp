@@ -36,6 +36,11 @@ pub fn setq<'a>(
             };
             env.borrow_mut()
                 .assign_value(&symbol_name, val.clone(), root)?;
+            interpreter
+                .local_session
+                .cycles
+                .borrow_mut()
+                .assignment(env, &symbol_name, &val);
             last_val = val;
         }
 

@@ -2036,3 +2036,120 @@ async fn collection_keeps_live_slot_overrides_and_releases_discarded_values() {
         Value::Integer(17)
     );
 }
+
+#[tokio::test]
+async fn discarded_recursive_scopes_release_their_parent() {
+    let mut env = default_env();
+    let mut interpreter = Interpreter::new();
+    let before = std::rc::Rc::strong_count(&env);
+    for form in parse(
+        r#"
+        (dotimes (i 200)
+          (let ((f nil) (g nil))
+            (setq f (lambda (n) (if (= n 0) i (g (- n 1)))))
+            (setq g (lambda (n) (f n)))
+            (f 1)))
+        (dotimes (i 200)
+          (let ((f nil)) (setq f [{:next (lambda () f)}]) nil))
+    "#,
+    )
+    .unwrap()
+    {
+        interpreter.eval(form, &mut env).await.unwrap();
+    }
+    assert_eq!(std::rc::Rc::strong_count(&env), before);
+}
+
+#[tokio::test]
+async fn a_persistent_alias_outside_the_cycle_keeps_recursive_bindings_live() {
+    let mut env = default_env();
+    let mut interpreter = Interpreter::new();
+    let before = std::rc::Rc::strong_count(&env);
+    let mut forms = parse(
+        r#"
+        (let ((f nil) (x 17))
+          (setq f [{:next (lambda (n) (if (= n 0) x ((get (nth f 0) :next) (- n 1))))}])
+          f)
+        ((get (nth alias 0) :next) 4)
+        (setq alias nil)
+    "#,
+    )
+    .unwrap()
+    .into_iter();
+    let alias = interpreter
+        .eval(forms.next().unwrap(), &mut env)
+        .await
+        .unwrap();
+    env.borrow_mut().set("alias".into(), alias);
+    assert_eq!(
+        interpreter
+            .eval(forms.next().unwrap(), &mut env)
+            .await
+            .unwrap(),
+        Value::Integer(17)
+    );
+    interpreter
+        .eval(forms.next().unwrap(), &mut env)
+        .await
+        .unwrap();
+    assert_eq!(std::rc::Rc::strong_count(&env), before);
+}
+
+#[tokio::test]
+async fn eval_can_embed_a_closure_in_a_recursive_function_body() {
+    let mut env = default_env();
+    let mut interpreter = Interpreter::new();
+    let before = std::rc::Rc::strong_count(&env);
+    let mut result = Value::Nil;
+    for expr in parse(
+        r#"
+        (let ((x (atom 1)))
+          (eval (list 'defmacro 'read-it '(y) (lambda () (deref x))))
+          nil)
+        (let ((f nil) (x (atom 17)))
+          (setq f (eval (list 'lambda '(y) (lambda () (deref x)))))
+          ((f nil)))
+    "#,
+    )
+    .unwrap()
+    {
+        result = interpreter.eval(expr, &mut env).await.unwrap();
+    }
+    assert_eq!(result, Value::Integer(17));
+    assert_eq!(std::rc::Rc::strong_count(&env), before);
+}
+
+#[tokio::test]
+async fn cycle_checks_preserve_unrelated_persistent_storage() {
+    let mut env = default_env();
+    let mut interpreter = Interpreter::new();
+    for expr in parse(
+        r#"
+        (defvar v [(atom 0) "shared"])
+        (defvar saved
+          (let ((f nil) (x v))
+            (setq f (lambda () (if f (nth x 0) nil)))
+            f))
+    "#,
+    )
+    .unwrap()
+    {
+        interpreter.eval(expr, &mut env).await.unwrap();
+    }
+    let Some(Value::UserFunc {
+        env: Some(scope), ..
+    }) = env.borrow().get("saved")
+    else {
+        panic!()
+    };
+    let Some(Value::Vector(original)) = env.borrow().get("v") else {
+        panic!()
+    };
+    let Some(Value::Vector(captured)) = scope.borrow().get("x") else {
+        panic!()
+    };
+    assert!(std::ptr::eq(
+        original.first().unwrap(),
+        captured.first().unwrap()
+    ));
+}

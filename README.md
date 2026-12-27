@@ -417,6 +417,11 @@ Closures that share a mutable local keep seeing each other's updates across
 JIT and interpreter calls. If a target needs the interpreter, for example
 because it uses `eval`, the report can show an interpreter boundary.
 
+Local closures can refer to themselves or each other. The evaluator checks
+for unreachable cycles during evaluation, including cycles through shared JIT
+variables. A saved callback keeps its bindings alive. See [the language
+specification](spec.md) for collection timing and limits.
+
 Place `--explain-jit` before the script file to enable the summary. The `exit`
 builtin gives the summary up to 50 ms to finish, so a slow stderr reader can
 receive a partial report.

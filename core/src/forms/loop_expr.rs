@@ -84,6 +84,7 @@ impl SpecialForm for LoopForm {
                                     borrowed.set(name.clone(), val);
                                 }
                             }
+                            interp.local_session.cycles.borrow_mut().scope(&loop_env);
                             recurred = true;
                             break;
                         }
