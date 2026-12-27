@@ -155,6 +155,7 @@
 List、Vector、Map、Set は不変。更新後の値から元の値の未変更部分を共有する。`cons`、`conj`、`assoc`、`dissoc`、`disj` を使っても既存の値は変わらない。実行経路間の値変換、表の拡張、全要素を変換する操作では全体を組み立て直す場合がある。
 
 - `#{1 2 2}` は `(hash-set 1 2 2)` の読み取り時の略記。各式を左から評価し、重複を除く。`quote` すると展開後の呼び出し式を得る。
+- `conj` は List、Vector、Set、`nil` のいずれかと、追加する値を 1 個以上受け取る。全引数を左から順に一度ずつ評価してから型と個数を検査する。引数評価中の例外は後続の評価を中断し、そのまま伝播する。型・個数の誤りは `try` で捕捉できる。
 - `(set xs)` は List、Vector、Set、`nil` を集合に変換する。`nil` は空集合。`set?` で判定し、`(conj s x ...)` で追加、`(disj s x ...)` で削除する。等価性は Map のキーと同じで、`1` と `1.0` は別要素。
 - `(set-items s)` は列挙順を保証しない Vector を返す。`(require "core")` で2集合の `union`、`intersection`、`difference` が使える。
 - `(get s x default)` は Set に要素があればその値、なければ既定値を返す。
@@ -335,7 +336,7 @@ JIT の共有変数に評価器専用の値を代入した場合も、別のク�
 - 低水準の `(txn-snapshot cells)` は Ref の非空ベクターまたは単一 Atom のベクターから `[versions values]` を返す。`(txn-commit! cells versions values)` は同じ順序で全バージョンを検査し、一致すれば全件更新して `true`、競合時は変更せず `false` を返す。`(transact! cells f)` は各値を引数に更新関数を呼び、戻り値 `[new-values result]` を使って確定を試みる。`txn-apply` はコールバック内の入れ子の取引を禁止する `apply`。
 - REPL は入力待ち中もローカルタスクを進める。再定義した関数は次の名前解決から有効で、実行中の呼び出しや変数に保存した関数値の中身は置き換えない。
 
-- `spawn` は別タスクで関数適用を走らせる。`(spawn f arg...)` は zero-arg thunk に lower される
+- `spawn` は別タスクで関数適用を走らせる。`(spawn f arg...)` は zero-arg thunk に lower される。関数を指定しない `(spawn)` と、関数式・引数式の評価中の例外は呼び出し元の `try` で捕捉できる。関数以外の値の適用や関数の引数個数の不一致は子タスクのエラーで、親の `try` には伝播しない。
 - channel: `(chan)` で作る unbounded FIFO。`(send ch v)` は `nil` を含む値を配送できれば `true`、closed なら `false` を返す(例外は投げない)。`(recv ch)` は値が来るまで待ち、closed + drained なら `nil`。`(try-recv ch)` は非ブロック。`(close ch)` は冪等
 - atom: `(atom v)` で作る可変参照セル。`(deref a)` で読み、`(reset! a v)` で書き換える(新しい値を返す)。同一ハンドルの `=` 比較は identity
 - channel / atom は interpreter、JIT、AOT の全経路で同一の意味論を持つ。`send` が `true` を返した値は必ずいずれかの `recv` で受け取れる。インタープリターは受信、容量待ちの送信、select の待機中に実行スレッドを譲り、送受信や close の通知で状態を再確認する。JIT・AOT は OS スレッド上で条件変数を使って待機する。評価器のローカルタスクが並行しているとき、`recv` に到達し得る JIT 関数は本体の実行前に協調実行へ切り替える。別の関数にある送信側のタスクも実行できる。このとき、関数値を取り出せる `deref` と `try-recv` も、実行前には値を確定できないため協調実行に切り替える
@@ -437,6 +438,8 @@ SQLite はランタイムに同梱する。ローカルディスク上で、複�
 
 ## スクリプト引数と入出力
 - 起動時に main 関数は引数なしで呼び出される。`(defun main (&rest xs) ...)` の残余引数は `nil` になる。AOT は必須引数のある main 関数をコンパイル時に拒否する
+- `getenv`、`setenv`、`cwd`、`set-cwd`、`args`、`exit` の型・引数個数の誤りは `try` で捕捉できる。`getenv` は未設定の変数に `nil` を返す。`setenv` の空の変数名や `=` を含む変数名、作業ディレクトリの取得・変更の失敗、不正な UTF-8 のプロセス引数を `(args)` で取得した場合も例外になる。
+- `(exit)` は終了コード 0 で、`(exit code)` は整数で指定したコードでプロセスを終了する。`(exit nil)` は型エラーになる。
 - `(args)` は実行ファイル名を含む全プロセス引数を返す。`(script-args)` は `dlisp FILE` のファイル以降の引数を文字列のリストで返す。`FILE` 直後の区切り `--` は一つだけ消費し、以降の引数は空文字列や空白も含めて保持する。ファイル名を `dlisp -- FILE` と指定した場合、`FILE` 以降の全引数を保持する
 - AOT の `(script-args)` は実行ファイル名に続く全引数を返す。REPL では空リストを返す。アプリケーション引数の不正な UTF-8 は `try` で捕捉できる
 - `(string-byte-length text)` は UTF-8 のバイト数を返す。例として `"猫"` は 3 バイト。

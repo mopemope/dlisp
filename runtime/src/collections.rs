@@ -51,10 +51,10 @@ pub unsafe extern "C" fn dlisp_conj(
                 dlisp_vector_push(copied, item);
                 copied
             }
-            _ => {
-                eprintln!("Type Error: conj requires list, vector, or nil");
-                std::process::abort();
-            }
+            _ => crate::errors::raise_message(&format!(
+                "conj: expected collection, got {}",
+                crate::print::format_lisp_value(collection)
+            )),
         }
     }
 }

@@ -303,16 +303,14 @@ pub(super) unsafe fn dispatch(name: &str, args: &[Ptr]) -> Ptr {
                 raise_message("assoc requires a map and even number of key/value pairs")
             }
             ("conj", [coll, xs @ ..]) if !xs.is_empty() => {
-                if !matches!(
-                    (**coll).type_,
-                    List | Nil | Vector | crate::value::ValueType::Set
-                ) {
-                    return raise_message(&format!(
-                        "conj: expected collection, got {}",
-                        format_lisp_value(*coll)
-                    ));
+                let mut result = *coll;
+                for &item in xs {
+                    result = crate::dlisp_conj(result, item);
+                    if result == dlisp_throw_sentinel() {
+                        return result;
+                    }
                 }
-                xs.iter().fold(*coll, |c, &x| crate::dlisp_conj(c, x))
+                result
             }
             ("conj", _) => raise_message("conj requires at least 2 arguments"),
             ("last" | "butlast", [v]) => {
@@ -388,33 +386,6 @@ pub(super) unsafe fn dispatch(name: &str, args: &[Ptr]) -> Ptr {
                 }
                 dlisp_make_nil()
             }
-            ("getenv" | "set-cwd", [x]) => {
-                if (**x).type_ != Text {
-                    return raise_message(&format!("{name} argument must be a string"));
-                }
-                if name == "getenv" {
-                    crate::sys::dlisp_getenv(*x)
-                } else {
-                    match std::env::set_current_dir(format_lisp_value(*x)) {
-                        Ok(()) => crate::dlisp_make_bool(true),
-                        Err(e) => raise_message(&format!("set-cwd error: {e}")),
-                    }
-                }
-            }
-            ("setenv", [k, v]) => {
-                if (**k).type_ != Text {
-                    return raise_message("setenv first argument must be a string");
-                }
-                if (**v).type_ != Text {
-                    return raise_message("setenv second argument must be a string");
-                }
-                let key = format_lisp_value(*k);
-                if key.is_empty() || key.contains('=') {
-                    return raise_message("invalid environment variable name");
-                }
-                crate::sys::dlisp_setenv(*k, *v)
-            }
-            ("setenv", _) => raise_message("setenv requires exactly 2 arguments (name value)"),
             ("sleep", [n]) => {
                 if (**n).type_ != Int {
                     return raise_message("sleep argument must be an integer");
@@ -430,8 +401,7 @@ pub(super) unsafe fn dispatch(name: &str, args: &[Ptr]) -> Ptr {
                 }
             }
             ("exit", []) => crate::sys::dlisp_exit(dlisp_make_int(0)),
-            ("exit", [n]) if (**n).type_ == Int => crate::sys::dlisp_exit(*n),
-            ("exit", [_]) => raise_message("exit argument must be an integer"),
+            ("exit", [n]) => crate::sys::dlisp_exit(*n),
             ("exit", _) => raise_message("exit requires 0 or 1 arguments (code)"),
             _ => raise_message(&format!("{name} requires exactly 1 argument")),
         }

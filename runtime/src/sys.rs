@@ -92,14 +92,34 @@ pub fn script_args() -> Result<&'static [String], &'static str> {
         .map_or(Ok(&[]), |args| args.as_deref().map_err(|&error| error))
 }
 
+/// Validate before calling set_var, which panics on malformed input.
+pub fn validate_setenv(name: &str, value: &str) -> Result<(), &'static str> {
+    if name.is_empty() || name.contains(['=', '\0']) {
+        return Err("invalid environment variable name");
+    }
+    if value.contains('\0') {
+        return Err("invalid environment variable value");
+    }
+    Ok(())
+}
+
+/// Unlike args(), args_os() lets Lisp catch an encoding error.
+pub fn process_args() -> Result<Vec<String>, &'static str> {
+    std::env::args_os()
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|_| "args requires valid UTF-8 arguments")
+        })
+        .collect()
+}
+
 /// # Safety
 /// This function is unsafe because it dereferences raw pointers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_getenv(val: *mut DlispValue) -> *mut DlispValue {
     unsafe {
         if val.is_null() || (*val).type_ != ValueType::String {
-            eprintln!("Type Error: getenv requires a string argument");
-            std::process::abort();
+            return raise_message("getenv argument must be a string");
         }
         let c_str = CStr::from_ptr((*val).payload.str_val);
         let name = c_str.to_string_lossy().to_string();
@@ -120,18 +140,19 @@ pub unsafe extern "C" fn dlisp_setenv(
 ) -> *mut DlispValue {
     unsafe {
         if name_val.is_null() || (*name_val).type_ != ValueType::String {
-            eprintln!("Type Error: setenv name must be a string");
-            std::process::abort();
+            return raise_message("setenv first argument must be a string");
         }
         if value_val.is_null() || (*value_val).type_ != ValueType::String {
-            eprintln!("Type Error: setenv value must be a string");
-            std::process::abort();
+            return raise_message("setenv second argument must be a string");
         }
         let c_name = CStr::from_ptr((*name_val).payload.str_val);
         let name = c_name.to_string_lossy().to_string();
         let c_value = CStr::from_ptr((*value_val).payload.str_val);
         let value = c_value.to_string_lossy().to_string();
 
+        if let Err(message) = validate_setenv(&name, &value) {
+            return raise_message(message);
+        }
         // SAFETY: setenv is unsafe in multi-threaded contexts, but
         // we maintain the same pattern as the interpreter builtins.
         std::env::set_var(&name, &value);
@@ -145,7 +166,7 @@ pub unsafe extern "C" fn dlisp_setenv(
 pub unsafe extern "C" fn dlisp_cwd() -> *mut DlispValue {
     match std::env::current_dir() {
         Ok(path) => gc_string(&path.to_string_lossy()),
-        Err(_) => dlisp_make_nil(),
+        Err(e) => raise_message(&format!("cwd error: {e}")),
     }
 }
 
@@ -155,15 +176,14 @@ pub unsafe extern "C" fn dlisp_cwd() -> *mut DlispValue {
 pub unsafe extern "C" fn dlisp_set_cwd(val: *mut DlispValue) -> *mut DlispValue {
     unsafe {
         if val.is_null() || (*val).type_ != ValueType::String {
-            eprintln!("Type Error: set-cwd requires a string argument");
-            std::process::abort();
+            return raise_message("set-cwd argument must be a string");
         }
         let c_str = CStr::from_ptr((*val).payload.str_val);
         let path = c_str.to_string_lossy().to_string();
 
         match std::env::set_current_dir(&path) {
             Ok(_) => dlisp_make_bool(true),
-            Err(_) => dlisp_make_bool(false),
+            Err(e) => raise_message(&format!("set-cwd error: {e}")),
         }
     }
 }
@@ -173,7 +193,10 @@ pub unsafe extern "C" fn dlisp_set_cwd(val: *mut DlispValue) -> *mut DlispValue 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_args() -> *mut DlispValue {
     unsafe {
-        let args: Vec<String> = std::env::args().collect();
+        let args = match process_args() {
+            Ok(args) => args,
+            Err(message) => return raise_message(message),
+        };
         let mut list = dlisp_make_nil();
         for arg in args.into_iter().rev() {
             let lisp_str = gc_string(&arg);
@@ -209,14 +232,9 @@ pub unsafe extern "C" fn dlisp_script_args(args: *mut DlispValue) -> *mut DlispV
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_exit(val: *mut DlispValue) -> *mut DlispValue {
     unsafe {
-        let code = if val.is_null() || (*val).type_ == ValueType::Nil {
-            0
-        } else if (*val).type_ == ValueType::Int {
-            (*val).payload.int_val as i32
-        } else {
-            eprintln!("Type Error: exit requires an integer or nil argument");
-            std::process::abort();
-        };
-        exit_script(code);
+        if val.is_null() || (*val).type_ != ValueType::Int {
+            return raise_message("exit argument must be an integer");
+        }
+        exit_script((*val).payload.int_val as i32);
     }
 }

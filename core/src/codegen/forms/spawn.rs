@@ -8,7 +8,12 @@ pub fn compile_spawn<M: Module>(
     list: &[Value],
 ) -> Result<IrValue, String> {
     if list.len() < 2 {
-        return Err("spawn requires a function or function call".to_string());
+        let message = ctx.compile_expr(&Value::String(
+            "spawn requires a function or function call".into(),
+        ))?;
+        super::try_catch::throw_value(ctx, message);
+        super::control::ensure_open_block(ctx);
+        return ctx.make_nil();
     }
 
     let closure_ptr = if list.len() == 2 {
@@ -28,11 +33,10 @@ pub fn compile_spawn<M: Module>(
                 // The callee is a value. Moving a special form's name
                 // into call position would invoke syntax in the worker.
                 && !crate::forms::defun::is_codegen_special_form(name)
-                && (crate::codegen::COMPILED_BUILTINS.contains(&name.as_str())
-                    || dlisp_runtime::builtin_values::id(name).is_none())
+                // Capture first-class builtins like local callees so arity
+                // checks happen in the worker, not while compiling the thunk.
+                && dlisp_runtime::builtin_values::id(name).is_none()
             {
-                // Keep named calls when supported. Other builtins must
-                // travel into the worker as values, just like local callees.
                 thunk_body.push(expr.clone());
                 continue;
             }
