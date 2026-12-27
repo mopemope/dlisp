@@ -9,6 +9,77 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+// Scope source paths to the future evaluating the file. Other tasks may
+// share its Environment, but must not inherit a suspended load's directory.
+struct Source {
+    env: std::rc::Weak<RefCell<Environment>>,
+    dir: PathBuf,
+    outer: Option<Rc<Source>>,
+}
+
+tokio::task_local! { static SOURCE: Rc<Source>; }
+
+// Snapshot at launch, before the parent can return or enter another file.
+pub(crate) fn spawn_with_source(work: impl Future<Output = ()> + 'static) {
+    if let Ok(source) = SOURCE.try_with(Rc::clone) {
+        tokio::task::spawn_local(SOURCE.scope(source, work));
+    } else {
+        tokio::task::spawn_local(work);
+    }
+}
+
+pub(crate) fn active_source_dir(env: &Environment) -> Option<PathBuf> {
+    SOURCE
+        .try_with(|source| {
+            let mut current = Some(source.as_ref());
+            while let Some(file) = current {
+                if file
+                    .env
+                    .upgrade()
+                    .is_some_and(|owner| std::ptr::eq(owner.as_ptr(), env))
+                {
+                    return Some(file.dir.clone());
+                }
+                current = file.outer.as_deref();
+            }
+            None
+        })
+        .ok()
+        .flatten()
+}
+
+pub(super) async fn eval_file(
+    interpreter: &mut Interpreter,
+    env: &mut Rc<RefCell<Environment>>,
+    canonical: &Path,
+    forms: Vec<LocatedForm>,
+) -> Result<Value, EvalFailure> {
+    let Some(dir) = canonical.parent() else {
+        return interpreter.eval_module(forms, env).await;
+    };
+    let source = Rc::new(Source {
+        env: Rc::downgrade(env),
+        dir: normalize_source_dir(dir),
+        outer: SOURCE.try_with(Rc::clone).ok(),
+    });
+    SOURCE
+        .scope(source, interpreter.eval_module(forms, env))
+        .await
+}
+
+// Recursion must see an in-progress require. Only a successful evaluation
+// enters the durable cache. A dropped future releases its reservation too.
+struct LoadingFile {
+    files: Rc<RefCell<std::collections::HashSet<String>>>,
+    key: String,
+}
+
+impl Drop for LoadingFile {
+    fn drop(&mut self) {
+        self.files.borrow_mut().remove(&self.key);
+    }
+}
+
 pub fn module_forms(module: &str) -> Result<Vec<Value>, String> {
     Ok(located_module_forms(module)?
         .into_iter()
@@ -148,23 +219,14 @@ pub async fn require_form(
             return Ok(Some(Value::String(module)));
         }
 
-        env.borrow_mut().mark_loaded_module(&key);
-        if let Some(parent) = canonical.parent() {
-            env.borrow_mut()
-                .push_source_dir(normalize_source_dir(parent));
-        }
-
-        let result = interpreter.eval_module(forms, env).await;
-
-        if canonical.parent().is_some() {
-            env.borrow_mut().pop_source_dir();
-        }
-
-        if result.is_err() {
-            env.borrow_mut().unmark_loaded_module(&key);
-        }
-
-        return result.map(Some);
+        let loading = LoadingFile {
+            files: env.borrow().loading_files.clone(),
+            key,
+        };
+        loading.files.borrow_mut().insert(loading.key.clone());
+        let result = eval_file(interpreter, env, &canonical, forms).await?;
+        env.borrow_mut().mark_loaded_module(&loading.key);
+        return Ok(Some(result));
     }
 
     if env.borrow().has_loaded_module(&module) {
@@ -172,12 +234,7 @@ pub async fn require_form(
     }
 
     let forms = located_module_forms(&module)?;
-    let previous = interpreter
-        .jit
-        .loading_library(matches!(module.as_str(), "core" | "clojure"));
-    let result = interpreter.eval_module(forms, env).await;
-    interpreter.jit.loading_library(previous);
-    let result = result?;
+    let result = interpreter.eval_library(&module, forms, env).await?;
 
     if module == "clojure" && env.borrow().compilation_sources.is_none() {
         // Include earlier user definitions as well as the module's data.

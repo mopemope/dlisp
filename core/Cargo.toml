@@ -25,6 +25,7 @@ tracing = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }
 async-recursion = { workspace = true }
+stacker = "0.1"
 serde_json = { workspace = true }
 dlisp_runtime = { path = "../runtime" }
 dlisp-stdlib = { path = "../stdlib" }

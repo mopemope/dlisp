@@ -1,7 +1,7 @@
 use crate::ast::Value;
 use crate::environment::Environment;
 use async_recursion::async_recursion;
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 use crate::jit::{JIT, ScriptIoRegistry};
@@ -18,11 +18,8 @@ use crate::parser::LocatedForm;
 /// Default maximum concurrent `eval`/`expand`/backquote nesting before evaluation
 /// aborts with a catchable depth error.
 ///
-/// Sized below the measured stack-overflow point of interpreted recursion on
-/// the 8 MiB main thread (crashes observed at ~400+ nested interpreted
-/// calls) but above anything sane programs need. Embeddings running the
-/// interpreter on smaller stacks can lower it via the `DLISP_MAX_EVAL_DEPTH`
-/// environment variable or by setting `max_eval_depth` directly.
+/// File loads and interpreted calls use different amounts of native stack.
+/// Where supported, also check stack space before descending further.
 pub const DEFAULT_MAX_EVAL_DEPTH: usize = 256;
 
 fn effective_max_eval_depth() -> usize {
@@ -57,10 +54,34 @@ pub struct Interpreter {
     /// instead of overflowing the stack; it also terminates self-expanding
     /// macro loops.
     pub max_eval_depth: usize,
-    walk_depth: Cell<usize>,
+    walk_depth: usize,
     pub(crate) building_syntax: bool,
     // Each pending or running local task keeps one reference to the session.
     pub(crate) local_session: Rc<LocalSession>,
+}
+
+// A caller can drop any pending evaluator future. Restore the enclosing
+// context after the child future (and its local environments) has dropped.
+struct Frame<'a> {
+    interpreter: &'a mut Interpreter,
+    depth: usize,
+    syntax: bool,
+    library: bool,
+}
+
+impl Drop for Frame<'_> {
+    fn drop(&mut self) {
+        self.interpreter.walk_depth = self.depth;
+        self.interpreter.building_syntax = self.syntax;
+        self.interpreter.jit.loading_library(self.library);
+        if !std::thread::panicking() {
+            self.interpreter
+                .local_session
+                .cycles
+                .borrow_mut()
+                .checkpoint(self.depth == 0);
+        }
+    }
 }
 
 impl Default for Interpreter {
@@ -85,7 +106,7 @@ impl Interpreter {
             forms: standard_registry(),
             last_error: None,
             max_eval_depth: effective_max_eval_depth(),
-            walk_depth: Cell::new(0),
+            walk_depth: 0,
             building_syntax: false,
             local_session,
         }
@@ -106,19 +127,34 @@ impl Interpreter {
         Rc::strong_count(&self.local_session) > 1
     }
 
-    /// Enters one evaluator/expander nesting level, raising the catchable
-    /// depth error when `max_eval_depth` would be exceeded. Returns the
-    /// new nesting depth (one above the pre-entry value).
-    fn enter_walk(&mut self) -> Result<usize, EvalFailure> {
-        let depth = self.walk_depth.get() + 1;
-        if depth > self.max_eval_depth {
+    fn frame(&mut self) -> Frame<'_> {
+        Frame {
+            depth: self.walk_depth,
+            syntax: self.building_syntax,
+            library: self.jit.is_loading_library(),
+            interpreter: self,
+        }
+    }
+
+    fn enter_walk(&mut self) -> Result<Frame<'_>, EvalFailure> {
+        if self.walk_depth >= self.max_eval_depth {
             return Err(EvalFailure::message(format!(
                 "Maximum evaluation depth exceeded (limit {})",
                 self.max_eval_depth
             )));
         }
-        self.walk_depth.set(depth);
-        Ok(depth)
+        // Leave room to construct and propagate an error, drop suspended
+        // futures and release local bindings. Do not switch stacks: the
+        // runtime collector must see the original thread stack.
+        const STACK_RESERVE: usize = 256 * 1024;
+        if stacker::remaining_stack().is_some_and(|bytes| bytes < STACK_RESERVE) {
+            return Err(EvalFailure::message(
+                "Maximum evaluation depth exceeded (low stack space)",
+            ));
+        }
+        let frame = self.frame();
+        frame.interpreter.walk_depth += 1;
+        Ok(frame)
     }
 
     /// The implicit entry point has no call expression in the script.
@@ -129,7 +165,8 @@ impl Interpreter {
         let main = env.borrow().get("main");
         if let Some(func @ (Value::UserFunc { .. } | Value::Compiled(_))) = main {
             let source = env.borrow().function_source("main");
-            apply::apply_with_source(self, func, vec![], env, source).await?;
+            let frame = self.frame();
+            apply::apply_with_source(frame.interpreter, func, vec![], env, source).await?;
         }
         Ok(())
     }
@@ -151,6 +188,20 @@ impl Interpreter {
                 .insert(name.clone(), form.body.into());
         }
         Ok(result)
+    }
+
+    pub(crate) async fn eval_library(
+        &mut self,
+        name: &str,
+        forms: Vec<LocatedForm>,
+        env: &mut Rc<RefCell<Environment>>,
+    ) -> Result<Value, EvalFailure> {
+        let frame = self.frame();
+        frame
+            .interpreter
+            .jit
+            .loading_library(matches!(name, "core" | "clojure"));
+        frame.interpreter.eval_module(forms, env).await
     }
 
     pub(crate) async fn eval_module(
@@ -180,10 +231,14 @@ impl Interpreter {
         env: &mut Rc<RefCell<Environment>>,
         building_syntax: bool,
     ) -> Result<Value, EvalFailure> {
-        let previous = std::mem::replace(&mut self.building_syntax, building_syntax);
-        let result = self.eval(expr, env).await;
-        self.building_syntax = previous;
-        result
+        let frame = self.enter_walk()?;
+        frame.interpreter.building_syntax = building_syntax;
+        let work = frame.interpreter.eval_inner(expr, env);
+        if frame.depth == 0 {
+            dlisp_runtime::http_cancel::task_scope(work).await
+        } else {
+            work.await
+        }
     }
 
     pub async fn eval(
@@ -191,18 +246,7 @@ impl Interpreter {
         val: Value,
         env: &mut Rc<RefCell<Environment>>,
     ) -> Result<Value, EvalFailure> {
-        let depth = self.enter_walk()?;
-        let result = if depth == 1 {
-            dlisp_runtime::http_cancel::task_scope(self.eval_inner(val, env)).await
-        } else {
-            self.eval_inner(val, env).await
-        };
-        self.walk_depth.set(depth - 1);
-        self.local_session
-            .cycles
-            .borrow_mut()
-            .checkpoint(depth == 1);
-        result
+        self.eval_in_context(val, env, self.building_syntax).await
     }
 
     #[async_recursion(?Send)]
@@ -213,7 +257,7 @@ impl Interpreter {
     ) -> Result<Value, EvalFailure> {
         // Only a literal entry form may introduce a module boundary. Nested
         // and macro-generated declarations are rejected during expansion.
-        if self.walk_depth.get() == 1
+        if self.walk_depth == 1
             && env.borrow().parent.is_none()
             && let Some(args) = crate::forms::modules::import_args(&val)
         {
@@ -243,7 +287,6 @@ impl Interpreter {
                 .borrow()
                 .get(&s)
                 .ok_or_else(|| EvalFailure::message(format!("Undefined symbol: {}", s))),
-            Value::Keyword(_) => Ok(expanded),
             Value::List(list) => {
                 if list.is_empty() {
                     return Ok(Value::Nil);
@@ -285,6 +328,21 @@ impl Interpreter {
 
                 apply::apply_with_source(self, func_val, args, env, source).await
             }
+            Value::Vector(_) | Value::MapLiteral(_) | Value::Map(_) => {
+                self.eval_collection(expanded, env).await
+            }
+            _ => Ok(expanded), // Self-evaluating
+        }
+    }
+
+    // Keep collection builders and their nested evaluation futures out of
+    // the recursive call path when evaluating operators and special forms.
+    async fn eval_collection(
+        &mut self,
+        expanded: Value,
+        env: &mut Rc<RefCell<Environment>>,
+    ) -> Result<Value, EvalFailure> {
+        match expanded {
             Value::Vector(vec) => {
                 let mut new_vec = Vec::with_capacity(vec.len());
                 for item in vec {
@@ -310,7 +368,7 @@ impl Interpreter {
                 }
                 Ok(Value::Map(new_map.into()))
             }
-            _ => Ok(expanded), // Self-evaluating
+            _ => unreachable!("expected a vector or map"),
         }
     }
 
@@ -338,10 +396,11 @@ impl Interpreter {
         locals: &[String],
         try_tail: bool,
     ) -> Result<Value, EvalFailure> {
-        let depth = self.enter_walk()?;
-        let result = self.expand_inner(val, env, locals, try_tail).await;
-        self.walk_depth.set(depth - 1);
-        result
+        let frame = self.enter_walk()?;
+        frame
+            .interpreter
+            .expand_inner(val, env, locals, try_tail)
+            .await
     }
 
     #[async_recursion(?Send)]
@@ -616,10 +675,11 @@ impl Interpreter {
         depth: usize,
         locals: &[String],
     ) -> Result<Value, EvalFailure> {
-        let walk_depth = self.enter_walk()?;
-        let result = self.expand_backquote_inner(val, env, depth, locals).await;
-        self.walk_depth.set(walk_depth - 1);
-        result
+        let frame = self.enter_walk()?;
+        frame
+            .interpreter
+            .expand_backquote_inner(val, env, depth, locals)
+            .await
     }
 
     #[async_recursion(?Send)]
@@ -744,11 +804,7 @@ impl Interpreter {
         args: Vec<Value>,
         env: &mut Rc<RefCell<Environment>>,
     ) -> Result<Value, EvalFailure> {
-        let result = crate::interpreter::apply::apply(self, func, args, env).await;
-        if self.walk_depth.get() == 0 {
-            self.local_session.cycles.borrow_mut().checkpoint(true);
-        }
-        result
+        apply::apply(self, func, args, env).await
     }
 }
 

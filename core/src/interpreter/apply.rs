@@ -16,7 +16,8 @@ pub async fn apply(
     args: Vec<Value>,
     env: &mut Rc<RefCell<Environment>>,
 ) -> Result<Value, EvalFailure> {
-    apply_with_source(interpreter, func, args, env, None).await
+    let frame = interpreter.frame();
+    apply_with_source(frame.interpreter, func, args, env, None).await
 }
 
 pub(super) fn finish_call(

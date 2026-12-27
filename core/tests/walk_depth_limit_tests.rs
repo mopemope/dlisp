@@ -78,3 +78,87 @@ async fn test_normal_recursion_still_works_below_limit() {
     .unwrap();
     assert_eq!(value, Value::Integer(820));
 }
+
+fn pause(_: &[Value]) -> futures::future::LocalBoxFuture<'static, Result<Value, String>> {
+    Box::pin(std::future::pending())
+}
+
+#[tokio::test]
+async fn dropping_pending_walks_restores_depth_and_syntax_mode() {
+    use futures::FutureExt;
+
+    let mut env = default_env();
+    env.borrow_mut()
+        .set("pause".into(), Value::NativeFunc(pause));
+    let mut interpreter = Interpreter::new();
+    let parse_one = |s: &str| parse(s).unwrap().remove(0);
+    interpreter
+        .eval(parse_one("(defmacro wait-macro () (pause))"), &mut env)
+        .await
+        .unwrap();
+    for _ in 0..4 {
+        interpreter.max_eval_depth = 32;
+        assert!(
+            interpreter
+                .eval(parse_one("(eval (pause))"), &mut env)
+                .now_or_never()
+                .is_none()
+        );
+        assert!(
+            interpreter
+                .expand(parse_one("(wait-macro)"), &mut env)
+                .now_or_never()
+                .is_none()
+        );
+        assert!(
+            interpreter
+                .expand_backquote(parse_one("(unquote (wait-macro))"), &mut env, 1)
+                .now_or_never()
+                .is_none()
+        );
+
+        let quoted = interpreter
+            .eval(parse_one("'{:a 1}"), &mut env)
+            .await
+            .unwrap();
+        assert!(matches!(quoted, Value::Map(_)), "{quoted:?}");
+        interpreter.max_eval_depth = 2;
+        assert_eq!(
+            interpreter.eval(Value::Integer(7), &mut env).await.unwrap(),
+            Value::Integer(7)
+        );
+    }
+}
+
+#[tokio::test]
+async fn cancelling_evaluation_collects_unreachable_recursive_locals() {
+    use futures::FutureExt;
+    let mut env = default_env();
+    env.borrow_mut()
+        .set("pause".into(), Value::NativeFunc(pause));
+    let mut interpreter = Interpreter::new();
+    let before = std::rc::Rc::strong_count(&env);
+    let form = parse("(let ((f nil)) (setq f (lambda () f)) (pause))")
+        .unwrap()
+        .remove(0);
+    assert!(interpreter.eval(form, &mut env).now_or_never().is_none());
+    assert_eq!(std::rc::Rc::strong_count(&env), before);
+}
+
+#[tokio::test]
+async fn main_releases_discarded_recursive_results_and_locals_on_error() {
+    for (body, error) in [
+        ("(let ((f nil)) (setq f (lambda () f)))", false),
+        ("(defun local () 17) missing-name", true),
+    ] {
+        let mut env = default_env();
+        let mut interpreter = Interpreter::new();
+        let form = parse(&format!("(defun main () (eval 1) {body})"))
+            .unwrap()
+            .remove(0);
+        interpreter.eval(form, &mut env).await.unwrap();
+        let before = std::rc::Rc::strong_count(&env);
+        assert_eq!(interpreter.run_main(&mut env).await.is_err(), error);
+        assert_eq!(std::rc::Rc::strong_count(&env), before, "{body}");
+    }
+}

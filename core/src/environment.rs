@@ -13,6 +13,7 @@ pub struct Environment {
     pub values: HashMap<String, Value>,
     pub(crate) imports: crate::forms::modules::Imports,
     pub loaded_modules: HashSet<String>,
+    pub(crate) loading_files: Rc<RefCell<HashSet<String>>>,
     pub source_dirs: Vec<PathBuf>,
     pub(crate) compilation_sources: Option<Rc<RefCell<BTreeSet<PathBuf>>>>,
     // Only unresolved defun bindings may join a forward compilation batch.
@@ -32,6 +33,7 @@ impl Environment {
             values: HashMap::new(),
             imports: Default::default(),
             loaded_modules: HashSet::new(),
+            loading_files: Default::default(),
             source_dirs: Vec::new(),
             compilation_sources: None,
             pending_jit: HashSet::new(),
@@ -169,6 +171,7 @@ impl Environment {
 
     pub fn has_loaded_module(&self, name: &str) -> bool {
         self.loaded_modules.contains(name)
+            || self.loading_files.borrow().contains(name)
             || self
                 .parent
                 .as_ref()
@@ -194,6 +197,9 @@ impl Environment {
     }
 
     pub fn current_source_dir(&self) -> PathBuf {
+        if let Some(dir) = crate::forms::require::active_source_dir(self) {
+            return dir;
+        }
         if let Some(dir) = self.source_dirs.last() {
             return dir.clone();
         }
