@@ -103,6 +103,23 @@ target/debug/dlisp example-lisp/durable_worker.lisp jobs.db
 
 詳しくは [SQLite と永続キュー](spec.md#sqlite-と永続キュー) と [タスクの監視と再試行](spec.md#タスクの監視と再試行) を参照してください。
 
+## ノードを登録して RPC を呼び出す
+
+[サーバー](example-lisp/cluster_node.lisp)を起動し、別端末で[クライアント](example-lisp/cluster_client.lisp)に登録簿と呼び出し先の URL を順に渡します。この例では 1 ノードが両方を兼ねます。登録と削除を認証なしで公開するサンプルなので、ローカルで実行してください。
+
+```sh
+target/debug/dlisp example-lisp/cluster_node.lisp 127.0.0.1:8080
+```
+
+```sh
+target/debug/dlisp example-lisp/cluster_client.lisp http://127.0.0.1:8080/rpc http://127.0.0.1:8080/rpc
+curl http://127.0.0.1:8080/live
+curl http://127.0.0.1:8080/ready
+curl http://127.0.0.1:8080/metrics
+```
+
+クライアントは 30 秒間有効な登録を作り、探索した echo の応答 `[42]` と登録解除の結果 `true` を表示します。サーバーは標準エラーに JSON ログを出力し、echo_total を加算します。[仕様と制限](spec.md#ノード間-rpc-と運用監視)も参照してください。
+
 ## Lisp で HTTP サーバーを動かす
 
 [http_server.lisp](example-lisp/http_server.lisp) は `(require "http")` で標準ライブラリを読み込み、4 ワーカーで接続を並行処理します。`GET /` は日本語のテキストを返し、`POST /echo` は受け取ったバイト列をそのまま返します。HTTP/1.1 の接続は既定で再利用し、`GET /chunks` は本文を 2 チャンクに分けて返します。[対応範囲](spec.md#http)も参照してください。

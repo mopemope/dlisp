@@ -138,6 +138,12 @@ channel は FIFO で、容量を省略すると無制限。満杯のとき send 
 
 ## Bundled stdlib
 
+`(require "cluster")` で [ノード間 RPC と運用監視](spec.md#ノード間-rpc-と運用監視) を読み込む。
+
+- `rpc-call`, `rpc-dispatch`, `cluster-handler` で RPC 呼び出し、振り分け、HTTP 経由のヘルスチェックと計測値取得を行う
+- `service-registry`, `service-register!`, `service-discover`, `service-remove!`, `discovery-methods` で期限付き登録と探索を行う
+- `metrics`, `counter-add!`, `gauge-set!`, `log-json` で計測と構造化ログ出力を行う
+
 `(require "core")` で同梱標準ライブラリを一度だけ読み込む。
 
 `(require "./lib/foo.lisp")` のように file module も一度だけ読み込める。相対 path は呼び出し元ファイルのディレクトリ、REPL では current working directory を基準に解決する。

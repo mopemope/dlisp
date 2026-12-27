@@ -4769,3 +4769,6 @@ mod jobs;
 
 #[path = "runtime_parity_tests/storage_supervision.rs"]
 mod storage_supervision;
+
+#[path = "runtime_parity_tests/cluster.rs"]
+mod cluster;

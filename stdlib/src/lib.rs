@@ -3,6 +3,7 @@ pub fn get_module(name: &str) -> Option<&'static str> {
         "core" => Some(include_str!("core.lisp")),
         "http" => Some(include_str!("http.lisp")),
         "db" => Some(include_str!("db.lisp")),
+        "cluster" => Some(include_str!("cluster.lisp")),
         "supervisor" => Some(include_str!("supervisor.lisp")),
         "test" => Some(include_str!("test.lisp")),
         _ => None,
@@ -10,5 +11,5 @@ pub fn get_module(name: &str) -> Option<&'static str> {
 }
 
 pub fn module_names() -> &'static [&'static str] {
-    &["core", "test", "http", "db", "supervisor"]
+    &["core", "test", "http", "db", "supervisor", "cluster"]
 }
