@@ -35,6 +35,8 @@ fn effective_max_eval_depth() -> usize {
 
 #[derive(Default)]
 pub(crate) struct LocalSession {
+    // A task may finish while another evaluator still owns its callbacks.
+    pub(crate) cycles: RefCell<crate::jit::Candidates>,
     script_io: ScriptIoRegistry,
     closure_returns: ClosureReturnRegistry,
     pub(crate) jit_explanation: OnceCell<JitExplanation>,
@@ -196,6 +198,10 @@ impl Interpreter {
             self.eval_inner(val, env).await
         };
         self.walk_depth.set(depth - 1);
+        self.local_session
+            .cycles
+            .borrow_mut()
+            .checkpoint(depth == 1);
         result
     }
 
@@ -252,7 +258,8 @@ impl Interpreter {
                             Value::Symbol(n) => n.clone(),
                             _ => unreachable!(),
                         };
-                        env.borrow_mut().set(name.clone(), macro_val); // Store macro in env
+                        env.borrow_mut().set(name.clone(), macro_val);
+                        self.local_session.cycles.borrow_mut().scope(env);
                         return Ok(Value::Symbol(name));
                     }
 
@@ -737,7 +744,11 @@ impl Interpreter {
         args: Vec<Value>,
         env: &mut Rc<RefCell<Environment>>,
     ) -> Result<Value, EvalFailure> {
-        crate::interpreter::apply::apply(self, func, args, env).await
+        let result = crate::interpreter::apply::apply(self, func, args, env).await;
+        if self.walk_depth.get() == 0 {
+            self.local_session.cycles.borrow_mut().checkpoint(true);
+        }
+        result
     }
 }
 

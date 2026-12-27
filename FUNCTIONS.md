@@ -128,7 +128,7 @@ SQLite
 Concurrency:
 - `task`, `task-timeout`, `task?`, `await`, `join`, `cancel`, `task-status` で結果を待つタスクを管理する
 - `monotonic-ms`, `unix-ms`, `deadline-ms`, `remaining-ms` は時刻と期限をミリ秒単位で扱う
-- `gc-root-count` は Rust 側が保持する明示的な GC ルートの数を返す
+- `gc-root-count` は Rust 側が保持する明示的な GC ルートの数を返す。循環参照の回収時期によって変動する。メモリ使用量の測定には使えない
 - `tcp-connect`, `http-fetch` は TCP、HTTP、HTTPS の接続を開始する。`http-format-headers` は応答用ヘッダーを検査して整形する
 - `utf8-encode`, `utf8-decode` は文字列と UTF-8 バイトベクターを相互変換する
 - `try-send`, `send-timeout`, `recv-timeout`, `select`, `chan-count` は [容量付きチャネルと期限](spec.md#並行実行) に対応する

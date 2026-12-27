@@ -1901,3 +1901,53 @@ fn evaluator_only_slot_values_outlive_siblings_without_pinning_discarded_slots()
     assert!(out.status.success(), "{out:?}");
     assert_eq!(out.stdout, b"[true 17]\n");
 }
+
+#[test]
+fn unreachable_self_references_release_handles_on_both_paths() {
+    for prefix in ["", "(eval 1)"] {
+        let source = format!(
+            r#"
+            (defun mk (n) {prefix} [(lambda (x) (setq n x)) (lambda () n)])
+            (defun use (p x)
+              ((nth p 0) (lambda (n) (if (= n 0) (deref x) (((nth p 1)) (- n 1)))))
+              nil)
+            (defun make (x)
+              (eval 1)
+              (let ((p (mk x))) (use p (atom x)) (nth p 1)))
+            (defvar start (gc-root-count))
+            (defvar read (make 17))
+            (dotimes (i 500) (use (mk 42) (atom i)))
+            (print ((read) 4))
+            (setq read nil)
+            (dotimes (i 500) (use (mk 42) (atom i)))
+            (print (< (- (gc-root-count) start) 32))
+        "#
+        );
+        let out = run(&TempDir::new().unwrap(), &source, &["--explain-jit"], &[]);
+        assert!(out.status.success(), "{out:?}");
+        let log = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(
+            log.contains("JIT mk: compiled\n"),
+            prefix.is_empty(),
+            "{log}"
+        );
+        assert_eq!(out.stdout, b"17\ntrue\n", "{log}");
+    }
+}
+
+#[test]
+fn completed_local_tasks_release_recursive_environments() {
+    let out = run(
+        &TempDir::new().unwrap(),
+        r#"
+        (defun mk (f handle) (eval 1) (setq f (lambda () (if f handle 42))) nil)
+        (defvar before (gc-root-count))
+        (dotimes (i 100) (await (task mk nil (atom i))))
+        (print (< (- (gc-root-count) before) 10))
+        "#,
+        &[],
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"true\n");
+}

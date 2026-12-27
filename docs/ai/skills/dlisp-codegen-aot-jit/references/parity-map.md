@@ -59,7 +59,11 @@ syntax and supplies the current callees on each call. Reuse the original
 traced slot for a shared capture, including when recovering the evaluator
 scope. Check descendants and shadowing, distinct factory invocations and
 writes through an interpreter-only target. Force GC with a live sibling and
-discarded instances to check the lifetime of evaluator-only values. Verify indirect calls through function arguments,
+discarded instances to check the lifetime of evaluator-only values.
+For cycles through shared slots check `core/src/jit/live/cycles.rs` and
+`runtime/src/gc/cycles.rs`. Test recursion through a saved sibling and a
+persistent collection alias before checking that discarded instances release
+their roots. Conservative GC can retain a few stack references. Verify indirect calls through function arguments,
 `nth`, `get` and `apply`. Never return a private adapter as a function value. Test both directions,
 including functions nested in collections and thrown values. With `clojure`,
 check dispatch after registration changes via `core/src/jit/values.rs` and

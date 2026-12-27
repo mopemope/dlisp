@@ -1,12 +1,14 @@
 //! Recover the lexical definition of a function crossing the JIT boundary.
 //! Machine addresses are identities, never substitutes for current bindings.
+mod cycles;
 use super::JIT;
 use crate::ast::{CompiledClosure, Value};
 use crate::codegen::context::ClosureForm;
 use crate::environment::Environment;
 use crate::eval_failure::EvalFailure;
+pub(crate) use cycles::Candidates;
 use dlisp_runtime::{
-    gc::{Root, WeakLink},
+    gc::{Root, TraceMarker, WeakLink},
     value::DlispValue,
 };
 use std::cell::RefCell;
@@ -59,16 +61,19 @@ impl SharedSlot {
             // An evaluator-only value must remain visible to all siblings.
             // Only the slot itself determines liveness, including siblings
             // still in the GC heap that have never crossed into Rust.
-            registry.pending_writes += 1;
-            if registry.pending_writes >= (registry.pending.len() / 2).max(64) {
-                registry.pending.retain(|_, (link, _)| link.is_alive());
-                registry.pending_writes = 0;
-            }
+            // A private nil carries GC edges during cycle collection.
+            let (marker, nil) = TraceMarker::allocate();
             // SAFETY: bind_local allocates each shared word separately.
-            let link = unsafe { WeakLink::new(&self.root) };
-            registry.pending.insert(key, (link, value.clone()));
-            self.slot()
-                .store(dlisp_runtime::dlisp_make_nil(), Ordering::Release);
+            let slot = unsafe { WeakLink::new(&self.root) };
+            registry.pending.insert(
+                key,
+                Pending {
+                    slot,
+                    marker,
+                    value: value.clone(),
+                },
+            );
+            self.slot().store(nil.ptr(), Ordering::Release);
         }
     }
 }
@@ -179,14 +184,26 @@ struct Registry {
     anonymous: HashMap<Value, usize>,
     lambdas: HashMap<usize, Rc<Guard>>,
     shared: HashMap<String, SharedSlot>,
-    pending: HashMap<u64, (WeakLink, Value)>,
-    pending_writes: usize,
+    pending: HashMap<u64, Pending>,
+}
+
+#[derive(Debug)]
+struct Pending {
+    slot: WeakLink,
+    marker: TraceMarker,
+    value: Value,
+}
+
+impl Pending {
+    fn alive(&self) -> bool {
+        self.slot.is_alive() && self.marker.alive()
+    }
 }
 
 impl Registry {
     fn pending_value(&self, key: u64) -> Option<&Value> {
-        let (link, value) = self.pending.get(&key)?;
-        link.is_alive().then_some(value)
+        let entry = self.pending.get(&key)?;
+        entry.alive().then_some(&entry.value)
     }
 }
 
