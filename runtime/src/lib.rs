@@ -85,7 +85,7 @@ pub use json::{
 };
 pub use lists::{
     dlisp_append, dlisp_butlast, dlisp_car, dlisp_cdr, dlisp_drop, dlisp_flatten, dlisp_last,
-    dlisp_reverse, dlisp_take, dlisp_vector_to_list, dlisp_zip,
+    dlisp_require_binding_list, dlisp_reverse, dlisp_take, dlisp_vector_to_list, dlisp_zip,
 };
 pub use maps::{
     dlisp_contains, dlisp_dissoc, dlisp_keys, dlisp_make_map, dlisp_map_assoc, dlisp_map_get,

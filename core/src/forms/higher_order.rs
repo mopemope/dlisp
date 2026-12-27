@@ -6,6 +6,17 @@ use futures::future::LocalBoxFuture;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+/// Higher-order forms validate arity before evaluating any operand.
+pub(crate) fn arity_error(op: &str) -> String {
+    match op {
+        "update" => "update requires at least 3 arguments: (update map key func arg1 ...)".into(),
+        "reduce" => "reduce requires exactly 3 arguments: (reduce func init list)".into(),
+        "sort-by" => "sort-by requires exactly 2 arguments".into(),
+        "map-keys" | "map-vals" => format!("{op} requires exactly 2 arguments: ({op} func map)"),
+        _ => format!("{op} requires exactly 2 arguments: ({op} func list)"),
+    }
+}
+
 // Compiled callbacks run after the input was collected, which checks
 // cancellation for each full batch. Match that first check even when
 // some/every/find could short-circuit on the first element.
@@ -23,9 +34,7 @@ pub fn map_form<'a>(
 ) -> LocalBoxFuture<'a, Result<Option<Value>, EvalFailure>> {
     Box::pin(async move {
         if args.len() != 2 {
-            return Err("map requires exactly 2 arguments: (map func list)"
-                .to_string()
-                .into());
+            return Err(arity_error("map").into());
         }
 
         let func = interpreter.eval(args[0].clone(), env).await?;
@@ -71,9 +80,7 @@ pub fn filter_form<'a>(
 ) -> LocalBoxFuture<'a, Result<Option<Value>, EvalFailure>> {
     Box::pin(async move {
         if args.len() != 2 {
-            return Err("filter requires exactly 2 arguments: (filter func list)"
-                .to_string()
-                .into());
+            return Err(arity_error("filter").into());
         }
 
         let func = interpreter.eval(args[0].clone(), env).await?;
@@ -127,11 +134,7 @@ pub fn reduce_form<'a>(
 ) -> LocalBoxFuture<'a, Result<Option<Value>, EvalFailure>> {
     Box::pin(async move {
         if args.len() != 3 {
-            return Err(
-                "reduce requires exactly 3 arguments: (reduce func init list)"
-                    .to_string()
-                    .into(),
-            );
+            return Err(arity_error("reduce").into());
         }
 
         let func = interpreter.eval(args[0].clone(), env).await?;
@@ -167,9 +170,7 @@ pub fn some_form<'a>(
 ) -> LocalBoxFuture<'a, Result<Option<Value>, EvalFailure>> {
     Box::pin(async move {
         if args.len() != 2 {
-            return Err("some requires exactly 2 arguments: (some func list)"
-                .to_string()
-                .into());
+            return Err(arity_error("some").into());
         }
 
         let func = interpreter.eval(args[0].clone(), env).await?;
@@ -205,9 +206,7 @@ pub fn every_form<'a>(
 ) -> LocalBoxFuture<'a, Result<Option<Value>, EvalFailure>> {
     Box::pin(async move {
         if args.len() != 2 {
-            return Err("every requires exactly 2 arguments: (every func list)"
-                .to_string()
-                .into());
+            return Err(arity_error("every").into());
         }
 
         let func = interpreter.eval(args[0].clone(), env).await?;
@@ -243,9 +242,7 @@ pub fn find_form<'a>(
 ) -> LocalBoxFuture<'a, Result<Option<Value>, EvalFailure>> {
     Box::pin(async move {
         if args.len() != 2 {
-            return Err("find requires exactly 2 arguments: (find func list)"
-                .to_string()
-                .into());
+            return Err(arity_error("find").into());
         }
 
         let func = interpreter.eval(args[0].clone(), env).await?;
@@ -283,11 +280,7 @@ pub fn for_each_form<'a>(
 ) -> LocalBoxFuture<'a, Result<Option<Value>, EvalFailure>> {
     Box::pin(async move {
         if args.len() != 2 {
-            return Err(
-                "for-each requires exactly 2 arguments: (for-each func list)"
-                    .to_string()
-                    .into(),
-            );
+            return Err(arity_error("for-each").into());
         }
 
         let func = interpreter.eval(args[0].clone(), env).await?;
@@ -320,9 +313,7 @@ pub fn map_indexed_form<'a>(
 ) -> LocalBoxFuture<'a, Result<Option<Value>, EvalFailure>> {
     Box::pin(async move {
         if args.len() != 2 {
-            return Err(EvalFailure::message(
-                "map-indexed requires exactly 2 arguments: (map-indexed func list)",
-            ));
+            return Err(arity_error("map-indexed").into());
         }
 
         let func = interpreter.eval(args[0].clone(), env).await?;
@@ -374,9 +365,7 @@ pub fn update_form<'a>(
 ) -> LocalBoxFuture<'a, Result<Option<Value>, EvalFailure>> {
     Box::pin(async move {
         if args.len() < 3 {
-            return Err(EvalFailure::message(
-                "update requires at least 3 arguments: (update map key func arg1 ...)",
-            ));
+            return Err(arity_error("update").into());
         }
 
         let map_val = interpreter
@@ -426,9 +415,7 @@ pub fn map_keys_form<'a>(
 ) -> LocalBoxFuture<'a, Result<Option<Value>, EvalFailure>> {
     Box::pin(async move {
         if args.len() != 2 {
-            return Err("map-keys requires exactly 2 arguments: (map-keys func map)"
-                .to_string()
-                .into());
+            return Err(arity_error("map-keys").into());
         }
 
         let func = interpreter.eval(args[0].clone(), env).await?;
@@ -465,9 +452,7 @@ pub fn map_vals_form<'a>(
 ) -> LocalBoxFuture<'a, Result<Option<Value>, EvalFailure>> {
     Box::pin(async move {
         if args.len() != 2 {
-            return Err("map-vals requires exactly 2 arguments: (map-vals func map)"
-                .to_string()
-                .into());
+            return Err(arity_error("map-vals").into());
         }
 
         let func = interpreter.eval(args[0].clone(), env).await?;
@@ -504,7 +489,7 @@ pub async fn sort_by_form(
 ) -> Result<Option<Value>, EvalFailure> {
     use dlisp_runtime::higher_order::{SORT_KEY_ERROR, SortKey, sort_keyed};
     let [key_fn, source] = args else {
-        return Err(EvalFailure::message("sort-by requires exactly 2 arguments"));
+        return Err(arity_error("sort-by").into());
     };
     let func = interpreter.eval(key_fn.clone(), env).await?;
     let input = interpreter.eval(source.clone(), env).await?;

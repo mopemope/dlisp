@@ -235,12 +235,16 @@ it into later callback calls). They now match the interpreter:
   `test_jit_hof_throw_without_catch_reports_dlisp_throw`,
   `test_jit_hof_throw_paths_match_interpreter`).
 
-## Known minor divergences: error reporting
+## Builtin errors and binding patterns
 
-Arithmetic, IO, and `nth` errors are catchable on all paths. Some other builtins
-still differ from the interpreter in their failure mode:
-- `(car x)` / `(cdr x)` on non-lists: interpreter errors; compiled code
-  returns nil.
+Arithmetic, IO, `nth`, and list access errors are catchable on all paths.
+`car` and `cdr` accept nil and lists. List patterns in `let` and `let*`
+require a list, including at each nested pattern. Each initializer is checked
+before the next one runs. An empty directory yields an empty list.
+See `cli/tests/runtime_parity_tests/compiled_calls.rs` for all four modes.
+
+## Concurrent output
+
 - Concurrent `spawn` output: compiled tasks run on OS threads, so stdout
   writes can interleave between the text and its newline. The interpreter's
   cooperative scheduler keeps each `(print ...)` atomic. Line content is

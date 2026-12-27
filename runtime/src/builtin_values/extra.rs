@@ -4,9 +4,7 @@ pub use super::next_symbol_id;
 use crate::errors::{gc_string, raise_message};
 use crate::http_cancel::native_try;
 use crate::print::format_lisp_value;
-use crate::value::ValueType::{
-    Atom, Bool, Channel, Closure, Error, Float, Int, List, Nil, String as Text, Symbol, Vector,
-};
+use crate::value::ValueType::{Error, Float, Int, List, Nil, String as Text, Symbol, Vector};
 use crate::{dlisp_make_float, dlisp_make_int, dlisp_make_nil, dlisp_throw_sentinel};
 use std::io::Write;
 
@@ -155,14 +153,17 @@ unsafe fn pairs(mut map: Ptr, args: &[Ptr]) -> Ptr {
 
 unsafe fn handle_call(name: &str, args: &[Ptr]) -> Ptr {
     unsafe {
-        let (kind, ty, arity) = match name {
-            "send" => (Channel, "a channel", 2),
-            "reset!" => (Atom, "an atom", 2),
-            "deref" => (Atom, "an atom", 1),
-            _ => (Channel, "a channel", 1),
+        let arity = if matches!(name, "send" | "reset!") {
+            2
+        } else {
+            1
         };
         if args.len() != arity {
-            let noun = if kind == Channel { "channel" } else { "atom" };
+            let noun = if matches!(name, "deref" | "reset!") {
+                "atom"
+            } else {
+                "channel"
+            };
             let tail = if arity == 2 { "arguments" } else { "argument" };
             let extra = if arity == 2 { " value" } else { "" };
             return raise_message(&format!(
@@ -170,16 +171,6 @@ unsafe fn handle_call(name: &str, args: &[Ptr]) -> Ptr {
             ));
         }
         let value = args[0];
-        if (*value).type_ != kind
-            && !(name == "deref" && (*value).type_ == crate::value::ValueType::Ref)
-        {
-            let actual = match (*value).type_ {
-                List => "list".to_string(),
-                Error | Closure => "value".to_string(),
-                _ => format_lisp_value(crate::dlisp_type_of(value)),
-            };
-            return raise_message(&format!("{name} requires {ty} as argument 1, got {actual}"));
-        }
         match name {
             "send" => crate::dlisp_chan_send(value, args[1]),
             "recv" => crate::dlisp_chan_recv(value),
@@ -220,16 +211,6 @@ pub(super) unsafe fn dispatch(name: &str, args: &[Ptr]) -> Ptr {
                 handle_call(name, args)
             }
             ("not", [x]) => crate::dlisp_make_bool(crate::dlisp_is_truthy(*x) == 0),
-            ("car" | "cdr", [x]) => {
-                if !matches!((**x).type_, List | Nil) {
-                    return raise_message(&format!("{name} requires a list argument"));
-                }
-                if name == "car" {
-                    crate::dlisp_car(*x)
-                } else {
-                    crate::dlisp_cdr(*x)
-                }
-            }
             ("/", [first, rest @ ..]) if !rest.is_empty() => {
                 let mut acc = *first;
                 for &x in rest {
@@ -326,12 +307,6 @@ pub(super) unsafe fn dispatch(name: &str, args: &[Ptr]) -> Ptr {
             ("take", [n, v]) => crate::dlisp_take(*n, *v),
             ("drop", [n, v]) => crate::dlisp_drop(*n, *v),
             ("take" | "drop", _) => raise_message(&format!("{name} requires exactly 2 arguments")),
-            ("type-of", [v]) => match (**v).type_ {
-                List => gc_string("list"),
-                Bool => gc_string("bool"),
-                Closure => gc_string("function"),
-                _ => crate::dlisp_type_of(*v),
-            },
             ("string-append", xs) => {
                 let mut text = std::string::String::new();
                 for &x in xs {
@@ -343,7 +318,9 @@ pub(super) unsafe fn dispatch(name: &str, args: &[Ptr]) -> Ptr {
                 gc_string(&text)
             }
             ("substring", [s, a, b]) => crate::dlisp_substring(*s, *a, *b),
-            ("substring", _) => raise_message("substring requires exactly 3 arguments"),
+            ("substring", _) => {
+                raise_message("substring requires exactly 3 arguments (string start end)")
+            }
             ("format", [fmt, xs @ ..]) => {
                 if (**fmt).type_ != Text {
                     return raise_message("format first argument must be a string");
@@ -400,6 +377,7 @@ pub(super) unsafe fn dispatch(name: &str, args: &[Ptr]) -> Ptr {
                     dlisp_make_nil()
                 }
             }
+            ("sleep", _) => raise_message("sleep requires exactly one argument (milliseconds)"),
             ("exit", []) => crate::sys::dlisp_exit(dlisp_make_int(0)),
             ("exit", [n]) => crate::sys::dlisp_exit(*n),
             ("exit", _) => raise_message("exit requires 0 or 1 arguments (code)"),

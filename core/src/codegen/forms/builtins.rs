@@ -6,6 +6,22 @@ use cranelift_module::Module;
 use super::control::ensure_open_block;
 use cranelift_module::FuncId;
 
+// Ordinary calls still evaluate all operands left to right before reporting
+// the error. Special forms reject the call before evaluating any operand.
+fn invalid_arity<M: Module>(
+    ctx: &mut FunctionTranslationContext<M>,
+    op: &str,
+    list: &[Value],
+) -> Result<IrValue, String> {
+    if crate::forms::defun::is_callback_form(op) {
+        return super::try_catch::throw_message(ctx, &crate::forms::higher_order::arity_error(op));
+    }
+    if crate::forms::records::stream_operation(op).is_some() {
+        return super::try_catch::throw_message(ctx, &format!("{op} requires exactly 3 arguments"));
+    }
+    ctx.compile_indirect_call(op, list)
+}
+
 pub fn compile_builtin<M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
     op: &str,
@@ -396,18 +412,13 @@ pub fn compile_builtin<M: Module>(
         "vector?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_vector_p),
         "type-of" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_type_of),
         "error?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_error_p),
-        "error-value" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_error_value),
+        "error-value" => ctx.compile_indirect_call(op, list),
         // Phase 3 additions
         "file-exists?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_file_exists),
         "is-dir?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_is_dir),
         "is-file?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_is_file),
         "list-dir" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_list_dir),
         "delete-file" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_delete_file),
-        // Nonstandard arities (including zero-argument exit) go through
-        // the same runtime checks as apply, after evaluating the arguments.
-        "getenv" | "set-cwd" | "exit" if list.len() != 2 => ctx.compile_indirect_call(op, list),
-        "setenv" if list.len() != 3 => ctx.compile_indirect_call(op, list),
-        "cwd" | "args" if list.len() != 1 => ctx.compile_indirect_call(op, list),
         "getenv" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_getenv),
         "setenv" => {
             compile_binary_builtin_with_throw_escape(ctx, op, list, ctx.builtins.funcs.dlisp_setenv)
@@ -419,12 +430,7 @@ pub fn compile_builtin<M: Module>(
             compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_script_args)
         }
         "exit" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_exit),
-        "sh" => {
-            if list.len() < 2 {
-                return Err("sh requires at least 1 argument".to_string());
-            }
-            compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_sh)
-        }
+        "sh" => compile_variadic_list_call(ctx, list, ctx.builtins.funcs.dlisp_sh),
         // Compiled list helpers
         "reverse" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_reverse),
         "last" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_last),
@@ -551,7 +557,7 @@ fn compile_not<M: Module>(
     list: &[Value],
 ) -> Result<IrValue, String> {
     if list.len() != 2 {
-        return Err("not requires exactly 1 argument".to_string());
+        return ctx.compile_indirect_call("not", list);
     }
 
     let arg_val = ctx.compile_expr(&list[1])?;
@@ -591,7 +597,7 @@ fn compile_nullary<M: Module>(
     func_id: FuncId,
 ) -> Result<IrValue, String> {
     if list.len() != 1 {
-        return Err(format!("{} requires exactly 0 arguments", op));
+        return invalid_arity(ctx, op, list);
     }
     let local_func = ctx.module.declare_func_in_func(func_id, ctx.builder.func);
     let call = ctx.builder.ins().call(local_func, &[]);
@@ -605,7 +611,7 @@ fn compile_unary<M: Module>(
     func_id: FuncId,
 ) -> Result<IrValue, String> {
     if list.len() != 2 {
-        return Err(format!("{} requires exactly 1 argument", op));
+        return invalid_arity(ctx, op, list);
     }
     let arg_val = ctx.compile_expr(&list[1])?;
     ensure_open_block(ctx);
@@ -640,6 +646,11 @@ fn compile_unary<M: Module>(
             | "is-file?"
             | "list-dir"
             | "delete-file"
+            | "car"
+            | "first"
+            | "cdr"
+            | "rest"
+            | "deref"
             | "getenv"
             | "set-cwd"
             | "exit"
@@ -658,7 +669,7 @@ fn compile_numeric_arithmetic<M: Module>(
 ) -> Result<IrValue, String> {
     let count = list.len() - 1;
     if (op == "-" && count == 0) || (op == "/" && count < 2) {
-        return Err(format!("{op} has too few arguments"));
+        return ctx.compile_indirect_call(op, list);
     }
     // Like the evaluator, finish argument evaluation before any arithmetic.
     let mut values = Vec::new();
@@ -785,7 +796,7 @@ fn compile_binary_builtin<M: Module>(
     func_id: FuncId,
 ) -> Result<IrValue, String> {
     if list.len() != 3 {
-        return Err(format!("{} requires exactly 2 arguments", op));
+        return invalid_arity(ctx, op, list);
     }
     let lhs = ctx.compile_expr(&list[1])?;
     ensure_open_block(ctx);
@@ -815,7 +826,7 @@ fn compile_ternary_builtin<M: Module>(
     func_id: FuncId,
 ) -> Result<IrValue, String> {
     if list.len() != 4 {
-        return Err(format!("{} requires exactly 3 arguments", op));
+        return invalid_arity(ctx, op, list);
     }
     let arg1 = ctx.compile_expr(&list[1])?;
     ensure_open_block(ctx);
@@ -862,12 +873,10 @@ fn compile_substring<M: Module>(
         ensure_open_block(ctx);
     }
     if args.len() != 3 {
-        let message = ctx.compile_expr(&Value::String(
-            "substring requires exactly 3 arguments (string start end)".into(),
-        ))?;
-        super::try_catch::throw_value(ctx, message);
-        ensure_open_block(ctx);
-        return ctx.make_nil();
+        return super::try_catch::throw_message(
+            ctx,
+            "substring requires exactly 3 arguments (string start end)",
+        );
     }
 
     let local_func = ctx
@@ -882,7 +891,7 @@ fn compile_hash_map<M: Module>(
     list: &[Value],
 ) -> Result<IrValue, String> {
     if !(list.len() - 1).is_multiple_of(2) {
-        return Err("hash-map requires an even number of arguments".to_string());
+        return ctx.compile_indirect_call("hash-map", list);
     }
 
     let local_make_map = ctx
@@ -915,7 +924,7 @@ fn compile_assoc<M: Module>(
     list: &[Value],
 ) -> Result<IrValue, String> {
     if list.len() != 4 {
-        return Err("assoc requires 3 arguments (map key value)".to_string());
+        return ctx.compile_indirect_call("assoc", list);
     }
     let map_val = ctx.compile_expr(&list[1])?;
     ensure_open_block(ctx);
@@ -937,7 +946,7 @@ fn compile_update<M: Module>(
     list: &[Value],
 ) -> Result<IrValue, String> {
     let [_, map, key, _, extra @ ..] = list else {
-        return Err("update requires at least 3 arguments: (update map key func arg1 ...)".into());
+        return invalid_arity(ctx, "update", list);
     };
     let map = ctx.compile_expr(map)?;
     ensure_open_block(ctx);
@@ -971,7 +980,7 @@ fn compile_get<M: Module>(
     list: &[Value],
 ) -> Result<IrValue, String> {
     if list.len() < 3 || list.len() > 4 {
-        return Err("get requires 2 or 3 arguments".to_string());
+        return ctx.compile_indirect_call("get", list);
     }
     let col_val = ctx.compile_expr(&list[1])?;
     ensure_open_block(ctx);

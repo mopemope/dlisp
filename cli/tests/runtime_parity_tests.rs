@@ -4778,3 +4778,6 @@ mod telemetry;
 
 #[path = "runtime_parity_tests/catchable.rs"]
 mod catchable;
+
+#[path = "runtime_parity_tests/compiled_calls.rs"]
+mod compiled_calls;

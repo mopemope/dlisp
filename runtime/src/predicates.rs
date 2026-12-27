@@ -104,28 +104,16 @@ pub unsafe extern "C" fn dlisp_type_of(val: *mut DlispValue) -> *mut DlispValue 
             match (*val).type_ {
                 ValueType::Int => "integer",
                 ValueType::Float => "float",
-                ValueType::Bool => "boolean",
+                ValueType::Bool => "bool",
                 ValueType::Nil => "nil",
                 ValueType::String => "string",
                 ValueType::Symbol => "symbol",
                 ValueType::Keyword => "keyword",
-                ValueType::List => "cons",
+                ValueType::List => "list",
                 ValueType::Vector => "vector",
                 ValueType::Map => "map",
                 ValueType::Set => "set",
-                ValueType::Closure => {
-                    if (*val)
-                        .payload
-                        .closure_val
-                        .as_ref()
-                        .and_then(crate::builtin_values::name)
-                        .is_some()
-                    {
-                        "function"
-                    } else {
-                        "closure"
-                    }
-                }
+                ValueType::Closure => "function",
                 ValueType::Channel => "channel",
                 ValueType::Atom => "atom",
                 ValueType::Task => "task",

@@ -13,7 +13,7 @@
 
 定義と束縛:
 - `defun`, `defvar`, `setq`, `lambda`, `let`, `let*`
-- 初期化式のスコープは [束縛の仕様](spec.md#let--let) を参照。
+- 初期化式のスコープ、リストの分割束縛と &rest の扱いは [束縛の仕様](spec.md#let--let) を参照。
 
 制御:
 - `if`, `cond`, `and`, `or`, `progn`, `do`, `when`, `unless`, `while`
@@ -99,6 +99,7 @@ Vector:
 
 Map:
 - `hash-map`, `assoc`, `keys` — compiled(JIT/AOT)対応
+- `assoc` はキーと値の複数組をまとめて更新できる。同じキーには最後の値を使い、元のマップは変更しない。
 - `get` — Map / Vector / Set の参照。キーが存在しない場合や、コレクションが nil または空リストの場合は省略可能な既定値を返す。全経路で利用可能
 - `dissoc`, `vals`, `contains?`, `merge`, `select-keys` — 全経路で利用可能
 
@@ -121,6 +122,7 @@ Macro utils:
 Type / error:
 - `nil?`, `error?`, `empty?`, `list?`, `number?`, `string?`, `symbol?`, `keyword?`, `vector?`, `map?`, `type-of`, `error-value`
 - `error?` / `error-value` / `type-of`(error 値)は全経路 compile 対応
+- `type-of` は真偽値・リスト・関数にそれぞれ 「bool」「list」「function」 を返す。`error-value` にエラー以外を渡すと try で捕捉できる例外になる。
 
 SQLite
 - `db-open`, `db-close`, `db-execute`, `db-query`, `db-transaction` でローカル DB の接続、更新、問い合わせ、一括処理を行う

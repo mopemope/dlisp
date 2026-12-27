@@ -27,6 +27,26 @@ async fn probe(body: &str, compiled: bool) -> Value {
         .unwrap()
 }
 
+#[tokio::test]
+async fn nested_exceptions_and_bindings_really_jit_and_match_pure_interpreter() {
+    let body = r#"
+        (let ((x 0))
+          [(try (setq x 1 x (throw true) x 3) (catch e (error-value e)))
+           (= x 1)
+           (try (let (((a) nil) (b (setq x 4))) false) (catch e (error? e)))
+           (= x 1)
+           (= (get (assoc nil :k 1 :k 2) :k) 2)
+           (try (count (setq x 5) 1) (catch e (= x 5)))
+           (try (map (setq x 6)) (catch e (= x 5)))
+           (try (not (throw true)) (catch e (error-value e)))])"#;
+    for compiled in [false, true] {
+        assert_eq!(
+            probe(body, compiled).await,
+            Value::vector(vec![Value::Bool(true); 8])
+        );
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn atomic_write_keeps_open_reader_on_old_version() {

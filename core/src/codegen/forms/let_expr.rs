@@ -9,60 +9,49 @@ pub fn compile_let<M: Module>(
     list: &[Value],
     sequential: bool,
 ) -> Result<IrValue, String> {
-    if list.len() < 3 {
-        return Err(if sequential {
-            "let* requires bindings and body".to_string()
-        } else {
-            "let requires bindings and body".to_string()
-        });
-    }
-
-    let bindings_clause = &list[1];
+    let form = if sequential { "let*" } else { "let" };
+    let Some(bindings_clause) = list.get(1) else {
+        return super::try_catch::throw_message(
+            ctx,
+            &format!("{form} requires at least a list of bindings"),
+        );
+    };
     let bindings = match bindings_clause {
         Value::List(l) => l,
         Value::Nil => &Vec::new()[..],
         _ => {
-            return Err(if sequential {
-                "let* bindings must be a list".to_string()
-            } else {
-                "let bindings must be a list".to_string()
-            });
+            return super::try_catch::throw_message(
+                ctx,
+                &format!("{form} bindings must be a list"),
+            );
         }
     };
     let shared_bindings = super::binding_uses::mutable_captures(bindings, &list[2..], sequential);
 
-    if sequential {
-        for (binding, shared) in bindings.iter().zip(&shared_bindings) {
-            if let Value::List(pair) = binding {
-                if pair.len() != 2 {
-                    return Err("let* binding invalid".to_string());
-                }
-                let val = ctx.compile_expr(&pair[1])?;
-                crate::codegen::forms::control::ensure_open_block(ctx);
-                ctx.push_scope(HashMap::new());
-                bind_pattern(ctx, &pair[0], val, shared)?;
-            } else {
-                return Err("let* binding must be a list".to_string());
+    // Validate and unpack each value before evaluating the next initializer.
+    // Only let* makes the resulting names visible to subsequent initializers.
+    let mut pending = Vec::new();
+    for (binding, shared) in bindings.iter().zip(&shared_bindings) {
+        let Value::List(pair) = binding else {
+            return Err(format!("{form} binding must be a list"));
+        };
+        let [pattern, init] = pair.as_slice() else {
+            return Err(format!("{form} binding invalid"));
+        };
+        let val = ctx.compile_expr(init)?;
+        super::control::ensure_open_block(ctx);
+        unpack_pattern(ctx, pattern, val, shared, &mut pending)?;
+        if sequential {
+            ctx.push_scope(HashMap::new());
+            for (name, val, shared) in pending.drain(..) {
+                ctx.bind_local(name, val, shared);
             }
         }
-    } else {
-        let mut evaluated_bindings = Vec::new();
-        for binding in bindings {
-            if let Value::List(pair) = binding {
-                if pair.len() != 2 {
-                    return Err("let binding invalid".to_string());
-                }
-                let val = ctx.compile_expr(&pair[1])?;
-                crate::codegen::forms::control::ensure_open_block(ctx);
-                evaluated_bindings.push((&pair[0], val));
-            } else {
-                return Err("let binding must be a list".to_string());
-            }
-        }
-
+    }
+    if !sequential {
         ctx.push_scope(HashMap::new());
-        for ((pattern, val), shared) in evaluated_bindings.into_iter().zip(&shared_bindings) {
-            bind_pattern(ctx, pattern, val, shared)?;
+        for (name, val, shared) in pending {
+            ctx.bind_local(name, val, shared);
         }
     }
 
@@ -79,19 +68,25 @@ pub fn compile_let<M: Module>(
     Ok(res)
 }
 
-fn bind_pattern<M: Module>(
+fn unpack_pattern<'a, M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
-    pattern: &Value,
+    pattern: &'a Value,
     val: IrValue,
     shared: &HashSet<String>,
+    pending: &mut Vec<(&'a str, IrValue, bool)>,
 ) -> Result<(), String> {
     match pattern {
         Value::Symbol(name) => {
-            ctx.bind_local(name, val, shared.contains(name));
+            pending.push((name, val, shared.contains(name)));
             Ok(())
         }
         Value::List(items) => {
-            let mut current = val;
+            let check = ctx.module.declare_func_in_func(
+                ctx.builtins.funcs.dlisp_require_binding_list,
+                ctx.builder.func,
+            );
+            let call = ctx.builder.ins().call(check, &[val]);
+            let mut current = ctx.escape_on_thrown(ctx.builder.inst_results(call)[0])?;
             let mut iter = items.iter().peekable();
             while let Some(item) = iter.next() {
                 if let Value::Symbol(s) = item
@@ -105,7 +100,7 @@ fn bind_pattern<M: Module>(
                             "&rest must be the last element in destructuring pattern".to_string()
                         );
                     }
-                    return bind_pattern(ctx, rest_pat, current, shared);
+                    return unpack_pattern(ctx, rest_pat, current, shared, pending);
                 }
 
                 let car_func = ctx
@@ -113,7 +108,7 @@ fn bind_pattern<M: Module>(
                     .declare_func_in_func(ctx.builtins.funcs.dlisp_car, ctx.builder.func);
                 let car_call = ctx.builder.ins().call(car_func, &[current]);
                 let car_val = ctx.builder.inst_results(car_call)[0];
-                bind_pattern(ctx, item, car_val, shared)?;
+                unpack_pattern(ctx, item, car_val, shared, pending)?;
 
                 let cdr_func = ctx
                     .module
