@@ -7,11 +7,7 @@ use crate::{
 };
 use dlisp_runtime::jobs::{Job, Worker, timeout};
 use futures::future::{LocalBoxFuture, ready};
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, rc::Rc};
 type Response = LocalBoxFuture<'static, Result<Value, String>>;
 
 // Callbacks and rethrowing need the caller's evaluation context. Dispatch
@@ -107,18 +103,9 @@ pub fn task_status(args: &[Value]) -> Response {
     ))
 }
 async fn wait(job: Job, ms: Option<u64>) -> Result<(&'static str, Value), String> {
-    let start = Instant::now();
-    loop {
-        if let Some((tag, ptr)) = job.poll() {
-            let result = unsafe { runtime_to_value(ptr) }.ok_or("unsupported task result")?;
-            return Ok((tag, result));
-        }
-        if ms.is_some_and(|m| start.elapsed() >= Duration::from_millis(m)) {
-            return Ok(("timeout", Value::Nil));
-        }
-        job.check_wait()?;
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
+    let (tag, ptr) = job.wait_async(ms).await?;
+    let value = unsafe { runtime_to_value(ptr) }.ok_or("unsupported task result")?;
+    Ok((tag, value))
 }
 pub async fn await_result(
     interpreter: &mut Interpreter,

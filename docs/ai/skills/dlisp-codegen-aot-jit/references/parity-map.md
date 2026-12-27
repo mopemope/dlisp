@@ -324,8 +324,11 @@ Interpreter handles and worker arguments hold `gc::Root` guards while
 outside traced memory. The last owner releases the root. Raw pointers in
 Rust containers need the same guard.
 
-Interpreted `recv` calls `poll_channel` with a 1 ms timeout and yields only
-when it returns `None`. A queued Lisp nil is a delivered message. Compiled
+Interpreted channel waits use `channel_op_async`. Register for changes
+before rechecking readiness to avoid missing a send, receive or close.
+Both `await` and `join` wake all waiters on completion. Cancellable scopes
+also check for cancellation periodically. A queued Lisp nil is a delivered
+message. Compiled
 `recv` uses the blocking `dlisp_chan_recv`. Both paths observe the message
 and closed state under a single lock. The C entry point `dlisp_chan_poll`
 retains its nil-on-timeout behavior.

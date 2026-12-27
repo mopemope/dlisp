@@ -338,7 +338,7 @@ JIT の共有変数に評価器専用の値を代入した場合も、別のク�
 - `spawn` は別タスクで関数適用を走らせる。`(spawn f arg...)` は zero-arg thunk に lower される
 - channel: `(chan)` で作る unbounded FIFO。`(send ch v)` は `nil` を含む値を配送できれば `true`、closed なら `false` を返す(例外は投げない)。`(recv ch)` は値が来るまで待ち、closed + drained なら `nil`。`(try-recv ch)` は非ブロック。`(close ch)` は冪等
 - atom: `(atom v)` で作る可変参照セル。`(deref a)` で読み、`(reset! a v)` で書き換える(新しい値を返す)。同一ハンドルの `=` 比較は identity
-- channel / atom は interpreter、JIT、AOT の全経路で同一の意味論を持つ。`send` が `true` を返した値は必ずいずれかの `recv` で受け取れる。待機方法のみ経路差があり、interpreted コードは最大 1ms の timeout poll + yield、compiled コードは OS thread 上で block する。評価器のローカルタスクが並行しているとき、`recv` に到達し得る JIT 関数は本体の実行前に協調実行へ切り替える。別の関数にある送信側のタスクも実行できる。このとき、関数値を取り出せる `deref` と `try-recv` も、実行前には値を確定できないため協調実行に切り替える
+- channel / atom は interpreter、JIT、AOT の全経路で同一の意味論を持つ。`send` が `true` を返した値は必ずいずれかの `recv` で受け取れる。インタープリターは受信、容量待ちの送信、select の待機中に実行スレッドを譲り、送受信や close の通知で状態を再確認する。JIT・AOT は OS スレッド上で条件変数を使って待機する。評価器のローカルタスクが並行しているとき、`recv` に到達し得る JIT 関数は本体の実行前に協調実行へ切り替える。別の関数にある送信側のタスクも実行できる。このとき、関数値を取り出せる `deref` と `try-recv` も、実行前には値を確定できないため協調実行に切り替える
 - channel、atom、ref、task は同一性を持つ。評価器が保持する値や実行待ちのクロージャは Rust 側の所有者が生存する間だけ GC の回収対象から外す。`(gc-root-count)` はこうした明示的なルートの個数。到達可能なオブジェクト総数やメモリ使用量は示さない。Rust 側の非走査領域に生のランタイム値を保存する場合は `dlisp_runtime::gc::Root` を保持する。
 - REPL と evaluator は async ベースで動作する
 
@@ -360,7 +360,7 @@ select は空でないベクターを左から調べ、受信または終了を�
 `(task f args...)` は引数を評価して非同期に呼び出す。`(task-timeout ms f args...)` は投入からの実行期限を設定する。0 なら実行枠を使わず、即座に取消済みハンドルを返す。プロセスで同時に保持できる実行枠は 256。満杯なら例外を返す。`task?` でハンドルを判定する。タスク間で渡す結果には、チャネルと同様に実行経路間で変換可能なデータを使う。ユーザー定義関数を結果として渡すことは保証しない。
 
 - `(await t)` は完了を待って値を返す。失敗なら子の例外を再送出し、取消なら `task cancelled` を送出する。
-- `(join t)` は `[:ok value]`、`[:error value]`、`[:cancelled nil]` を返す。`(join t ms)` は待機期限で `[:timeout nil]` を返し、子の実行を継続する。結果は繰り返し取得できる。
+- `(join t)` は `[:ok value]`、`[:error value]`、`[:cancelled nil]` を返す。`(join t ms)` は待機期限で `[:timeout nil]` を返し、子の実行を継続する。結果は繰り返し取得できる。複数の `await` や `join` が同じタスクを待つ場合、完了時にすべての待機者に通知する。完了したタスクの実行枠は結果を受け取った時点で再利用できる。
 - `(cancel t)` は最初の取消要求を受理した場合に true を返す。`(task-status t)` は `:running`、`:cancelling`、`:ok`、`:error`、`:cancelled` のいずれか。
 - 取消は協調的に行う。子は親の期限と取消を継承する。sleep、チャネル待機、ループ、対応する I/O などで確認する。開始済みの外部操作は巻き戻せない。計算やブロッキング処理が次の確認点に達するまで終了しないことがある。main を抜ける前に長寿命の子を取り消して join すること。
 - `(require "core")` 後の `(with-task (t f args...) body...)` は本体終了時に子に cancel と join を行い、通常時は本体の結果を、例外時はその例外を返す。

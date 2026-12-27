@@ -4,9 +4,9 @@ use crate::errors::{dlisp_take_thrown, dlisp_throw, dlisp_throw_sentinel, raise_
 use crate::gc::{Root, dlisp_gc_malloc};
 use crate::http_cancel;
 use crate::value::{DlispValue, ValueType};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::{Notify, Semaphore, SemaphorePermit};
 
 type Ptr = *mut DlispValue;
 pub mod parallel;
@@ -23,6 +23,10 @@ enum State {
 }
 
 impl State {
+    fn pending(self) -> bool {
+        matches!(self, Self::Running(_) | Self::Cancelling(_))
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::Running(_) => "running",
@@ -34,19 +38,29 @@ impl State {
     }
 }
 
-/// The mutex and result edge live in a traced block. No Rust allocation
-/// requiring Drop may be stored in the block.
+// The result edge must remain traced. Waiters live in their own futures
+// (which hold a Job root), not in heap allocations owned by this block.
+struct JobData {
+    state: Mutex<State>,
+    completed: Condvar,
+    ready: Notify,
+}
+
 #[derive(Clone)]
 pub struct Job(Root);
 impl Job {
     fn new(active: bool) -> Self {
         unsafe {
-            let data = dlisp_gc_malloc(std::mem::size_of::<Mutex<State>>()).cast::<Mutex<State>>();
-            data.write(Mutex::new(if active {
-                State::Running(http_cancel::scope_id())
-            } else {
-                State::Cancelled
-            }));
+            let data = dlisp_gc_malloc(std::mem::size_of::<JobData>()).cast::<JobData>();
+            data.write(JobData {
+                state: Mutex::new(if active {
+                    State::Running(http_cancel::scope_id())
+                } else {
+                    State::Cancelled
+                }),
+                completed: Condvar::new(),
+                ready: Notify::new(),
+            });
             let ptr = dlisp_gc_malloc(std::mem::size_of::<DlispValue>()).cast::<DlispValue>();
             ptr.write(DlispValue::new_opaque(ValueType::Task, data.cast()));
             Self(Root::new(ptr))
@@ -64,9 +78,11 @@ impl Job {
     pub fn root(&self) -> Root {
         self.0.clone()
     }
+    fn data(&self) -> &JobData {
+        unsafe { &*(*self.0.ptr()).opaque_ptr().cast::<JobData>() }
+    }
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        let data = unsafe { &*(*self.0.ptr()).opaque_ptr().cast::<Mutex<State>>() };
-        data.lock().unwrap_or_else(|e| e.into_inner())
+        self.data().state.lock().unwrap_or_else(|e| e.into_inner())
     }
     pub fn cancel(&self) -> bool {
         let mut state = self.state();
@@ -102,11 +118,38 @@ impl Job {
             State::Cancelled => Some(("cancelled", crate::dlisp_make_nil())),
         }
     }
+
+    pub async fn wait_async(&self, ms: Option<u64>) -> Result<(&'static str, Ptr), String> {
+        let start = Instant::now();
+        loop {
+            let notified = self.data().ready.notified();
+            if let Some(result) = self.poll() {
+                return Ok(result);
+            }
+            let remaining = ms.map(|ms| Duration::from_millis(ms).saturating_sub(start.elapsed()));
+            if remaining == Some(Duration::ZERO) {
+                return Ok(("timeout", crate::dlisp_make_nil()));
+            }
+            self.check_wait()?;
+            http_cancel::wait_for_change(notified, remaining).await?;
+        }
+    }
+
+    fn wait_blocking(&self, remaining: Option<Duration>) {
+        let pending = |state: &mut State| state.pending();
+        let completed = &self.data().completed;
+        // Recheck the predicate under the lock. Cancellation checks may
+        // themselves lock this job and must run outside this section.
+        match http_cancel::wait_interval(remaining) {
+            Some(duration) => drop(completed.wait_timeout_while(self.state(), duration, pending)),
+            None => drop(completed.wait_while(self.state(), pending)),
+        }
+    }
 }
 
 pub struct Worker {
     job: Job,
-    _slot: SemaphorePermit<'static>,
+    slot: Option<SemaphorePermit<'static>>,
     scope: http_cancel::JobScope,
 }
 
@@ -129,12 +172,12 @@ impl Worker {
         let scope = http_cancel::JobScope::new(job.clone(), timeout);
         Self {
             job,
-            _slot: permit,
+            slot: Some(permit),
             scope,
         }
     }
 
-    fn finish(&self, result: Result<Ptr, Ptr>) {
+    fn finish(mut self, result: Result<Ptr, Ptr>) {
         let cancelled = self.scope.cancelled();
         let mut state = self.job.state();
         *state = match result {
@@ -142,6 +185,8 @@ impl Worker {
             Ok(v) => State::Done(v as usize),
             Err(e) => State::Failed(e as usize),
         };
+        // A successful join must already be able to reuse the worker slot.
+        drop(self.slot.take());
     }
     /// # Safety
     /// The future must return live, traced runtime pointers.
@@ -157,12 +202,15 @@ impl Drop for Worker {
     fn drop(&mut self) {
         // A LocalSet or runtime can drop a queued task before it starts.
         let mut state = self.job.state();
-        if matches!(*state, State::Running(_) | State::Cancelling(_)) {
+        if state.pending() {
             *state = State::Cancelled;
+            drop(self.slot.take());
         }
         let cancelled = matches!(*state, State::Cancelled);
         drop(state);
         self.scope.finish(cancelled);
+        self.job.data().completed.notify_all();
+        self.job.data().ready.notify_waiters();
     }
 }
 
@@ -274,7 +322,7 @@ pub(crate) unsafe fn dispatch(name: &str, args: &[Ptr]) -> Ptr {
             if let Err(e) = job.check_wait() {
                 return raise_message(&e);
             }
-            std::thread::sleep(Duration::from_millis(1));
+            job.wait_blocking(ms.map(|m| Duration::from_millis(m).saturating_sub(start.elapsed())));
         }
     }
 }
