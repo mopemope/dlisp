@@ -116,17 +116,27 @@ pub fn compile_throw<M: Module>(
     list: &[Value],
 ) -> Result<IrValue, String> {
     if list.len() != 2 {
-        return Err("throw requires exactly 1 argument".to_string());
+        return throw_message(ctx, "throw requires exactly 1 argument");
     }
 
     let val = ctx.compile_expr(&list[1])?;
     ensure_open_block(ctx);
 
     let sentinel = throw_value(ctx, val);
-    if ctx.try_frames.is_empty() {
-        ensure_open_block(ctx);
-    }
+    // A throw terminates its block even inside try. Let enclosing expressions
+    // finish lowering into unreachable code, never after the catch jump.
+    ensure_open_block(ctx);
     Ok(sentinel)
+}
+
+pub(super) fn throw_message<M: Module>(
+    ctx: &mut FunctionTranslationContext<M>,
+    message: &str,
+) -> Result<IrValue, String> {
+    let value = ctx.compile_expr(&Value::String(message.into()))?;
+    throw_value(ctx, value);
+    ensure_open_block(ctx);
+    ctx.make_nil()
 }
 
 /// Raises an already evaluated value and terminates the current block.

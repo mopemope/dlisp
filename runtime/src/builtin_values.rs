@@ -175,7 +175,7 @@ static FUNCTIONS: &[(&str, Entry)] = &[
         x,
         y
     ),
-    unary!("keys", dlisp_keys),
+    fixed!("keys", crate::dlisp_keys, " requires 1 argument", x),
     variadic!("vals", crate::dlisp_vals),
     variadic!("contains?", crate::dlisp_contains),
     variadic!("dissoc", crate::dlisp_dissoc),
@@ -214,31 +214,31 @@ static FUNCTIONS: &[(&str, Entry)] = &[
     fixed!(
         "file-exists?",
         crate::io::dlisp_file_exists,
-        " requires exactly 1 argument",
+        " requires exactly 1 argument (path)",
         x
     ),
     fixed!(
         "is-dir?",
         crate::io::dlisp_is_dir,
-        " requires exactly 1 argument",
+        " requires exactly 1 argument (path)",
         x
     ),
     fixed!(
         "is-file?",
         crate::io::dlisp_is_file,
-        " requires exactly 1 argument",
+        " requires exactly 1 argument (path)",
         x
     ),
     fixed!(
         "list-dir",
         crate::io::dlisp_list_dir,
-        " requires exactly 1 argument",
+        " requires exactly 1 argument (path)",
         x
     ),
     fixed!(
         "delete-file",
         crate::io::dlisp_delete_file,
-        " requires exactly 1 argument",
+        " requires exactly 1 argument (path)",
         x
     ),
     fixed!("cwd", crate::sys::dlisp_cwd, " requires no arguments"),
@@ -250,14 +250,14 @@ static FUNCTIONS: &[(&str, Entry)] = &[
     fixed!(
         "string-split",
         crate::dlisp_string_split,
-        " requires exactly 2 arguments",
+        " requires exactly 2 arguments (string separator)",
         x,
         y
     ),
     fixed!(
         "string-replace",
         crate::dlisp_string_replace,
-        " requires exactly 3 arguments",
+        " requires exactly 3 arguments (string from to)",
         x,
         y,
         z
@@ -297,7 +297,7 @@ static FUNCTIONS: &[(&str, Entry)] = &[
     fixed!(
         "char-at",
         crate::dlisp_char_at,
-        " requires exactly 2 arguments",
+        " requires exactly 2 arguments (string index)",
         x,
         y
     ),
@@ -313,8 +313,8 @@ static FUNCTIONS: &[(&str, Entry)] = &[
     unary!("atom?", dlisp_atom_p),
     custom!("sleep"),
     custom!("print"),
-    custom!("car"),
-    custom!("cdr"),
+    unary!("car", dlisp_car),
+    unary!("cdr", dlisp_cdr),
     custom!("not"),
     custom!("/"),
     custom!("conj"),
@@ -329,7 +329,7 @@ static FUNCTIONS: &[(&str, Entry)] = &[
     custom!("butlast"),
     custom!("take"),
     custom!("drop"),
-    custom!("type-of"),
+    unary!("type-of", dlisp_type_of),
     fixed!(
         "setenv",
         crate::sys::dlisp_setenv,

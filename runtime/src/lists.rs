@@ -7,6 +7,11 @@ use crate::value::{DlispValue, ValueType};
 /// The caller must ensure that `list` points to a valid `DlispValue` struct.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_car(list: *mut DlispValue) -> *mut DlispValue {
+    if unsafe { list.as_ref() }
+        .is_some_and(|v| !matches!(v.type_, ValueType::Nil | ValueType::List))
+    {
+        return crate::errors::raise_message("car requires a list argument");
+    }
     unsafe { list_cell(list).map_or_else(crate::constructors::nil_value, |(car, _)| car) }
 }
 
@@ -15,7 +20,31 @@ pub unsafe extern "C" fn dlisp_car(list: *mut DlispValue) -> *mut DlispValue {
 /// The caller must ensure that `list` points to a valid `DlispValue` struct.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_cdr(list: *mut DlispValue) -> *mut DlispValue {
+    if unsafe { list.as_ref() }
+        .is_some_and(|v| !matches!(v.type_, ValueType::Nil | ValueType::List))
+    {
+        return crate::errors::raise_message("cdr requires a list argument");
+    }
     unsafe { list_cell(list).map_or_else(crate::constructors::nil_value, |(_, cdr)| cdr) }
+}
+
+/// Destructuring requires a list, even for a pattern containing only
+/// `&rest`. Normalize an empty list to an exhausted tail after validation.
+///
+/// # Safety
+/// `value` must be null or point to a live runtime value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlisp_require_binding_list(value: *mut DlispValue) -> *mut DlispValue {
+    match unsafe { value.as_ref() } {
+        Some(v) if v.type_ == ValueType::List => {
+            if unsafe { v.payload.list_val.is_null() } {
+                dlisp_make_nil()
+            } else {
+                value
+            }
+        }
+        _ => crate::errors::raise_message("destructuring bind expects a list value"),
+    }
 }
 
 // --- Compiled list helpers (used by JIT/AOT codegen) ---

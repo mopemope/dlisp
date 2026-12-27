@@ -76,6 +76,9 @@ pub unsafe extern "C" fn dlisp_list_dir(val: *mut DlispValue) -> *mut DlispValue
         Err(error) => return error,
     };
     let files = native_try!(list_dir(path));
+    if files.is_empty() {
+        return crate::dlisp_make_empty_list();
+    }
     let mut list = dlisp_make_nil();
     let mut ticks = NativeLoop::default();
     for file in files.into_iter().rev() {

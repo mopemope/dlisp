@@ -264,13 +264,18 @@ fn integer(value: Ptr) -> Option<i64> {
     }
 }
 
-fn channel_error(name: &str, value: Ptr) -> String {
+fn handle_error(name: &str, value: Ptr) -> String {
     let actual = match unsafe { value.as_ref() }.map(|v| v.type_) {
-        Some(ValueType::List) => "list".to_string(),
+        Some(ValueType::Bool) => "boolean".to_string(),
         Some(ValueType::Error | ValueType::Closure) => "value".to_string(),
         _ => unsafe { crate::print::format_lisp_value(crate::dlisp_type_of(value)) },
     };
-    format!("{name} requires a channel as argument 1, got {actual}")
+    let kind = if matches!(name, "reset!" | "deref") {
+        "an atom"
+    } else {
+        "a channel"
+    };
+    format!("{name} requires {kind} as argument 1, got {actual}")
 }
 
 fn expired(deadline: Option<Instant>) -> bool {
@@ -405,7 +410,7 @@ pub unsafe fn poll_channel_op(
     let result = if name == "select" {
         select_once(first, wait, deadline)?
     } else {
-        let data = chan_data(first).ok_or_else(|| channel_error(name, first))?;
+        let data = chan_data(first).ok_or_else(|| handle_error(name, first))?;
         match name {
             "chan-count" => {
                 let count = data.state.lock().unwrap_or_else(|p| p.into_inner()).count;
@@ -523,7 +528,7 @@ pub unsafe fn channel_op(name: &str, args: &[Ptr]) -> Ptr {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_chan_try_recv(chan: *mut DlispValue) -> *mut DlispValue {
     if !chan.is_null() && chan_data(chan).is_none() {
-        return crate::errors::raise_message(&channel_error("try-recv", chan));
+        return crate::errors::raise_message(&handle_error("try-recv", chan));
     }
     unsafe { dlisp_chan_poll(chan, 0, std::ptr::null_mut()) }
 }
@@ -535,7 +540,7 @@ pub unsafe extern "C" fn dlisp_chan_try_recv(chan: *mut DlispValue) -> *mut Dlis
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_chan_recv(chan: *mut DlispValue) -> *mut DlispValue {
     if !chan.is_null() && chan_data(chan).is_none() {
-        return crate::errors::raise_message(&channel_error("recv", chan));
+        return crate::errors::raise_message(&handle_error("recv", chan));
     }
     if let Some(request) = crate::http_cancel::current() {
         loop {
@@ -680,7 +685,7 @@ fn pop_locked(state: &mut ChanState) -> *mut DlispValue {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_chan_close(chan: *mut DlispValue) -> *mut DlispValue {
     if !chan.is_null() && chan_data(chan).is_none() {
-        return crate::errors::raise_message(&channel_error("close", chan));
+        return crate::errors::raise_message(&handle_error("close", chan));
     }
     let Some(data) = chan_data(chan) else {
         return dlisp_make_nil();
@@ -720,11 +725,14 @@ fn new_cell(kind: ValueType, val: *mut DlispValue) -> *mut DlispValue {
 }
 
 /// # Safety
-/// `atom` must be an atom `DlispValue` (or null, which yields nil).
+/// `atom` must be null (which yields nil) or point to a live runtime value.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_atom_deref(atom: *mut DlispValue) -> *mut DlispValue {
-    let Some(data) = atom_data(atom) else {
+    if atom.is_null() {
         return dlisp_make_nil();
+    }
+    let Some(data) = atom_data(atom) else {
+        return crate::errors::raise_message(&handle_error("deref", atom));
     };
     let value = match data.value.lock() {
         Ok(guard) => guard,
@@ -734,15 +742,18 @@ pub unsafe extern "C" fn dlisp_atom_deref(atom: *mut DlispValue) -> *mut DlispVa
 }
 
 /// # Safety
-/// `atom` must be an atom `DlispValue` (or null, which yields nil).
+/// `atom` must be null (which yields nil) or point to a live runtime value.
 /// Returns the stored value (`val`) on success.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_atom_reset(
     atom: *mut DlispValue,
     val: *mut DlispValue,
 ) -> *mut DlispValue {
-    let Some(data) = atom_data(atom) else {
+    if atom.is_null() {
         return dlisp_make_nil();
+    }
+    let Some(data) = atom_data(atom) else {
+        return crate::errors::raise_message(&handle_error("reset!", atom));
     };
     if unsafe { (*atom).type_ } == ValueType::Ref {
         return crate::errors::raise_message("reset! requires an atom as argument 1, got ref");
@@ -998,6 +1009,9 @@ mod tests {
         unsafe {
             crate::gc::dlisp_gc_init();
             let a = dlisp_atom_new(dlisp_make_int(7));
+            let null = std::ptr::null_mut();
+            assert_eq!((*dlisp_atom_deref(null)).type_, ValueType::Nil);
+            assert_eq!((*dlisp_atom_reset(null, a)).type_, ValueType::Nil);
             assert_eq!((*a).type_, ValueType::Atom);
             let cur = dlisp_atom_deref(a);
             assert_eq!((*cur).payload.int_val, 7);

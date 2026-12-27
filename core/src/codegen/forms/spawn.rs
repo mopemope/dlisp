@@ -8,12 +8,7 @@ pub fn compile_spawn<M: Module>(
     list: &[Value],
 ) -> Result<IrValue, String> {
     if list.len() < 2 {
-        let message = ctx.compile_expr(&Value::String(
-            "spawn requires a function or function call".into(),
-        ))?;
-        super::try_catch::throw_value(ctx, message);
-        super::control::ensure_open_block(ctx);
-        return ctx.make_nil();
+        return super::try_catch::throw_message(ctx, "spawn requires a function or function call");
     }
 
     let closure_ptr = if list.len() == 2 {

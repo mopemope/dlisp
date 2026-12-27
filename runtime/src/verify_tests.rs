@@ -39,6 +39,24 @@ mod tests {
         crate::dlisp_throw(crate::dlisp_make_int(1))
     }
 
+    #[test]
+    fn binding_list_checks_before_normalizing_the_tail() {
+        dlisp_gc_init();
+        unsafe {
+            let check = crate::dlisp_require_binding_list;
+            for invalid in [std::ptr::null_mut(), dlisp_make_nil(), dlisp_make_int(1)] {
+                assert_eq!(check(invalid), crate::dlisp_throw_sentinel());
+                assert_eq!((*crate::dlisp_take_thrown()).type_, ValueType::String);
+            }
+            assert_eq!(
+                (*check(crate::dlisp_make_empty_list())).type_,
+                ValueType::Nil
+            );
+            let list = dlisp_make_cons(dlisp_make_int(1), dlisp_make_nil());
+            assert_eq!(check(list), list);
+        }
+    }
+
     fn unbox_bool(p: *mut DlispValue) -> bool {
         unsafe {
             assert!(!p.is_null());
