@@ -16,6 +16,7 @@ struct Uses {
     streams_records: bool,
     lambda_needs_scope: bool,
     may_save_callback: bool,
+    spawns: bool,
 }
 
 pub(crate) struct Symbols {
@@ -23,6 +24,7 @@ pub(crate) struct Symbols {
     pub streams_records: bool,
     pub lambda_needs_scope: bool,
     pub may_save_callback: bool,
+    pub spawns: bool,
     pub writes_free_variable: bool,
 }
 
@@ -43,6 +45,7 @@ pub(crate) fn symbols(body: &[Value], args: &[String]) -> Symbols {
         streams_records: uses.streams_records,
         lambda_needs_scope: uses.lambda_needs_scope,
         may_save_callback: uses.may_save_callback,
+        spawns: uses.spawns,
         writes_free_variable,
     }
 }
@@ -140,6 +143,7 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
         visit_body(list, bound, in_lambda, uses);
         return;
     };
+    uses.spawns |= op == "spawn";
     uses.may_save_callback |= matches!(op.as_str(), "lambda" | "spawn" | "throw" | "defvar");
     match (op.as_str(), args) {
         ("quote", _) => {}

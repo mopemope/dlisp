@@ -16,6 +16,12 @@ impl ClosureReturnRegistry {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub(crate) fn stores_closure(&self, code: usize) -> bool {
+        self.lock()
+            .get(&code)
+            .is_some_and(|result| result.stored.contains(&Source::Closure))
+    }
+
     pub(crate) fn returns_closure(&self, code: usize) -> bool {
         // Both the normal result and an escaping throw cross the value bridge.
         self.lock().get(&code).is_some_and(|result| {
@@ -127,6 +133,8 @@ struct ClosureReturn {
     // Later records may store or invoke a previously returned closure.
     // This effect survives discarding the result and catching all throws.
     stream_accumulators: Sources,
+    // A mutable runtime handle outlives the argument/result bridge.
+    stored: Sources,
     // Calling a returned function is distinct from calling its factory.
     returned_callback_thrown: Sources,
 }
@@ -162,6 +170,7 @@ fn merge_writes(into: &mut CapturedWrites, other: CapturedWrites) -> bool {
 struct ClosureInfo {
     // A known convert-records alias cannot return its callbacks.
     conversion: bool,
+    stores_argument: bool,
     value: Sources,
     callback_result: Sources,
     callback_thrown: Sources,
@@ -186,6 +195,7 @@ impl ClosureInfo {
     fn callable(signature: Option<ClosureReturn>) -> Self {
         Self {
             conversion: false,
+            stores_argument: false,
             writes: HashMap::new(),
             returned_writes: HashMap::new(),
             value: Sources::from([Source::Closure]),
@@ -202,6 +212,8 @@ impl ClosureInfo {
     }
 
     fn join(&mut self, other: Self) -> bool {
+        let gained_store = !self.stores_argument && other.stores_argument;
+        self.stores_argument |= other.stores_argument;
         let lost_conversion = self.conversion && !other.conversion;
         self.conversion &= other.conversion;
         let previous = self.value.len() + self.callback_result.len() + self.callback_thrown.len();
@@ -214,7 +226,8 @@ impl ClosureInfo {
         if signature_changed {
             self.signature = None;
         }
-        lost_conversion
+        gained_store
+            || lost_conversion
             || signature_changed
             || writes_changed
             || returned_changed
@@ -234,6 +247,8 @@ struct Analysis<'a> {
     writes: CapturedWrites,
     thrown: Sources,
     stream_accumulators: Sources,
+    // A mutable runtime handle outlives the argument/result bridge.
+    stored: Sources,
     recur: Option<Vec<ClosureInfo>>,
     // Possible callback values selected by a compound expression.
     candidates: Option<ClosureInfo>,
@@ -275,6 +290,7 @@ impl Analysis<'_> {
         let outer_candidates = self.candidates.take();
         let outer_recur = self.recur.take();
         let outer_thrown = std::mem::take(&mut self.thrown);
+        let outer_stored = std::mem::take(&mut self.stored);
         let outer_streams = std::mem::take(&mut self.stream_accumulators);
         let result = self.binding_body(body, &mut bindings);
         let stream_accumulators = std::mem::replace(&mut self.stream_accumulators, outer_streams);
@@ -287,6 +303,7 @@ impl Analysis<'_> {
             sources: result.value,
             thrown,
             stream_accumulators,
+            stored: std::mem::replace(&mut self.stored, outer_stored),
             returned_callback_thrown: result.callback_thrown,
         };
         let mut returned = result.writes;
@@ -322,6 +339,7 @@ impl Analysis<'_> {
                         {
                             ClosureInfo {
                                 conversion: name == "convert-records",
+                                stores_argument: crate::jit::retains_callback(name),
                                 ..ClosureInfo::default()
                             }
                         }
@@ -441,6 +459,8 @@ impl Analysis<'_> {
                 // Keep lexical effects even when the eventual call is indirect.
                 self.stream_accumulators
                     .extend(signature.captured_sources(&signature.stream_accumulators));
+                self.stored
+                    .extend(signature.captured_sources(&signature.stored));
                 let mut info = ClosureInfo::callable(Some(signature));
                 info.returned_writes = returned;
                 info.writes = std::mem::replace(&mut self.writes, outer_writes);
@@ -562,6 +582,8 @@ impl Analysis<'_> {
     }
 
     fn call(&mut self, signature: &ClosureReturn, args: &[ClosureInfo]) -> Sources {
+        self.stored
+            .extend(Self::resolve(signature, &signature.stored, args));
         self.stream_accumulators.extend(Self::resolve(
             signature,
             &signature.stream_accumulators,
@@ -724,6 +746,10 @@ impl Analysis<'_> {
         bindings: &mut Bindings<'a>,
     ) -> Sources {
         let arguments = self.arguments(args, bindings);
+        if binding.stores_argument {
+            self.stored
+                .extend(arguments.iter().flat_map(|arg| &arg.value));
+        }
         if binding.conversion {
             self.conversion_effects(&arguments, bindings);
             return Sources::new();
@@ -951,6 +977,14 @@ impl Analysis<'_> {
                         self.thrown.extend(thrown);
                         Sources::new()
                     }
+                    name if signature.is_none() && crate::jit::retains_callback(name) => {
+                        let inputs = self.arguments(args, bindings);
+                        let index = usize::from(!matches!(name, "atom" | "ref"));
+                        if let Some(stored) = inputs.get(index) {
+                            self.stored.extend(&stored.value);
+                        }
+                        Sources::new()
+                    }
                     // sort retains elements and unary min/max return their input unchanged.
                     "sort" | "min" | "max" | "list" | "cons" | "car" | "first" | "cdr" | "rest"
                     | "nth" | "get" | "zip" | "append" | "conj" | "reverse" | "last"
@@ -1007,6 +1041,9 @@ impl Analysis<'_> {
                             return Sources::new();
                         }
                         let callback = inputs.remove(index);
+                        if callback.stores_argument {
+                            self.stored.extend(inputs.iter().flat_map(|arg| &arg.value));
+                        }
                         // File records and generated indices contain no closures.
                         // Only the reducer also receives the initial Lisp value.
                         match stream {
@@ -1137,6 +1174,7 @@ pub(super) fn record<'a>(
                 writes: HashMap::new(),
                 thrown: Sources::new(),
                 stream_accumulators: Sources::new(),
+                stored: Sources::new(),
                 recur: None,
                 candidates: None,
             };

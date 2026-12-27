@@ -75,12 +75,14 @@
 
 ;; Each named entry is [options function arg ...]. Stop siblings on a setup
 ;; failure, but an individual child's runtime failure stays isolated.
+;; Explicit callback bodies let the JIT see that task operations cannot
+;; throw the input group back to the caller.
 (defun supervisor-stop (group)
-  (for-each cancel (vals group))
-  (map-vals join group))
+  (for-each (lambda (job) (cancel job)) (vals group))
+  (map-vals (lambda (job) (join job)) group))
 
 (defun supervisor-status (group)
-  (map-vals task-status group))
+  (map-vals (lambda (job) (task-status job)) group))
 
 (defun supervisor-start (specs)
   (unless (and (map? specs) (not (empty? specs))) (throw "expected named child specifications"))
@@ -92,18 +94,20 @@
           (throw "expected [options function args...]"))
         (supervisor-settings (assoc (nth spec 0) :name name) (nth spec 1))))
     (keys specs))
-  (let ((group (atom {})))
+  ;; The synchronous callback shares a local binding with the cleanup
+  ;; handler. No task reads or updates the group while it is being built.
+  (let ((group {}))
     (try
       (progn
         (for-each
           (lambda (name)
-            (let ((spec (get specs name)))
-              (let ((job (apply supervise (assoc (nth spec 0) :name name) (drop 1 spec))))
-                (reset! group (assoc (deref group) name job)))))
+            (let* ((spec (get specs name))
+                   (job (apply supervise (assoc (nth spec 0) :name name) (drop 1 spec))))
+              (setq group (assoc group name job))))
           (keys specs))
-        (deref group))
+        group)
       (catch e
-        (supervisor-stop (deref group))
+        (supervisor-stop group)
         (throw (error-value e))))))
 
 ;; Callers opt in to retrying a particular error. Never replay a write merely

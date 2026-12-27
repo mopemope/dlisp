@@ -74,8 +74,11 @@ pub fn compile_lambda<M: Module>(
 
     // 3. Populate Environment
     let mut captures = HashMap::new();
+    let mut immutable = true;
     for (i, var_name) in free_vars.iter().enumerate() {
         let (value, shared) = ctx.capture_variable(var_name)?;
+        // A linked function is a late lookup, not an immutable local.
+        immutable &= !shared && ctx.is_variable_bound(var_name);
         let offset = (i * ptr_size) as i32;
         ctx.builder
             .ins()
@@ -88,6 +91,7 @@ pub fn compile_lambda<M: Module>(
     let mut inner_ctx = cranelift::codegen::Context::new();
     let mut builder_context = FunctionBuilderContext::new();
     let int = ctx.ptr_type;
+    let nested;
 
     // Signature: (env, args...)
     inner_ctx.func.signature.params.push(AbiParam::new(int));
@@ -144,6 +148,7 @@ pub fn compile_lambda<M: Module>(
             for expr in body {
                 result_val = trans_ctx.compile_expr(expr)?;
             }
+            nested = trans_ctx.closure_forms;
         }
 
         builder.ins().return_(&[result_val]);
@@ -162,11 +167,15 @@ pub fn compile_lambda<M: Module>(
     let key_form = ctx
         .closure_forms
         .iter()
-        .find_map(|(form, id)| (form == list).then_some(*id))
-        .unwrap_or_else(|| {
-            let id = LAMBDA_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
-            ctx.closure_forms.push((list.to_vec(), id));
-            id
+        .find_map(|f| (f.form == list).then_some(f.key))
+        .unwrap_or_else(|| LAMBDA_COUNTER.fetch_add(1, Ordering::Relaxed) + 1);
+    ctx.closure_forms
+        .push(crate::codegen::context::ClosureForm {
+            form: list.to_vec(),
+            key: key_form,
+            entry: id,
+            captures: immutable.then_some(free_vars),
+            nested,
         });
     let key_form = ctx.builder.ins().iconst(types::I64, key_form as i64);
     let key_scope = ctx.closure_scope_id();

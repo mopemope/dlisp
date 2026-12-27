@@ -31,7 +31,7 @@ impl Fallback {
             Self::LocalReceive => "blocking recv with local tasks",
             Self::MutableCallback => "mutable callback source with local tasks",
             Self::LocalTasks => "blocking script I/O with local tasks",
-            Self::ClosureStorage => "possible closure storage in global binding",
+            Self::ClosureStorage => "possible closure storage in a global or runtime handle",
             Self::ClosureReturn => "closure-bearing return",
             Self::ChangedFunctions => "changed function bindings",
             Self::ChangedGlobals => "changed global bindings",

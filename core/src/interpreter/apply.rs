@@ -5,7 +5,7 @@ use crate::environment::Environment;
 use crate::eval_failure::EvalFailure;
 use crate::interpreter::Interpreter;
 use crate::interpreter::explanation::Fallback;
-use crate::jit_runner::{JitCall, invoke_with_adapters, runtime_to_value};
+use crate::jit_runner::{JitCall, decode_global, invoke_with_adapters};
 use crate::parser::SourceSpan;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -22,12 +22,13 @@ pub async fn apply(
 pub(super) fn finish_call(
     interpreter: &mut Interpreter,
     call: JitCall,
+    env: &RefCell<Environment>,
 ) -> Result<Value, EvalFailure> {
     match call {
         JitCall::Returned(value) => Ok(value),
         JitCall::Threw => {
             let value = dlisp_runtime::errors::dlisp_take_thrown();
-            interpreter.last_error = unsafe { runtime_to_value(value) };
+            interpreter.last_error = unsafe { decode_global(value, &env.borrow()) };
             Err(EvalFailure::Message("DLISP_THROW".to_string()))
         }
         JitCall::NotExecuted => Err("compiled closure received an unsupported argument"
@@ -35,6 +36,64 @@ pub(super) fn finish_call(
             .into()),
         JitCall::UnsupportedReturn => Err("JIT returned an unsupported value".to_string().into()),
     }
+}
+
+async fn try_relinked(
+    interpreter: &mut Interpreter,
+    function: &Value,
+    args: &[Value],
+    env: &RefCell<Environment>,
+) -> Result<JitCall, EvalFailure> {
+    if interpreter.has_other_local_tasks()
+        || dlisp_runtime::http_cancel::in_job()
+        || !args.iter().all(|v| {
+            matches!(
+                v,
+                Value::Integer(_)
+                    | Value::Float(_)
+                    | Value::String(_)
+                    | Value::Keyword(_)
+                    | Value::Bool(_)
+                    | Value::Nil
+            )
+        })
+    {
+        return Ok(JitCall::NotExecuted);
+    }
+    // Bound specialization work, including cyclic or recursive definitions.
+    let Some(f) = interpreter.relink(function, &mut 16) else {
+        return Ok(JitCall::NotExecuted);
+    };
+    Ok(crate::jit_runner::invoke_closure(None, &f, args.to_vec(), env, false).await?)
+}
+
+// Keep closure recovery out of the recursive evaluator's stack frame.
+async fn apply_compiled(
+    interpreter: &mut Interpreter,
+    f: crate::ast::CompiledClosure,
+    args: Vec<Value>,
+    env: &mut Rc<RefCell<Environment>>,
+) -> Result<Value, EvalFailure> {
+    let concurrent = interpreter.has_other_local_tasks() || dlisp_runtime::http_cancel::in_job();
+    if let Some(guard) = &f.1 {
+        if !concurrent && guard.valid(&f, &interpreter.jit) {
+            let call =
+                crate::jit_runner::invoke_closure(Some(interpreter), &f, args.clone(), env, false)
+                    .await?;
+            if !matches!(call, JitCall::NotExecuted) {
+                return finish_call(interpreter, call, env);
+            }
+        }
+        let original = guard.recover(&f)?;
+        let call = try_relinked(interpreter, &original, &args, env).await?;
+        if !matches!(call, JitCall::NotExecuted) {
+            return finish_call(interpreter, call, env);
+        }
+        return Box::pin(apply(interpreter, original, args, env)).await;
+    }
+    let call =
+        crate::jit_runner::invoke_closure(Some(interpreter), &f, args, env, concurrent).await?;
+    finish_call(interpreter, call, env)
 }
 
 pub(super) async fn apply_with_source(
@@ -45,14 +104,7 @@ pub(super) async fn apply_with_source(
     source: Option<Rc<[SourceSpan]>>,
 ) -> Result<Value, EvalFailure> {
     match func {
-        Value::Compiled(f) => {
-            let concurrent =
-                interpreter.has_other_local_tasks() || dlisp_runtime::http_cancel::in_job();
-            let call =
-                crate::jit_runner::invoke_closure(Some(interpreter), &f, args, env, concurrent)
-                    .await?;
-            finish_call(interpreter, call)
-        }
+        Value::Compiled(f) => apply_compiled(interpreter, f, args, env).await,
         // NativeFunc receives only the arguments. Dispatch callbacks here,
         // by the resolved value, so aliases, shadowing and apply all work.
         Value::NativeFunc(_)
@@ -119,15 +171,30 @@ pub(super) async fn apply_with_source(
                     && !interpreter.jit.bridges_closures(code_ptr, &args)
                 {
                     Some(Fallback::ClosureReturn)
-                } else if let Some(reason) = interpreter
-                    .jit
-                    .binding_fallback(code_ptr, &captured_env.as_ref().unwrap_or(env).borrow())
-                {
+                } else if let Some(reason) = {
+                    let bindings = captured_env.as_ref().unwrap_or(env).borrow();
+                    interpreter.jit.binding_fallback(code_ptr, &bindings)
+                } {
+                    let scope = captured_env.as_ref().unwrap_or(env);
+                    let original = scope.borrow().live.original(code_ptr);
+                    if matches!(
+                        reason,
+                        Fallback::ChangedBindings | Fallback::ChangedFunctions
+                    ) && let Some(original) = original
+                    {
+                        let call = try_relinked(interpreter, &original, &args, scope).await?;
+                        if !matches!(call, JitCall::NotExecuted) {
+                            return finish_call(interpreter, call, env);
+                        }
+                    }
                     Some(reason)
                 } else {
                     let scope = captured_env.as_ref().unwrap_or(env);
-                    let adapt = scope.borrow().has_loaded_module("core")
-                        || interpreter.jit.accepts_temporary_callbacks(code_ptr);
+                    let adapt = scope.borrow().has_loaded_module("clojure")
+                        || (scope.borrow().has_loaded_module("core")
+                            && interpreter.jit.accepts_core_callbacks(code_ptr))
+                        || interpreter.jit.accepts_temporary_callbacks(code_ptr)
+                        || interpreter.jit.live(code_ptr);
                     // Beyond the fixed Rust ABI use the generated list adapter.
                     // It packs &rest and propagates throws like any compiled call.
                     let call = if param_names.len() + usize::from(rest_param.is_some())
@@ -160,7 +227,7 @@ pub(super) async fn apply_with_source(
                     };
                     match call {
                         JitCall::NotExecuted => Some(Fallback::UnsupportedCall),
-                        executed => return finish_call(interpreter, executed),
+                        executed => return finish_call(interpreter, executed, scope),
                     }
                 };
                 if let (Some(explanation), Some(reason)) =

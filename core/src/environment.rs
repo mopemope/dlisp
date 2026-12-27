@@ -8,6 +8,7 @@ use std::rc::Rc;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Environment {
     pub parent: Option<Rc<RefCell<Environment>>>,
+    pub(crate) live: crate::jit::LiveBindings,
     pub(crate) globals: HashMap<String, crate::jit::Global>,
     pub values: HashMap<String, Value>,
     pub(crate) imports: crate::forms::modules::Imports,
@@ -26,6 +27,7 @@ impl Environment {
     pub fn new(parent: Option<Rc<RefCell<Environment>>>) -> Self {
         Environment {
             parent,
+            live: Default::default(),
             globals: HashMap::new(),
             values: HashMap::new(),
             imports: Default::default(),
@@ -84,10 +86,14 @@ impl Environment {
     }
 
     pub(crate) fn function_by_code(&self, code: usize) -> Option<Value> {
-        self.values
-            .values()
-            .find(|v| matches!(v,Value::UserFunc {jit_code:Some(ptr),..} if *ptr==code))
-            .cloned()
+        self.live
+            .original(code)
+            .or_else(|| {
+                self.values
+                    .values()
+                    .find(|v| matches!(v,Value::UserFunc {jit_code:Some(ptr),..} if *ptr==code))
+                    .cloned()
+            })
             .or_else(|| self.parent.as_ref()?.borrow().function_by_code(code))
     }
 

@@ -46,6 +46,7 @@ pub(crate) struct LocalSession {
 /// applied as a function (builtin `NativeFunc` or closure).
 pub struct Interpreter {
     pub jit: JIT,
+    pub(crate) relinks: std::collections::HashMap<Value, usize>,
     pub(crate) factories: std::collections::HashMap<Value, (String, usize)>,
     pub forms: FormRegistry,
     pub last_error: Option<Value>,
@@ -77,6 +78,7 @@ impl Interpreter {
                 local_session.script_io.clone(),
                 local_session.closure_returns.clone(),
             ),
+            relinks: Default::default(),
             factories: Default::default(),
             forms: standard_registry(),
             last_error: None,
@@ -227,7 +229,7 @@ impl Interpreter {
             && env.borrow().has_loaded_module("clojure")
             && let Some(call) = self.expression(&expanded, &env.borrow())
         {
-            return apply::finish_call(self, call);
+            return apply::finish_call(self, call, env);
         }
 
         match expanded {

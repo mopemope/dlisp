@@ -530,7 +530,7 @@ pub(super) fn retry_pending_jit_functions(
         groups.push((links, group));
     }
     for (_, group) in groups {
-        compile_pending_group(jit, explanation, env, &group);
+        compile_pending_group(jit, explanation, env, group);
     }
 }
 
@@ -538,18 +538,25 @@ fn compile_pending_group(
     jit: &mut JIT,
     explanation: Option<(&JitExplanation, &FormRegistry)>,
     env: &mut Rc<RefCell<Environment>>,
-    defs: &[crate::ast::FuncDef],
+    mut defs: Vec<crate::ast::FuncDef>,
 ) {
-    for (name, args, rest_param, _) in defs {
+    let mut aliases = std::collections::HashMap::new();
+    for (name, args, rest_param, _) in &mut defs {
         env.borrow_mut().pending_jit.remove(name);
+        if jit.declared_slot(name) {
+            let original = std::mem::replace(name, jit.fresh_name());
+            aliases.insert(name.clone(), original);
+        }
         jit.register_signature(name, args, rest_param.clone());
     }
 
-    let compiled = match jit.compile_batch_with_rest(defs) {
+    let mut layouts = Vec::new();
+    let entries = match jit.compile_pending(&defs, &mut layouts) {
         Ok(compiled) => compiled,
         Err(error) => {
             if let Some((explanation, _)) = explanation {
-                for (name, _, _, _) in defs {
+                for (name, _, _, _) in &defs {
+                    let name = aliases.get(name).unwrap_or(name);
                     let failure = if defs.len() == 1 {
                         Compilation::Failed(error.clone())
                     } else {
@@ -563,11 +570,26 @@ fn compile_pending_group(
     };
     // Retrying compilation does not rebind the function. Preserve the
     // captured environment and any source spans recorded for this binding.
-    for (name, code_ptr) in &compiled {
-        let mut bindings = env.borrow_mut();
-        if let Some(Value::UserFunc { jit_code, .. }) = bindings.values.get_mut(name) {
-            *jit_code = Some(*code_ptr as usize);
+    let mut compiled = Vec::with_capacity(entries.len());
+    for ((mut name, code_ptr), forms) in entries.into_iter().zip(layouts) {
+        if let Some(original) = aliases.remove(&name) {
+            if let Err(error) =
+                jit.publish_function(&original, &name, code_ptr as usize, &mut env.borrow_mut())
+            {
+                if let Some((explanation, _)) = explanation {
+                    explanation.record(env, &original, Compilation::Failed(error));
+                }
+                continue;
+            }
+            name = original;
         }
+        let mut bindings = env.borrow_mut();
+        if let Some(Value::UserFunc { jit_code, .. }) = bindings.values.get_mut(&name) {
+            *jit_code = Some(code_ptr as usize);
+        }
+        drop(bindings);
+        jit.bind_definition(&name, code_ptr as usize, env, forms);
+        compiled.push((name, code_ptr));
     }
     closure_returns::record(
         &jit.closure_returns,
@@ -644,7 +666,13 @@ pub(crate) fn defun_with_explanation(
     }
     let body = args[2..].to_vec();
 
-    jit.register_signature(&func_name, &arg_names, rest_param.clone());
+    // On first redefinition, preserve the original entry and its ABI.
+    // Future callers (including recursion) can load the new target from
+    // the slot, while direct callers compiled earlier recheck their links.
+    jit.prepare_redefinition(&func_name, &mut env.borrow_mut())?;
+    if !jit.declared_slot(&func_name) {
+        jit.register_signature(&func_name, &arg_names, rest_param.clone());
+    }
 
     let mut locals = arg_names.clone();
     locals.extend(rest_param.iter().cloned());
@@ -679,14 +707,16 @@ pub(crate) fn defun_with_explanation(
                 | GateFailure::UncompiledDependency(_)
         )
     );
+    let mut layout = Vec::new();
     let (jit_code, compilation) = if let Some(failure) = failure {
         (
             None,
             explanation.map(|_| Compilation::Blocked(failure.to_string())),
         )
     } else {
-        match jit.compile_with_rest(&symbol, &arg_names, rest_param.clone(), &compiled_body) {
-            Ok(code) => {
+        match jit.compile_definition(&symbol, &arg_names, rest_param.clone(), &compiled_body) {
+            Ok((code, forms)) => {
+                layout = forms;
                 let code = code as usize;
                 (
                     Some(code),
@@ -712,6 +742,7 @@ pub(crate) fn defun_with_explanation(
         env.borrow_mut().pending_jit.insert(func_name.clone());
     }
     if let Some(code) = jit_code {
+        jit.bind_definition(&func_name, code, env, layout);
         if env.borrow().has_loaded_module("clojure") || jit.declared_slot(&func_name) {
             jit.publish_function(&func_name, &symbol, code, &mut env.borrow_mut())?;
         }

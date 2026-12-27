@@ -4,13 +4,21 @@ use cranelift::codegen::ir::StackSlot;
 use cranelift::prelude::{Value as IrValue, *};
 use cranelift_module::{DataId, FuncId, Linkage, Module};
 use std::collections::HashMap;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::sync::atomic::Ordering;
 
 pub struct Builtins {
     pub funcs: crate::codegen::builtins::BuiltinDefinitions,
     pub printf_fmt: IrValue,
+}
+
+// The Map key identifies equal syntax in the same lexical scope. The
+// actual entry identifies the capture layout, which can vary by binding.
+pub struct ClosureForm {
+    pub(crate) form: Vec<Value>,
+    pub(crate) key: usize,
+    pub(crate) entry: FuncId,
+    pub(crate) captures: Option<Vec<String>>,
+    pub(crate) nested: Vec<ClosureForm>,
 }
 
 pub struct FunctionTranslationContext<'a, 'func, M: Module> {
@@ -19,7 +27,7 @@ pub struct FunctionTranslationContext<'a, 'func, M: Module> {
     pub builtins: &'a Builtins,
     pub scopes: Vec<HashMap<String, LocalVariable>>,
     pub closure_scope_ids: Vec<Variable>,
-    pub closure_forms: Vec<(Vec<Value>, usize)>,
+    pub closure_forms: Vec<ClosureForm>,
     // Stack of enclosing `(loop ...)` frames for `recur` lowering.
     pub loop_frames: Vec<LoopFrame>,
     // Stack of enclosing `(try ...)` catch blocks for `throw` lowering.
@@ -234,20 +242,14 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             Value::Nil => self.make_nil(),
             Value::Symbol(s) => self.resolve_variable(s),
             Value::Keyword(s) => {
-                let mut hasher = DefaultHasher::new();
-                s.hash(&mut hasher);
-                let hash = hasher.finish();
-
                 let mut data_ctx = cranelift_module::DataDescription::new();
                 let mut bytes = s.clone().into_bytes();
                 bytes.push(0); // Null terminator
                 data_ctx.define(bytes.into_boxed_slice());
 
-                let ptr_addr = s.as_ptr() as usize;
-                let unique_name = format!("key_{}_{}", hash, ptr_addr);
                 let data_id = self
                     .module
-                    .declare_data(&unique_name, Linkage::Local, false, false)
+                    .declare_anonymous_data(false, false)
                     .map_err(|e| e.to_string())?;
 
                 self.module
@@ -783,20 +785,14 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             }
             Value::Symbol(s) => {
                 // Define symbol data as string
-                let mut hasher = DefaultHasher::new();
-                s.hash(&mut hasher);
-                let hash = hasher.finish();
-
                 let mut data_ctx = cranelift_module::DataDescription::new();
                 let mut bytes = s.clone().into_bytes();
                 bytes.push(0); // Null terminator
                 data_ctx.define(bytes.into_boxed_slice());
 
-                let ptr_addr = s.as_ptr() as usize;
-                let unique_name = format!("sym_{}_{}", hash, ptr_addr);
                 let data_id = self
                     .module
-                    .declare_data(&unique_name, Linkage::Local, false, false)
+                    .declare_anonymous_data(false, false)
                     .map_err(|e| e.to_string())?;
 
                 self.module

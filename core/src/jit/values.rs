@@ -74,7 +74,20 @@ impl JIT {
     }
 
     pub(crate) fn is_user_definition(&self, name: &str, code: usize) -> bool {
-        self.script_io_bindings.is_user_definition(name, code)
+        self.script_io_bindings.user_code(name) == Some(code)
+    }
+
+    pub(crate) fn prepare_redefinition(
+        &mut self,
+        name: &str,
+        env: &mut Environment,
+    ) -> Result<(), String> {
+        if !self.declared_slot(name)
+            && let Some(code) = self.script_io_bindings.user_code(name)
+        {
+            self.publish_function(name, name, code, env)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn has_global(&self, name: &str, env: &Environment) -> bool {
@@ -152,7 +165,7 @@ impl JIT {
 
     pub(crate) fn wide_adapter(&mut self, code: usize) -> Option<crate::ast::CompiledClosure> {
         if let Some(f) = self.adapters.get(&code) {
-            return Some(f.clone());
+            return Some(crate::ast::CompiledClosure(f.clone(), None));
         }
         let symbol = self.script_io_bindings.name(code)?.to_owned();
         self.function_adapter(&symbol, code).ok()
@@ -169,7 +182,7 @@ impl JIT {
         let crate::jit_runner::JitCall::Returned(Value::Compiled(f)) = call else {
             return Err(format!("failed to adapt {symbol}"));
         };
-        self.adapters.insert(code, f.clone());
+        self.adapters.insert(code, f.0.clone());
         Ok(f)
     }
 }
@@ -276,8 +289,53 @@ impl crate::interpreter::Interpreter {
         else {
             return None;
         };
+        let owner = scope;
         let scope = scope.borrow();
         let standalone = !scope.has_loaded_module("core");
+        let lambda = || {
+            let mut params: Vec<_> = args.iter().cloned().map(Value::Symbol).collect();
+            if let Some(rest) = rest_param {
+                params.extend([Value::Symbol("&rest".into()), Value::Symbol(rest.clone())]);
+            }
+            let mut items = vec![Value::Symbol("lambda".into()), Value::list(params)];
+            items.extend_from_slice(body);
+            Value::list(items)
+        };
+        if scope.parent.is_none()
+            && jit_code.is_none()
+            && (!scope.has_loaded_module("clojure") || scope.live.anonymous_code(value).is_some())
+        {
+            // One root scope and one lambda form denote one evaluator
+            // function key. Reuse its compiled entry across calls and slots.
+            let code = if let Some(code) = scope.live.anonymous_code(value) {
+                code
+            } else {
+                let uses = super::script_io::dependencies(args, rest_param.as_ref(), body);
+                if !crate::forms::defun::can_compile_adapter(&self.jit, &scope, &lambda())
+                    || uses.may_save_callback
+                    || uses.writes_free_variable
+                    || uses
+                        .names
+                        .iter()
+                        .any(|n| standalone && !matches!(scope.get(n), Some(Value::NativeFunc(_))))
+                {
+                    return None;
+                }
+                let name = self.jit.fresh_name();
+                let code = self
+                    .jit
+                    .compile_with_rest(&name, args, rest_param.clone(), body)
+                    .ok()? as usize;
+                scope.live.remember(code, value, owner);
+                code
+            };
+            if self.jit.binding_fallback(code, &scope).is_some()
+                || self.jit.requires_cooperation(code, &[])
+            {
+                return None;
+            }
+            return self.jit.wide_adapter(code).map(Value::Compiled);
+        }
         let expr = if let Some(code) = jit_code {
             // A higher-order caller can hand one argument to another.
             // Check both the caller and any function supplied as a value.
@@ -290,7 +348,10 @@ impl crate::interpreter::Interpreter {
                 return None;
             }
             if let Some(f) = self.jit.adapters.get(code) {
-                return Some(Value::Compiled(f.clone()));
+                return Some(Value::Compiled(crate::ast::CompiledClosure(
+                    f.clone(),
+                    None,
+                )));
             }
             let name = self.jit.script_io_bindings.name(*code)?;
             if !matches!(scope.get(name), Some(Value::UserFunc {jit_code: Some(actual), ..}) if actual == *code)
@@ -304,13 +365,7 @@ impl crate::interpreter::Interpreter {
             {
                 return None;
             }
-            let mut params: Vec<_> = args.iter().cloned().map(Value::Symbol).collect();
-            if let Some(rest) = rest_param {
-                params.extend([Value::Symbol("&rest".into()), Value::Symbol(rest.clone())]);
-            }
-            let mut items = vec![Value::Symbol("lambda".into()), Value::list(params)];
-            items.extend_from_slice(body);
-            Value::list(items)
+            lambda()
         };
         let body = std::slice::from_ref(&expr);
         // Never snapshot a lexical variable. The evaluator owns those
@@ -328,7 +383,7 @@ impl crate::interpreter::Interpreter {
             return None;
         };
         if let (Some(code), Value::Compiled(f)) = (jit_code, &f) {
-            self.jit.adapters.insert(*code, f.clone());
+            self.jit.adapters.insert(*code, f.0.clone());
         }
         Some(f)
     }

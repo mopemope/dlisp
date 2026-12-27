@@ -306,6 +306,7 @@ impl CodeGen {
         body: &[Value],
     ) -> Result<cranelift_module::FuncId, String> {
         self.module_compile_func(module, name, args, None, body)
+            .map(|(id, _)| id)
     }
 
     pub fn compile_with_rest<M: Module>(
@@ -317,6 +318,7 @@ impl CodeGen {
         body: &[Value],
     ) -> Result<cranelift_module::FuncId, String> {
         self.module_compile_func(module, name, args, rest_param, body)
+            .map(|(id, _)| id)
     }
 
     pub fn declare_global_variable<M: Module>(
@@ -377,14 +379,14 @@ impl CodeGen {
         );
     }
 
-    fn module_compile_func<M: Module>(
+    pub(crate) fn module_compile_func<M: Module>(
         &mut self,
         module: &mut M,
         name: &str,
         args: &[String],
         rest_param: Option<String>,
         body: &[Value],
-    ) -> Result<cranelift_module::FuncId, String> {
+    ) -> Result<(cranelift_module::FuncId, Vec<context::ClosureForm>), String> {
         self.module_clear_context(module);
 
         let int = module.target_config().pointer_type();
@@ -481,7 +483,7 @@ impl CodeGen {
             for expr in body {
                 result_val = trans_ctx.compile_expr(expr)?;
             }
-            Ok::<(), String>(())
+            Ok::<_, String>(trans_ctx.closure_forms)
         })();
 
         if let Err(err) = compile_result {
@@ -507,7 +509,7 @@ impl CodeGen {
             .define_function(id, &mut self.ctx)
             .map_err(|e| e.to_string())?;
 
-        Ok(id)
+        Ok((id, compile_result?))
     }
 
     pub fn compile_top_level_init<M: Module>(
