@@ -145,3 +145,73 @@ pub fn join(args: &[Value]) -> Response {
         Ok(Value::vector(vec![Value::Keyword(tag.into()), v]))
     })
 }
+
+pub fn pmap(_: &[Value]) -> Response {
+    Box::pin(ready(Err("pmap requires an evaluator".into())))
+}
+
+pub async fn parallel_map(
+    interpreter: &mut Interpreter,
+    env: &Rc<RefCell<Environment>>,
+    args: &[Value],
+) -> Result<Value, EvalFailure> {
+    use dlisp_runtime::jobs::parallel::{Group, LIMIT, USAGE};
+
+    let [limit, f, coll] = args else {
+        return Err(EvalFailure::message(USAGE));
+    };
+    let Value::Integer(limit) = limit else {
+        return Err(EvalFailure::message(LIMIT));
+    };
+    if !matches!(
+        f,
+        Value::NativeFunc(_) | Value::UserFunc { .. } | Value::Compiled(_)
+    ) {
+        return Err(EvalFailure::message(USAGE));
+    }
+    let items = match coll {
+        Value::Vector(xs) | Value::List(xs) => xs,
+        Value::Nil => {
+            Group::reserve(*limit, 0).map_err(EvalFailure::message)?;
+            return Ok(Value::Nil);
+        }
+        _ => return Err(EvalFailure::message(USAGE)),
+    };
+    let (group, workers) = Group::reserve(*limit, items.len()).map_err(EvalFailure::message)?;
+    let output = RefCell::new(vec![Value::Nil; items.len()]);
+    let failure = std::cell::OnceCell::new();
+    // Poll the lanes in the caller's task. No Rc crosses a thread boundary,
+    // and dropping this future also drops all pending callback futures.
+    futures::future::join_all(workers.into_iter().map(|worker| async {
+        let work = async {
+            let mut child = Interpreter::with_local_session(interpreter.local_session.clone());
+            let mut env = env.clone();
+            while let Some(i) = group.claim() {
+                let arg = items.get(i).unwrap().clone();
+                match child.apply(f.clone(), vec![arg], &mut env).await {
+                    Ok(value) => output.borrow_mut()[i] = value,
+                    Err(error) => {
+                        if failure.set((error, child.last_error.take())).is_ok() {
+                            group.cancel();
+                        }
+                        break;
+                    }
+                }
+                tokio::task::yield_now().await;
+            }
+            Ok(dlisp_runtime::dlisp_make_nil())
+        };
+        unsafe { worker.run(work).await }
+    }))
+    .await;
+    dlisp_runtime::http_cancel::check()?;
+    if let Some((error, thrown)) = failure.into_inner() {
+        interpreter.last_error = thrown;
+        return Err(error);
+    }
+    Ok(if matches!(coll, Value::Vector(_)) {
+        Value::vector(output.into_inner())
+    } else {
+        Value::list(output.into_inner())
+    })
+}

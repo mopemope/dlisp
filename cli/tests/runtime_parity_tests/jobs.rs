@@ -162,3 +162,62 @@ fn completed_parents_release_their_roots() {
         .success()
         .stdout("[:value true]\n");
 }
+
+#[test]
+fn pmap_keeps_workers_busy_and_drains_on_failure() {
+    all(r#"
+    (let ((q (chan)))
+      (print (pmap 2 (lambda (x)
+        (cond ((= x 1) (recv q))
+              ((= x 3) (send q :first) :third)
+              (true :second))) [1 2 3])))
+    (print (apply pmap (list 2 abs (list -2 1 -3))))
+    (print [(pmap 2 abs nil) (pmap 2 abs []) (pmap 2 abs (list))])
+    (print (try (pmap 0 abs []) (catch e :limit)))
+    (print (try (pmap 257 abs []) (catch e :limit)))
+    (print (try (pmap 2 abs 1) (catch e :collection)))
+    (print (try (pmap 2 1 []) (catch e :function)))
+    (let ((q (chan)) (blocked (chan)))
+      (print (try (pmap 2 (lambda (x)
+        (if (= x 1) (progn (send q true) (recv blocked))
+                    (progn (recv q) (throw [:failed x])))) [1 2])
+        (catch e (error-value e)))))
+    (print (join (task-timeout 50 (lambda () (pmap 2 sleep [5000 5000]))) 2000))"#,
+    "[:first :second :third]\n(2 1 3)\n[nil [] ()]\n:limit\n:limit\n:collection\n:function\n[:failed 2]\n[:cancelled nil]\n");
+}
+
+#[test]
+fn pmap_reuses_slots_and_reserves_before_calling() {
+    all(
+        r#"
+    (let ((xs []) (seen (chan)))
+      (dotimes (i 300) (setq xs (conj xs i)))
+      (print (= xs (pmap 3 abs xs)))
+      (print (join (task (lambda ()
+        (pmap 256 (lambda (x) (send seen x)) xs)))))
+      (print (chan-count seen))
+      (print (pmap 1 (lambda (x) (send seen x) (chan-count seen)) [1 2 3])))"#,
+        "true\n[:error task limit reached]\n0\n[1 2 3]\n",
+    );
+}
+
+#[test]
+fn pmap_yields_to_local_producer_when_passed_as_a_callback() {
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("local-map.lisp");
+    fs::write(
+        &source,
+        r#"
+      (defun consume (f g xs) (f 2 g xs))
+      (let ((q (chan))) (spawn send q 42) (print (consume pmap (lambda (ch) (recv ch)) [q])))"#,
+    )
+    .unwrap();
+    source_command(&source, "checked-jit", &dir)
+        .timeout(Duration::from_secs(5))
+        .assert()
+        .success()
+        .stdout("[42]\n")
+        .stderr(
+            "JIT consume: compiled (interpreter boundary: blocking script I/O with local tasks)\n",
+        );
+}

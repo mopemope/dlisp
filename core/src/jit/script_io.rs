@@ -424,6 +424,7 @@ impl ScriptIoBindings {
                     | "recv-timeout"
                     | "select"
                     | "await"
+                    | "pmap"
                     | "join"
                     | "tcp-connect"
                     | "db-open"

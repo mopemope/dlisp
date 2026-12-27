@@ -63,6 +63,7 @@ pub fn install(env: &mut Environment) {
         "db-transaction".to_string(),
         Value::NativeFunc(db::transaction),
     );
+    env.set("pmap".to_string(), Value::NativeFunc(jobs::pmap));
     env.set("task".to_string(), Value::NativeFunc(jobs::task));
     env.set(
         "task-timeout".to_string(),

@@ -1017,6 +1017,7 @@ impl Analysis<'_> {
                         Sources::new()
                     }
                     name if stream.is_some()
+                        || (name == "pmap" && signature.is_none())
                         || matches!(
                             name,
                             "apply"
@@ -1036,6 +1037,11 @@ impl Analysis<'_> {
                         ) =>
                     {
                         let mut inputs = self.arguments(args, bindings);
+                        // The width is evaluated first, but is neither the
+                        // callback nor an input that reaches its result.
+                        if op == "pmap" && !inputs.is_empty() {
+                            inputs.remove(0);
+                        }
                         let index = if op == "update" { 2 } else { 0 };
                         if inputs.len() <= index {
                             return Sources::new();

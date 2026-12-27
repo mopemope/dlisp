@@ -111,6 +111,7 @@ pub fn usage(name: &str) -> &'static str {
         "task" => "f args...",
         "task-timeout" => "milliseconds f args...",
         "await" | "cancel" | "task-status" => "task",
+        "pmap" => "parallelism f coll",
         "join" => "task [milliseconds]",
         "tcp-connect" => "address timeout-ms",
         "db-open" => "path",

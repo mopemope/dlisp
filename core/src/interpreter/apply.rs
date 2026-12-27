@@ -111,6 +111,9 @@ pub(super) async fn apply_with_source(
                 func == Value::NativeFunc(jobs::task_timeout),
             )
         }
+        Value::NativeFunc(_) if func == Value::NativeFunc(jobs::pmap) => {
+            Box::pin(jobs::parallel_map(interpreter, env, &args)).await
+        }
         Value::NativeFunc(_) if func == Value::NativeFunc(jobs::await_job) => {
             jobs::await_result(interpreter, &args).await
         }

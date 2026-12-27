@@ -196,6 +196,7 @@ unsafe fn handle_call(name: &str, args: &[Ptr]) -> Ptr {
 pub(super) unsafe fn dispatch(name: &str, args: &[Ptr]) -> Ptr {
     unsafe {
         match (name, args) {
+            ("pmap", _) => crate::jobs::parallel::map(args),
             (
                 "task" | "task-timeout" | "await" | "join" | "cancel" | "task-status" | "task?",
                 _,

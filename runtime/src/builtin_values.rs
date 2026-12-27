@@ -391,6 +391,7 @@ static FUNCTIONS: &[(&str, Entry)] = &[
     custom!("db-execute"),
     custom!("db-query"),
     custom!("db-transaction"),
+    custom!("pmap"),
 ];
 
 const ALIASES: &[(&str, &str)] = &[
