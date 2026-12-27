@@ -31,10 +31,10 @@ pub fn compile_try<M: Module>(
         && s == "catch"
     {
         if last_list.len() < 2 {
-            return Err("catch requires a variable name".to_string());
+            return throw_message(ctx, "catch requires a variable name");
         }
         let Value::Symbol(var) = &last_list[1] else {
-            return Err("catch variable must be a symbol".to_string());
+            return throw_message(ctx, "catch variable must be a symbol");
         };
         catch_var = Some(var.clone());
         catch_body = &last_list[2..];
@@ -129,7 +129,7 @@ pub fn compile_throw<M: Module>(
     Ok(sentinel)
 }
 
-pub(super) fn throw_message<M: Module>(
+pub(in crate::codegen) fn throw_message<M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
     message: &str,
 ) -> Result<IrValue, String> {

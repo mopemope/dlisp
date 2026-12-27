@@ -8,6 +8,22 @@ use std::rc::Rc;
 pub(crate) const INVALID_COLLECTION_ERROR: &str =
     "dolist requires a list or vector to iterate over";
 
+pub(crate) fn binding(args: &[Value]) -> Result<(&String, &Value), &'static str> {
+    let Some(binding) = args.first() else {
+        return Err("dolist requires at least a binding form (var list-expr)");
+    };
+    let Value::List(pair) = binding else {
+        return Err("dolist first argument must be (var list-expr)");
+    };
+    let [name, init] = pair.as_slice() else {
+        return Err("dolist binding must be (var list-expr)");
+    };
+    let Value::Symbol(name) = name else {
+        return Err("dolist variable must be a symbol");
+    };
+    Ok((name, init))
+}
+
 /// `dolist` special form: iterate over elements of a list.
 ///
 /// Syntax: `(dolist (var list-expr) body...)`
@@ -18,31 +34,8 @@ pub async fn dolist_form(
     args: &[Value],
     env: &mut Rc<RefCell<Environment>>,
 ) -> Result<Option<Value>, EvalFailure> {
-    if args.is_empty() {
-        return Err("dolist requires at least a binding form (var list-expr)"
-            .to_string()
-            .into());
-    }
-
-    let binding = match &args[0] {
-        Value::List(l) => l,
-        _ => {
-            return Err("dolist first argument must be (var list-expr)"
-                .to_string()
-                .into());
-        }
-    };
-
-    if binding.len() != 2 {
-        return Err("dolist binding must be (var list-expr)".to_string().into());
-    }
-
-    let var_name = match &binding[0] {
-        Value::Symbol(s) => s.clone(),
-        _ => return Err("dolist variable must be a symbol".to_string().into()),
-    };
-
-    let list_val = interpreter.eval(binding[1].clone(), env).await?;
+    let (var_name, init) = binding(args).map_err(EvalFailure::message)?;
+    let list_val = interpreter.eval(init.clone(), env).await?;
     let elements = match list_val {
         Value::List(l) => l,
         Value::Vector(v) => v,

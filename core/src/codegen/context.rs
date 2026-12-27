@@ -65,9 +65,11 @@ pub struct CapturedVariable {
 
 /// One enclosing `loop` on the compile-time stack: its iteration variables
 /// (in binding order) and the block a `recur` jumps back to.
+#[derive(Clone)]
 pub struct LoopFrame {
     pub vars: Vec<LocalVariable>,
     pub header_block: Block,
+    pub try_depth: usize,
 }
 
 impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
@@ -618,7 +620,10 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 "spawn" => crate::codegen::forms::spawn::compile_spawn(self, list),
                 "quote" => {
                     if list.len() != 2 {
-                        return Err("quote requires exactly one argument".to_string());
+                        return crate::codegen::forms::try_catch::throw_message(
+                            self,
+                            "quote requires exactly 1 argument",
+                        );
                     }
                     self.compile_quoted_value(&list[1])
                 }
@@ -957,14 +962,22 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
     fn compile_setq(&mut self, list: &[Value]) -> Result<IrValue, String> {
         let args = &list[1..];
         if args.is_empty() || !args.len().is_multiple_of(2) {
-            return Err("setq requires pairs of (symbol value) arguments".to_string());
+            return crate::codegen::forms::try_catch::throw_message(
+                self,
+                "setq requires pairs of (symbol value) arguments",
+            );
         }
 
         let mut last_val = self.make_nil()?;
         for i in (0..args.len()).step_by(2) {
             let symbol = match &args[i] {
                 Value::Symbol(s) => s,
-                _ => return Err("setq even arguments must be symbols".to_string()),
+                _ => {
+                    return crate::codegen::forms::try_catch::throw_message(
+                        self,
+                        "setq even arguments must be symbols",
+                    );
+                }
             };
             let val = self.compile_expr(&args[i + 1])?;
             if self.conditional_globals.contains(symbol) && self.resolves_to_global(symbol) {

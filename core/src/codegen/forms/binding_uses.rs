@@ -1,6 +1,6 @@
 use crate::ast::Value;
 use crate::forms::defun::{
-    collect_pattern_names, is_codegen_special_form, is_interpreter_only_special_form,
+    analyzed_args, collect_binding_names, is_codegen_special_form, is_interpreter_only_special_form,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -87,7 +87,7 @@ pub(super) fn mutable_captures(
             && let [pattern, init] = pair.as_slice()
         {
             let mut names = Vec::new();
-            add_pattern_names(pattern, &mut names);
+            collect_binding_names(pattern, &mut names);
             // A binding shadows every later use of its name. In let*, its
             // own initializer can still use an earlier binding of that name.
             shared.extend(names.into_iter().filter(|name| {
@@ -101,14 +101,6 @@ pub(super) fn mutable_captures(
         }
     }
     shared
-}
-
-fn add_pattern_names(pattern: &Value, names: &mut impl Extend<String>) {
-    if let Value::Symbol(name) = pattern {
-        names.extend([name.clone()]);
-    } else {
-        collect_pattern_names(pattern, names);
-    }
 }
 
 fn visit_body(body: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &mut Uses) {
@@ -145,6 +137,7 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
     };
     uses.spawns |= op == "spawn";
     uses.may_save_callback |= matches!(op.as_str(), "lambda" | "spawn" | "throw" | "defvar");
+    let args = analyzed_args(op, args);
     match (op.as_str(), args) {
         ("quote", _) => {}
         // These special forms can block a local task, even though the
@@ -162,32 +155,29 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
             let mut inner_bound = bound.clone();
             if let Value::List(bindings) = bindings {
                 for binding in bindings {
-                    if let Value::List(pair) = binding
-                        && let [pattern, init] = pair.as_slice()
-                    {
-                        let init_bound = if op == "let*" { &inner_bound } else { bound };
-                        visit_expr(init, init_bound, in_lambda, uses);
-                        add_pattern_names(pattern, &mut inner_bound);
+                    let Value::List(pair) = binding else { return };
+                    let [pattern, init] = pair.as_slice() else {
+                        return;
+                    };
+                    let init_bound = if op == "let*" { &inner_bound } else { bound };
+                    visit_expr(init, init_bound, in_lambda, uses);
+                    if !collect_binding_names(pattern, &mut inner_bound) {
+                        return;
                     }
                 }
             }
             visit_body(body, &inner_bound, in_lambda, uses);
         }
-        ("lambda", [Value::List(params), body @ ..]) => {
+        ("lambda", args) => {
+            let Ok((names, rest)) = crate::forms::lambda::parameters(args) else {
+                return;
+            };
             let mut inner_bound = bound.clone();
             // Even an unused parameter may receive a non-convertible value.
-            uses.lambda_needs_scope |= !params.is_empty();
-            let mut params = params.iter();
-            while let Some(Value::Symbol(name)) = params.next() {
-                if name == "&rest" {
-                    if let Some(Value::Symbol(rest_name)) = params.next() {
-                        inner_bound.insert(rest_name.clone());
-                    }
-                    break;
-                }
-                inner_bound.insert(name.clone());
-            }
-            visit_body(body, &inner_bound, true, uses);
+            uses.lambda_needs_scope |= !names.is_empty() || rest.is_some();
+            inner_bound.extend(names);
+            inner_bound.extend(rest);
+            visit_body(&args[1..], &inner_bound, true, uses);
         }
         ("cond", clauses) => {
             for clause in clauses {
@@ -196,21 +186,29 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
                 }
             }
         }
-        ("dotimes" | "dolist", [Value::List(binding), body @ ..]) => {
-            if let [Value::Symbol(name), init] = binding.as_slice() {
+        ("dotimes" | "dolist", args) => {
+            let binding = if op == "dotimes" {
+                crate::forms::dotimes::binding(args)
+            } else {
+                crate::forms::dolist::binding(args)
+            };
+            if let Ok((name, init)) = binding {
                 visit_expr(init, bound, in_lambda, uses);
                 let mut inner_bound = bound.clone();
                 inner_bound.insert(name.clone());
-                visit_body(body, &inner_bound, in_lambda, uses);
+                visit_body(&args[1..], &inner_bound, in_lambda, uses);
             }
         }
-        ("loop", [Value::List(bindings) | Value::Vector(bindings), body @ ..]) => {
+        ("loop", args) => {
+            let Ok(bindings) = crate::forms::loop_expr::loop_bindings(args) else {
+                return;
+            };
             let mut inner_bound = bound.clone();
-            for [pattern, init] in bindings.as_chunks::<2>().0 {
+            for (name, init) in bindings {
                 visit_expr(init, bound, in_lambda, uses);
-                add_pattern_names(pattern, &mut inner_bound);
+                inner_bound.insert(name.clone());
             }
-            visit_body(body, &inner_bound, in_lambda, uses);
+            visit_body(&args[1..], &inner_bound, in_lambda, uses);
         }
         ("setq", args) => {
             for [target, value] in args.as_chunks::<2>().0 {

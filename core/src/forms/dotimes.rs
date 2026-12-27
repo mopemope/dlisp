@@ -5,6 +5,22 @@ use crate::interpreter::Interpreter;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+pub(crate) fn binding(args: &[Value]) -> Result<(&String, &Value), &'static str> {
+    let Some(binding) = args.first() else {
+        return Err("dotimes requires at least a binding form (var count)");
+    };
+    let Value::List(pair) = binding else {
+        return Err("dotimes first argument must be (var count)");
+    };
+    let [name, init] = pair.as_slice() else {
+        return Err("dotimes binding must be (var count)");
+    };
+    let Value::Symbol(name) = name else {
+        return Err("dotimes variable must be a symbol");
+    };
+    Ok((name, init))
+}
+
 /// `dotimes` special form: iterate a fixed number of times.
 ///
 /// Syntax: `(dotimes (var count) body...)`
@@ -15,31 +31,8 @@ pub async fn dotimes_form(
     args: &[Value],
     env: &mut Rc<RefCell<Environment>>,
 ) -> Result<Option<Value>, EvalFailure> {
-    if args.is_empty() {
-        return Err("dotimes requires at least a binding form (var count)"
-            .to_string()
-            .into());
-    }
-
-    let binding = match &args[0] {
-        Value::List(l) => l,
-        _ => {
-            return Err("dotimes first argument must be (var count)"
-                .to_string()
-                .into());
-        }
-    };
-
-    if binding.len() != 2 {
-        return Err("dotimes binding must be (var count)".to_string().into());
-    }
-
-    let var_name = match &binding[0] {
-        Value::Symbol(s) => s.clone(),
-        _ => return Err("dotimes variable must be a symbol".to_string().into()),
-    };
-
-    let count_val = interpreter.eval(binding[1].clone(), env).await?;
+    let (var_name, init) = binding(args).map_err(EvalFailure::message)?;
+    let count_val = interpreter.eval(init.clone(), env).await?;
     let count = match count_val {
         Value::Integer(n) => {
             if n < 0 {
