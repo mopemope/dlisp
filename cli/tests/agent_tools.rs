@@ -134,6 +134,27 @@ fn catalog_tracks_optional_results_and_parameters() {
             "{name}"
         );
     }
+    for name in [
+        "lazy-seq",
+        "sequence",
+        "transduce",
+        "extend-type",
+        "satisfies?",
+    ] {
+        assert_eq!(entry(name)["module"], "clojure");
+        assert_eq!(entry(name)["jit"], true);
+    }
+    for name in ["defprotocol", "defmulti", "defmethod"] {
+        assert_eq!(entry(name)["top_level"], true);
+        assert_eq!(entry(name)["jit"], false);
+        assert_eq!(entry(name)["aot"], true);
+    }
+    for name in [
+        "map", "filter", "reduce", "take", "drop", "cons", "first", "rest",
+    ] {
+        assert_eq!(entry(name)["module"], Value::Null);
+        assert_eq!(entry(name)["extensions"][0]["module"], "clojure");
+    }
     assert_eq!(entry("conj")["returns"], "sequence");
     assert_eq!(entry("thread-first-step")["module"], "core");
     assert_eq!(entry("thread-last-step")["module"], "core");
@@ -350,12 +371,22 @@ fn core_data_examples_are_executable_in_jit_and_aot() {
     let entries: Value = serde_json::from_slice(&catalog.stdout).unwrap();
     let mut program = String::from("(require \"core\")\n(defun main ()\n");
     let mut expected = String::new();
-    let mut compiled = vec!["main"];
+    let mut compiled = vec![("main", false)];
     for (name, result) in [
         ("if-let", "1"),
         ("if-some", "false"),
         ("when-some", "1"),
         ("some->>", "5"),
+        ("comp", "4"),
+        ("partial", "12"),
+        ("complement", "true"),
+        ("juxt", "[7 10]"),
+        ("fnil", "5"),
+        ("cond->", "7"),
+        ("cond->>", "8"),
+        ("doto", "3"),
+        ("for", "[4 9]"),
+        ("doseq", "1\n2\nnil"),
         ("get-in-or", "0"),
         ("index-by", "bb"),
         ("frequencies-by", "2"),
@@ -378,10 +409,15 @@ fn core_data_examples_are_executable_in_jit_and_aot() {
         assert_eq!(item["jit"], true);
         assert_eq!(item["aot"], true);
         if item["kind"] == "function" {
-            compiled.push(name);
+            compiled.push((name, item["returns"] == "function"));
         }
         let example = item["example"].as_str().unwrap();
         let expression = match name {
+            "comp" | "juxt" => format!("({example} 2 5)"),
+            "partial" => format!("({example} 2)"),
+            "complement" => format!("({example} false)"),
+            "fnil" => format!("({example} nil 5)"),
+            "doto" => format!("(deref {example})"),
             "index-by" => format!("(get {example} 2)"),
             "frequencies-by" => format!("(get {example} 1)"),
             _ => example.to_string(),
@@ -401,10 +437,15 @@ fn core_data_examples_are_executable_in_jit_and_aot() {
     assert!(run.status.success(), "{run:?}");
     assert_eq!(run.stdout, expected.as_bytes());
     let log = String::from_utf8(run.stderr).unwrap();
-    for name in compiled {
+    for (name, returns_function) in compiled {
+        let boundary = if returns_function {
+            " (interpreter boundary: closure-bearing return)"
+        } else {
+            ""
+        };
         assert!(
             log.lines()
-                .any(|line| line == format!("JIT {name}: compiled")),
+                .any(|line| line == format!("JIT {name}: compiled{boundary}")),
             "{name}: {log}"
         );
     }

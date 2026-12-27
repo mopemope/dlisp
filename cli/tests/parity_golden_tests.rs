@@ -17,6 +17,7 @@ use tempfile::TempDir;
 
 const GOLDEN_EXAMPLES: &[&str] = &[
     "closure_indirect_test.lisp",
+    "clojure.lisp",
     "agent_tools.lisp",
     "agent_report.lisp",
     "collection_pipeline.lisp",
@@ -38,6 +39,7 @@ const GOLDEN_EXAMPLES: &[&str] = &[
     "match.lisp",
     "mutual_recursion.lisp",
     "no_main.lisp",
+    "order_totals.lisp",
     "path_parity.lisp",
     "stdlib_range.lisp",
     "stdlib_collections.lisp",
@@ -134,6 +136,36 @@ fn assert_parity(name: &str, interpreted: &RunResult, compiled: &RunResult) {
         interpreted.code, compiled.code,
         "exit status diverges between interpreter and AOT for {name}"
     );
+}
+
+#[test]
+fn core_comprehensions_and_computed_calls_keep_lexical_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "comprehensions.lisp";
+    let source = dir.path().join(name);
+    fs::write(
+        &source,
+        r#"(require "core")
+           (defun make ()
+             (let ((saved nil))
+               (((lambda () (lambda () (setq saved (lambda () 42))))))
+               saved))
+           (defun main ()
+             (print ((make)))
+             (print (loop [x 0]
+                      (for [i [1 2] :while (< i 2)] (when (< x 2) (recur (+ x i))))
+                      (doseq [i [2 3]] (when (< x 4) (recur (+ x i))))
+                      x))
+             (let ((fs (for [i [1 2 3]] (lambda () i))))
+               (print (map (lambda (f) (f)) fs)))
+             (print (try ((throw :head) (print :skipped)) (catch e (error-value e)))))"#,
+    )
+    .unwrap();
+    let interpreted = run_interpreted(&source);
+    let compiled = run_compiled(&source, &tempfile::tempdir().unwrap(), name);
+    assert_parity(name, &interpreted, &compiled);
+    assert_eq!(compiled.code, 0);
+    assert_eq!(compiled.stdout, "42\n4\n[1 2 3]\n:head\n");
 }
 
 #[test]
@@ -286,6 +318,17 @@ fn examples_match_interpreter_and_aot_output() {
             assert_eq!(compiled.code, 0);
             assert_eq!(compiled.stdout, "[0 2]\n[3 nil 0]\n3\n");
         }
+        if name == "order_totals.lisp" {
+            assert_eq!(compiled.code, 0);
+            assert_eq!(compiled.stdout, "A 190\nC 50\n[2 240]\n");
+        }
+        if name == "clojure.lisp" {
+            assert_eq!(compiled.code, 0);
+            assert_eq!(
+                compiled.stdout,
+                "[[2 3 4] 21]\n[1 2 3 4]\nnumber 42\nOK\nunknown\n"
+            );
+        }
         if name == "json_lines.lisp" {
             assert_eq!(compiled.code, 0);
             assert_eq!(
@@ -354,4 +397,70 @@ fn collection_pipeline_skips_missing_and_null_scores_but_keeps_zero() {
         .success()
         .stdout("[1 2]\n[nil 5 0]\n5\n")
         .stderr(predicates::str::contains("JIT main: compiled\n"));
+}
+
+#[test]
+fn clojure_dispatch_and_lazy_completion_match_aot() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("dispatch.lisp");
+    fs::write(
+        &source,
+        r#"
+        (require "clojure")
+        (defprotocol Show (show [x] [x y]))
+        (extend-protocol Show
+          :integer (show [x] x) (show [x y] (+ x y))
+          :string (show [x] x) (show [x y] (str x y)))
+        (print [(show 4 6) (show "hi" "!") (satisfies? Show nil)
+                (try (extend-type :integer Show (show [x] 0)) (catch err :bad))
+                (show 5)])
+        (defmulti describe identity :default :unknown)
+        (defmethod describe :animal [x] :animal)
+        (defmethod describe :cat [x] :cat)
+        (defmethod describe :pet [x] :pet)
+        (defmethod describe :unknown [x] :unknown)
+        (derive :cat :animal)
+        (derive :kitten :cat)
+        (print [(describe :kitten) (describe :other) (isa? :kitten :animal)
+                (try (derive :animal :kitten) (catch err :cycle))])
+        (derive :kitten :pet)
+        (print (try (describe :kitten) (catch err :ambiguous)))
+        (prefer-method describe :cat :pet)
+        (print (describe :kitten))
+        (underive :kitten :cat)
+        (defmulti pair vector)
+        (defmethod pair [:animal :pet] [x y] [y x])
+        (print [(pair :cat :kitten) (describe :kitten)])
+        (remove-method describe :pet)
+        (print [((get-method describe :kitten) nil) (count (methods describe))])
+        (remove-method describe :unknown)
+        (print (try (describe :kitten) (catch e :missing)))
+        (let* ((seen 0)
+               (xf (comp (map inc) (take 2)))
+               (xs (sequence xf (repeatedly (lambda () (setq seen (inc seen)))))))
+          (print [seen (first xs) (first xs) seen (doall xs) seen]))
+        (let ((xs (sequence (comp (take 1) (map (lambda (x) (throw :failed)))) [2 3])))
+          (print [(try (first xs) (catch e (error-value e)))
+                  (try (first xs) (catch e (error-value e))) (realized? xs)]))
+        (let ((get nil) (hash-map nil) (isa-in? nil) (mapping nil) (seq-step nil))
+          (extend-type :bool Show (show [x] :bool) (show [x y] y))
+          (print [(show false) ((get-method describe :cat) :cat) (isa? :cat :animal)
+                  (into [] (map inc) (lazy-seq [1 2]))]))
+    "#,
+    )
+    .unwrap();
+    let interpreted = run_interpreted(&source);
+    let compiled = run_compiled(&source, &dir, "dispatch-copy.lisp");
+    assert_parity("dispatch.lisp", &interpreted, &compiled);
+    assert_eq!(compiled.code, 0);
+    assert_eq!(
+        compiled.stdout,
+        concat!(
+            "[10 hi! false :bad 5]\n",
+            "[:cat :unknown true :cycle]\n:ambiguous\n:cat\n",
+            "[[:kitten :cat] :pet]\n[:unknown 3]\n:missing\n",
+            "[0 2 2 1 [2 3] 2]\n[:failed :failed false]\n",
+            "[:bool :cat true [2 3]]\n"
+        )
+    );
 }

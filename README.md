@@ -89,6 +89,17 @@ cargo build --locked -p dlisp_runtime
 cargo test --workspace --quiet
 ```
 
+## Clojure 風の機能を使う
+
+`(require "clojure")` で遅延シーケンス、トランスデューサー、プロトコル、マルチメソッドを読み込みます。例えば、次の式は無限に続く整数列から正の数を3件だけ選び、各値に1を足します。
+
+```lisp
+(require "clojure")
+(into [] (comp (filter positive?) (take 3) (map inc)) (iterate inc -1)) ; [2 3 4]
+```
+
+`target/debug/dlisp example-lisp/clojure.lisp` で[実行例](example-lisp/clojure.lisp)を試せます。イベントの種類と値の型に応じて表示を切り替える例も含みます。[関数一覧](FUNCTIONS.md#bundled-stdlib)と[評価規則](spec.md#clojure-モジュール)も参照してください。
+
 ## 別プロセスでジョブを受け渡す
 
 [ワーカーの例](example-lisp/durable_worker.lisp) は同じマシンの SQLite ファイルにジョブを保存します。SQLite はビルドに含まれます。次の例では 1 回目のプロセスが登録し、2 回目のプロセスが取得して完了を記録します。

@@ -145,6 +145,19 @@ impl ClosureReturn {
     }
 }
 
+type CapturedWrites = HashMap<*const u8, Sources>;
+
+fn merge_writes(into: &mut CapturedWrites, other: CapturedWrites) -> bool {
+    let mut changed = false;
+    for (id, sources) in other {
+        let writes = into.entry(id).or_default();
+        let before = writes.len();
+        writes.extend(sources);
+        changed |= writes.len() != before;
+    }
+    changed
+}
+
 #[derive(Clone, Default)]
 struct ClosureInfo {
     // A known convert-records alias cannot return its callbacks.
@@ -154,14 +167,27 @@ struct ClosureInfo {
     callback_thrown: Sources,
     signature: Option<ClosureReturn>,
     // Writes through a captured binding take effect when the lambda is called.
-    writes: HashMap<*const u8, Sources>,
+    writes: CapturedWrites,
+    // A factory can return a lambda that writes into the enclosing scope.
+    // Those writes take effect when that lambda is invoked, not at creation.
+    returned_writes: CapturedWrites,
 }
 
 impl ClosureInfo {
+    fn write_sources(&self, sources: &Sources, arguments: &[ClosureInfo]) -> Sources {
+        if let Some(signature) = &self.signature {
+            return Analysis::resolve(signature, sources, arguments);
+        }
+        let mut values = sources.clone();
+        values.extend(arguments.iter().flat_map(|arg| &arg.value));
+        values
+    }
+
     fn callable(signature: Option<ClosureReturn>) -> Self {
         Self {
             conversion: false,
             writes: HashMap::new(),
+            returned_writes: HashMap::new(),
             value: Sources::from([Source::Closure]),
             callback_result: signature
                 .as_ref()
@@ -183,19 +209,15 @@ impl ClosureInfo {
         self.callback_result.extend(other.callback_result);
         self.callback_thrown.extend(other.callback_thrown);
         let signature_changed = self.signature.is_some() && self.signature != other.signature;
-        let mut writes_changed = false;
-        for (id, sources) in other.writes {
-            let writes = self.writes.entry(id).or_default();
-            let before = writes.len();
-            writes.extend(sources);
-            writes_changed |= writes.len() != before;
-        }
+        let writes_changed = merge_writes(&mut self.writes, other.writes);
+        let returned_changed = merge_writes(&mut self.returned_writes, other.returned_writes);
         if signature_changed {
             self.signature = None;
         }
         lost_conversion
             || signature_changed
             || writes_changed
+            || returned_changed
             || previous
                 != self.value.len() + self.callback_result.len() + self.callback_thrown.len()
     }
@@ -209,7 +231,7 @@ struct Analysis<'a> {
     captured: HashSet<*const u8>,
     assignments: HashMap<*const u8, ClosureInfo>,
     assignments_changed: bool,
-    writes: HashMap<*const u8, Sources>,
+    writes: CapturedWrites,
     thrown: Sources,
     stream_accumulators: Sources,
     recur: Option<Vec<ClosureInfo>>,
@@ -224,7 +246,7 @@ impl Analysis<'_> {
         parameters: impl IntoIterator<Item = &'a str>,
         body: &'a [Value],
         mut bindings: Bindings<'a>,
-    ) -> ClosureReturn {
+    ) -> (ClosureReturn, CapturedWrites) {
         let names: Vec<_> = parameters.into_iter().collect();
         // Reanalyzing a lambda must refer to the same parameter sources.
         let parameters = names.first().map_or(0..0, |name| {
@@ -259,14 +281,17 @@ impl Analysis<'_> {
         let thrown = std::mem::replace(&mut self.thrown, outer_thrown);
         self.recur = outer_recur;
         self.candidates = outer_candidates;
-        ClosureReturn {
+        let signature = ClosureReturn {
             parameters,
             fixed_args,
             sources: result.value,
             thrown,
             stream_accumulators,
             returned_callback_thrown: result.callback_thrown,
-        }
+        };
+        let mut returned = result.writes;
+        merge_writes(&mut returned, result.returned_writes);
+        (signature, returned)
     }
 
     fn binding_body<'a>(&mut self, body: &'a [Value], bindings: &mut Bindings<'a>) -> ClosureInfo {
@@ -406,7 +431,7 @@ impl Analysis<'_> {
                     }
                 }
                 let outer_writes = std::mem::take(&mut self.writes);
-                let signature = self.summarize(
+                let (signature, returned) = self.summarize(
                     fixed_args,
                     parameters.into_iter().filter(|&name| name != "&rest"),
                     body,
@@ -417,6 +442,7 @@ impl Analysis<'_> {
                 self.stream_accumulators
                     .extend(signature.captured_sources(&signature.stream_accumulators));
                 let mut info = ClosureInfo::callable(Some(signature));
+                info.returned_writes = returned;
                 info.writes = std::mem::replace(&mut self.writes, outer_writes);
                 info.writes
                     .retain(|id, _| bindings.values.contains_key(&BindingId::Local(*id)));
@@ -439,6 +465,7 @@ impl Analysis<'_> {
                 {
                     info.callback_thrown = candidates.callback_thrown;
                     info.writes = candidates.writes;
+                    info.returned_writes = candidates.returned_writes;
                 }
                 info
             }
@@ -477,11 +504,16 @@ impl Analysis<'_> {
         bindings: &mut Bindings<'_>,
     ) {
         for (i, arg) in arguments.iter().enumerate() {
-            if arg.writes.is_empty() {
+            if arg.writes.is_empty() && arg.returned_writes.is_empty() {
                 continue;
             }
             let mut callback = arg.clone();
             callback.signature = None;
+            // The callee may also invoke a callback produced by this argument.
+            merge_writes(
+                &mut callback.writes,
+                std::mem::take(&mut callback.returned_writes),
+            );
             if spread {
                 self.apply_writes(&callback, arguments, bindings);
             } else {
@@ -498,20 +530,22 @@ impl Analysis<'_> {
         arguments: &[ClosureInfo],
         bindings: &mut Bindings<'_>,
     ) {
+        // This call may supply the callee of a later call, including via
+        // apply, a collection operation or an expression in head position.
+        if let Some(candidates) = &mut self.candidates {
+            for (&id, sources) in &binding.returned_writes {
+                candidates
+                    .writes
+                    .entry(id)
+                    .or_default()
+                    .extend(binding.write_sources(sources, arguments));
+            }
+        }
         for (&id, sources) in &binding.writes {
             let Some(target) = bindings.values.get_mut(&BindingId::Local(id)) else {
                 continue;
             };
-            let values = match &binding.signature {
-                Some(signature) => Self::resolve(signature, sources, arguments),
-                None => {
-                    let mut values = sources.clone();
-                    for arg in arguments {
-                        values.extend(&arg.value);
-                    }
-                    values
-                }
-            };
+            let values = binding.write_sources(sources, arguments);
             self.writes.entry(id).or_default().extend(&values);
             target.conversion = false;
             target.value.extend(&values);
@@ -545,9 +579,11 @@ impl Analysis<'_> {
             for (index, argument) in args.iter().enumerate() {
                 let id = signature.parameters.start + index.min(signature.fixed_args);
                 if signature.sources.contains(&Source::Argument(id)) {
-                    for (&target, sources) in &argument.writes {
-                        candidates.writes.entry(target).or_default().extend(sources);
-                    }
+                    merge_writes(&mut candidates.writes, argument.writes.clone());
+                    merge_writes(
+                        &mut candidates.returned_writes,
+                        argument.returned_writes.clone(),
+                    );
                 }
             }
         }
@@ -675,11 +711,43 @@ impl Analysis<'_> {
         let binding = self.binding(expr, bindings);
         if let Some(candidates) = &mut self.candidates {
             candidates.callback_thrown.extend(binding.callback_thrown);
-            for (id, writes) in binding.writes {
-                candidates.writes.entry(id).or_default().extend(writes);
-            }
+            merge_writes(&mut candidates.writes, binding.writes);
+            merge_writes(&mut candidates.returned_writes, binding.returned_writes);
         }
         binding.value
+    }
+
+    fn indirect_call<'a>(
+        &mut self,
+        binding: ClosureInfo,
+        args: &'a [Value],
+        bindings: &mut Bindings<'a>,
+    ) -> Sources {
+        let arguments = self.arguments(args, bindings);
+        if binding.conversion {
+            self.conversion_effects(&arguments, bindings);
+            return Sources::new();
+        }
+        self.apply_writes(&binding, &arguments, bindings);
+        // Even a known lambda can invoke a callback with a freshly created
+        // closure, or pass a callback back to itself. Preserve those writes
+        // when the caller discards the result or catches the throw.
+        self.forwarded_writes(&arguments, true, bindings);
+        match &binding.signature {
+            Some(signature) => self.call(signature, &arguments),
+            // An unknown callback may forward any of its arguments.
+            None => {
+                self.thrown.extend(binding.callback_thrown);
+                let mut sources = binding.callback_result.clone();
+                for arg in arguments {
+                    // A helper can forward an argument through a throw,
+                    // even if it discards the normal return value.
+                    self.thrown.extend(&arg.value);
+                    sources.extend(arg.value);
+                }
+                sources
+            }
+        }
     }
 
     fn expr<'a>(&mut self, expr: &'a Value, bindings: &mut Bindings<'a>) -> Sources {
@@ -693,12 +761,16 @@ impl Analysis<'_> {
             Value::List(items) => {
                 // A macro can splice a native predicate into the head.
                 // The result is boolean, but its argument can assign or throw.
-                if let [Value::NativeFunc(_), args @ ..] = items.as_slice() {
+                let Some((head, args)) = items.split_first() else {
+                    return Sources::new();
+                };
+                if *head == Value::NativeFunc(crate::builtins::type_ops::is_nil) {
                     self.expressions(args, bindings);
                     return Sources::new();
                 }
-                let [Value::Symbol(op), args @ ..] = items.as_slice() else {
-                    return Sources::new();
+                let Value::Symbol(op) = head else {
+                    let callee = self.binding(head, bindings);
+                    return self.indirect_call(callee, args, bindings);
                 };
 
                 // Expand only a statically visible apply tail. Dynamic
@@ -730,31 +802,7 @@ impl Analysis<'_> {
                 if !is_codegen_special_form(op)
                     && let Some(binding) = bindings.get(op).cloned()
                 {
-                    let arguments = self.arguments(args, bindings);
-                    if binding.conversion {
-                        self.conversion_effects(&arguments, bindings);
-                        return Sources::new();
-                    }
-                    self.apply_writes(&binding, &arguments, bindings);
-                    return match &binding.signature {
-                        Some(signature) => self.call(signature, &arguments),
-                        // An unknown callback may forward any of its arguments.
-                        None => {
-                            // A dynamically selected helper can invoke a
-                            // reducer repeatedly, passing a closure produced
-                            // by the same callback back into a captured slot.
-                            self.forwarded_writes(&arguments, true, bindings);
-                            self.thrown.extend(binding.callback_thrown);
-                            let mut sources = binding.callback_result.clone();
-                            for arg in arguments {
-                                // A helper can forward an argument through a throw,
-                                // even if it discards the normal return value.
-                                self.thrown.extend(&arg.value);
-                                sources.extend(arg.value);
-                            }
-                            sources
-                        }
-                    };
+                    return self.indirect_call(binding, args, bindings);
                 }
 
                 let signature = match self.env.get(op) {
@@ -1097,7 +1145,7 @@ pub(super) fn record<'a>(
             // through any other assignments that consume its result.
             let result = loop {
                 analysis.assignments_changed = false;
-                let result = analysis.summarize(
+                let (result, _) = analysis.summarize(
                     args.len(),
                     args.iter().chain(rest_param).map(String::as_str),
                     body,

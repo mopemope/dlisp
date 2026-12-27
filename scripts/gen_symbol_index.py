@@ -86,12 +86,13 @@ def ffi_exports() -> list[tuple[str, str]]:
 
 
 def stdlib_surface() -> list[tuple[str, str]]:
-    core_lisp = ROOT_DIR / "stdlib/src/core.lisp"
-    pattern = re.compile(r"\((defun|defmacro)\s+\(?([^\s()\[\]]+)")
+    pattern = re.compile(r"^\s*\((defun|defmacro)\s+\(?([^\s()\[\]]+)")
     entries: list[tuple[str, str]] = []
-    for no, line in enumerate(read_lines(core_lisp), start=1):
-        for kind, name in pattern.findall(line):
-            entries.append((name, f"{rel(core_lisp)}:{no} ({kind})"))
+    for module in ("core", "clojure"):
+        path = ROOT_DIR / f"stdlib/src/{module}.lisp"
+        for no, line in enumerate(read_lines(path), start=1):
+            for kind, name in pattern.findall(line):
+                entries.append((name, f"{rel(path)}:{no} ({kind})"))
     return entries
 
 
@@ -131,7 +132,7 @@ def generate() -> str:
     )
     lines += render_section(
         "Bundled stdlib",
-        "Lisp-level definitions loaded by `(require \"core\")`.",
+        "Lisp-level definitions loaded by `(require \"core\")` or `(require \"clojure\")`.",
         stdlib_surface(),
     )
     return "\n".join(lines)

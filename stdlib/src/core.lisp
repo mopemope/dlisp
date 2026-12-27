@@ -654,3 +654,125 @@
   (if (and (list? binding) (>= (count binding) 2) (symbol? (first binding)))
       `(call-with-task (task ,@(rest binding)) (lambda (,(first binding)) ,@body))
       (throw "with-task requires (name function args...)")))
+
+;; Function combinators. Only the rightmost function in a composition
+;; receives the original arguments. The other functions are unary.
+(defun comp (&rest fs)
+  (cond
+    ((empty? fs) identity)
+    ((empty? (cdr fs)) (car fs))
+    (true
+      (let ((order (reverse fs)))
+        (lambda (&rest args)
+          ;; Each result is the entire argument list for the next step.
+          (car (reduce (lambda (xs f) (list (apply f xs))) args order)))))))
+
+(defun partial (f &rest prefix)
+  (if (empty? prefix)
+      f
+      (lambda (&rest args) (apply f (append prefix args)))))
+
+(defun complement (f)
+  (lambda (&rest args) (not (apply f args))))
+
+(defun juxt (f &rest fs)
+  (let ((functions (cons f fs)))
+    (lambda (&rest args)
+      (reduce (lambda (out g) (conj out (apply g args))) [] functions))))
+
+(defun fnil (f x &rest more)
+  (when (> (count more) 2)
+    (throw "fnil requires one to three defaults"))
+  (let ((defaults (cons x more))
+        (minimum (if (empty? more) 1 2)))
+    (lambda (&rest args)
+      (when (< (count args) minimum)
+        (throw "fnil received too few arguments"))
+      (apply f (map-indexed (lambda (i arg)
+                              (if (nil? arg) (nth defaults i) arg))
+                            args)))))
+
+;; Each pair gets a fresh binding so skipped steps preserve the previous
+;; value, and later tests always run after the previous step.
+(defun expand-conditional-thread (step expr clauses)
+  (when (/= (% (count clauses) 2) 0)
+    (throw "conditional threading requires test/form pairs"))
+  (while (not (empty? clauses))
+    (let ((v (gensym "#thread-")))
+      (setq expr `(let ((,v ,expr))
+                    (if ,(car clauses) ,(step (second clauses) v) ,v))))
+    (setq clauses (cdr (cdr clauses))))
+  expr)
+
+(defmacro cond-> (expr &rest clauses)
+  (expand-conditional-thread thread-first-step expr clauses))
+
+(defmacro cond->> (expr &rest clauses)
+  (expand-conditional-thread thread-last-step expr clauses))
+
+(defmacro doto (expr &rest forms)
+  (let ((v (gensym "#doto-")))
+    `(let ((,v ,expr))
+       ,@(map (lambda (form) (thread-first-step form v)) forms)
+       ,v)))
+
+;; Resolve collection operations in core's environment, even under eval.
+;; Build from the inside out. Only :while can disable a binding's body.
+;; Keep user expressions in the caller's loop scope so recur still works.
+(defun expand-comprehension (bindings body collect)
+  (unless (and (vector? bindings) (> (count bindings) 0)
+               (= (% (count bindings) 2) 0) (not (keyword? (nth bindings 0))))
+    (throw "for and doseq require a vector of binding pairs"))
+  (let* ((result (if collect (gensym "#result-") nil))
+         (bind (lambda (pattern expr inner)
+                 (cond
+                   ((symbol? pattern) `(let ((,pattern ,expr)) ,inner))
+                   ((and (vector? pattern) (every symbol? pattern))
+                    (let* ((v (gensym "#tuple-"))
+                           (pairs (map-indexed (lambda (i name) `(,name (,nth ,v ,i)))
+                                               (append pattern))))
+                      `(let ((,v ,expr)) (let ,pairs ,inner))))
+                   (true (throw "expected a name or a vector of names")))))
+         (inner (if collect
+                    `(do (setq ,result (,conj ,result ,body)) true)
+                    `(do ,@body true)))
+         (i (count bindings)))
+    (while (> i 0)
+      (setq i (- i 2))
+      (let ((key (nth bindings i))
+            (expr (nth bindings (+ i 1))))
+        (setq inner
+          (cond
+            ((= key :when) `(if ,expr ,inner true))
+            ((= key :while) `(if ,expr ,inner false))
+            ((= key :let)
+             (unless (and (vector? expr) (= (% (count expr) 2) 0))
+               (throw ":let requires a vector of binding pairs"))
+             (let ((j (count expr)))
+               (while (> j 0)
+                 (setq j (- j 2))
+                 (setq inner (bind (nth expr j) (nth expr (+ j 1)) inner)))
+               inner))
+            ((keyword? key) (throw "unknown comprehension modifier"))
+            (true
+             (let ((xs (gensym "#items-"))
+                   (item (gensym "#item-"))
+                   (active (gensym "#active-"))
+                   (k (gensym "#key-")))
+               `(let ((,xs ,expr) (,active true))
+                  (dolist (,item (cond
+                                   ((,map? ,xs) (map (lambda (,k) [,k (,get ,xs ,k)]) (,keys ,xs)))
+                                   ((,set? ,xs) (,set-items ,xs))
+                                   (true ,xs)))
+                    (when ,active (setq ,active ,(bind key item inner))))
+                  true)))))))
+    (if collect
+        `(let ((,result [])) ,inner ,result)
+        `(do ,inner nil))))
+
+(defmacro doseq (bindings &rest body)
+  (expand-comprehension bindings body false))
+
+;; Like the other dlisp collection transforms, for is eager.
+(defmacro for (bindings expr)
+  (expand-comprehension bindings expr true))

@@ -640,7 +640,28 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 _ => self.compile_function_call(op, list),
             }
         } else {
-            Err("JIT function calls not supported yet".to_string())
+            // Evaluate a computed callee once and before any argument, just
+            // like a reference to a function stored in a lexical binding.
+            let closure = if let Value::NativeFunc(_) = list[0] {
+                // Comprehensions splice these pure operations to avoid
+                // capture. Other native heads (notably blocking I/O) would
+                // also need to participate in JIT dependency tracking.
+                crate::builtins::TRACKED_COMPILED_BUILTINS
+                    .iter()
+                    .find(|(_, f)| list[0] == Value::NativeFunc(*f))
+                    .filter(|(name, _)| {
+                        matches!(
+                            *name,
+                            "map?" | "set?" | "keys" | "get" | "set-items" | "nth" | "conj"
+                        )
+                    })
+                    .and_then(|(name, _)| self.builtin_function(name))
+                    .ok_or_else(|| "unsupported native call head".to_string())?
+            } else {
+                self.compile_expr(&list[0])?
+            };
+            ensure_open_block(self);
+            self.compile_closure_call(closure, &list[1..])
         }
     }
 
@@ -650,8 +671,16 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         list: &[Value],
     ) -> Result<IrValue, String> {
         let closure = self.resolve_variable(func_var_name)?;
-        let args = self.compile_list_from_exprs(&list[1..])?;
-        self.call_closure(closure, args, list.len() - 1)
+        self.compile_closure_call(closure, &list[1..])
+    }
+
+    fn compile_closure_call(
+        &mut self,
+        closure: IrValue,
+        arguments: &[Value],
+    ) -> Result<IrValue, String> {
+        let args = self.compile_list_from_exprs(arguments)?;
+        self.call_closure(closure, args, arguments.len())
     }
 
     pub(super) fn call_closure(
