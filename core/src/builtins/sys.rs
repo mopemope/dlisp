@@ -35,6 +35,7 @@ pub fn setenv(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>> 
             Value::String(s) => s,
             _ => return Err("setenv second argument must be a string".to_string()),
         };
+        dlisp_runtime::sys::validate_setenv(name, value)?;
         unsafe {
             env::set_var(name, value);
         }
@@ -95,8 +96,8 @@ pub fn get_args(args: &[Value]) -> LocalBoxFuture<'static, Result<Value, String>
         if !args.is_empty() {
             return Err("args requires no arguments".to_string());
         }
-        let arg_strings: Vec<Value> = env::args().map(Value::String).collect();
-        Ok(Value::List(arg_strings.into()))
+        let args = dlisp_runtime::sys::process_args()?;
+        Ok(Value::List(args.into_iter().map(Value::String).collect()))
     })
 }
 

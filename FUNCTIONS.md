@@ -82,7 +82,7 @@
 - `sh` と別名の `exec` は status・stdout・stderr を keyword キーとする map を返す。`read-file` の内容と `sh` の出力に NUL が含まれる場合は捕捉可能エラー
 
 環境:
-- `getenv`, `setenv`, `cwd`, `set-cwd`, `args`, `script-args`, `exit`, `sleep`
+- `getenv`, `setenv`, `cwd`, `set-cwd`, `args`, `script-args`, `exit`, `sleep`。引数と例外は[スクリプト引数と入出力](spec.md#スクリプト引数と入出力)を参照。
 - `args` は実行ファイル名を含むプロセス引数、`script-args` はアプリケーション引数のリストを返す
 
 List:

@@ -4775,3 +4775,6 @@ mod cluster;
 
 #[path = "runtime_parity_tests/telemetry.rs"]
 mod telemetry;
+
+#[path = "runtime_parity_tests/catchable.rs"]
+mod catchable;

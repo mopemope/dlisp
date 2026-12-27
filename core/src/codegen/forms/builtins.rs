@@ -349,7 +349,12 @@ pub fn compile_builtin<M: Module>(
             list,
             ctx.builtins.funcs.dlisp_vector_get,
         ),
-        "conj" => compile_conj_builtin(ctx, list),
+        // Evaluate every argument before checking the collection. Keep the
+        // common two-argument form allocation-free at the call boundary.
+        "conj" if list.len() == 3 => {
+            compile_binary_builtin_with_throw_escape(ctx, op, list, ctx.builtins.funcs.dlisp_conj)
+        }
+        "conj" => ctx.compile_indirect_call(op, list),
         "hash-map" => compile_hash_map(ctx, list),
         "assoc" => compile_assoc(ctx, list),
         "get" => compile_get(ctx, list),
@@ -398,8 +403,15 @@ pub fn compile_builtin<M: Module>(
         "is-file?" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_is_file),
         "list-dir" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_list_dir),
         "delete-file" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_delete_file),
+        // Nonstandard arities (including zero-argument exit) go through
+        // the same runtime checks as apply, after evaluating the arguments.
+        "getenv" | "set-cwd" | "exit" if list.len() != 2 => ctx.compile_indirect_call(op, list),
+        "setenv" if list.len() != 3 => ctx.compile_indirect_call(op, list),
+        "cwd" | "args" if list.len() != 1 => ctx.compile_indirect_call(op, list),
         "getenv" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_getenv),
-        "setenv" => compile_binary_builtin(ctx, op, list, ctx.builtins.funcs.dlisp_setenv),
+        "setenv" => {
+            compile_binary_builtin_with_throw_escape(ctx, op, list, ctx.builtins.funcs.dlisp_setenv)
+        }
         "cwd" => compile_nullary(ctx, op, list, ctx.builtins.funcs.dlisp_cwd),
         "set-cwd" => compile_unary(ctx, op, list, ctx.builtins.funcs.dlisp_set_cwd),
         "args" => compile_nullary(ctx, op, list, ctx.builtins.funcs.dlisp_args),
@@ -583,7 +595,7 @@ fn compile_nullary<M: Module>(
     }
     let local_func = ctx.module.declare_func_in_func(func_id, ctx.builder.func);
     let call = ctx.builder.ins().call(local_func, &[]);
-    Ok(ctx.builder.inst_results(call)[0])
+    ctx.escape_on_thrown(ctx.builder.inst_results(call)[0])
 }
 
 fn compile_unary<M: Module>(
@@ -628,6 +640,9 @@ fn compile_unary<M: Module>(
             | "is-file?"
             | "list-dir"
             | "delete-file"
+            | "getenv"
+            | "set-cwd"
+            | "exit"
     ) {
         ctx.escape_on_thrown(result)
     } else {
@@ -835,27 +850,6 @@ fn compile_vector_literal<M: Module>(
     let args = list[1..].to_vec();
     let vec_val = Value::Vector(args.into());
     ctx.compile_expr(&vec_val)
-}
-
-fn compile_conj_builtin<M: Module>(
-    ctx: &mut FunctionTranslationContext<M>,
-    list: &[Value],
-) -> Result<IrValue, String> {
-    if list.len() < 3 {
-        return Err("conj requires at least collection and one item".to_string());
-    }
-    let mut col_val = ctx.compile_expr(&list[1])?;
-    let conj_func = ctx
-        .module
-        .declare_func_in_func(ctx.builtins.funcs.dlisp_conj, ctx.builder.func);
-
-    for item in &list[2..] {
-        let item_val = ctx.compile_expr(item)?;
-        let call = ctx.builder.ins().call(conj_func, &[col_val, item_val]);
-        col_val = ctx.builder.inst_results(call)[0];
-    }
-
-    Ok(col_val)
 }
 
 fn compile_substring<M: Module>(

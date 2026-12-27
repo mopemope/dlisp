@@ -56,9 +56,19 @@ extern "C" fn run_user_main_wrapper(_sb: *mut c_void, arg: *mut c_void) -> *mut 
 
 extern "C" fn run_closure_wrapper(_sb: *mut c_void, arg: *mut c_void) -> *mut c_void {
     unsafe {
-        let closure_ptr = arg as *mut Closure;
-        let closure = &*closure_ptr;
-        (closure.func)(closure.env);
+        let value = arg.cast::<DlispValue>();
+        // Legacy FFI closures have only a typed entry. For compiled Lisp
+        // functions use the checked entry to enforce arity and supply &rest.
+        if let Some(v) = value.as_ref()
+            && v.type_ == ValueType::Closure
+            && let Some(closure) = v.payload.closure_val.as_ref()
+            && closure.apply_ptr.is_null()
+        {
+            let func: extern "C" fn(*mut c_void) -> i64 = std::mem::transmute(closure.func_ptr);
+            func(closure.env.cast());
+        } else {
+            crate::dlisp_call_closure(value, dlisp_make_nil(), 0);
+        }
         // An uncaught `throw` inside a spawned task returns the sentinel and
         // leaves the thrown value pending on this pooled thread's
         // thread-local state. Clear it so later tasks on the same thread
@@ -104,61 +114,24 @@ pub struct Closure {
 }
 
 /// # Safety
-/// This function is unsafe because it dereferences raw pointers.
-/// The caller must ensure that `closure_ptr` points to a valid closure `DlispValue`.
+/// The pointer must be null or a live runtime value. Legacy closures
+/// without an apply entry must accept only their environment pointer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlisp_spawn(closure_ptr: *mut DlispValue) {
-    if closure_ptr.is_null() {
-        eprintln!("Type Error: spawn requires a closure");
-        std::process::abort();
-    }
-
-    let closure_data_ptr = unsafe {
-        if (*closure_ptr).type_ != ValueType::Closure {
-            eprintln!("Type Error: spawn requires a closure");
-            std::process::abort();
-        }
-
-        let inner = (*closure_ptr).payload.closure_val;
-        if inner.is_null() {
-            eprintln!("Runtime Error: closure data is null");
-            std::process::abort();
-        }
-
-        inner
-    };
-    let closure_data = unsafe { &*closure_data_ptr };
-
-    // One traced root covers the wrapper, closure record and captured
-    // environment, including the interval before worker registration.
-    let root = unsafe { crate::gc::Root::new(closure_ptr) };
-
-    let (func_ptr_val, env_ptr_val) = if crate::builtin_values::name(closure_data).is_some() {
-        (
-            call_spawned_builtin as *const () as usize,
-            closure_ptr as usize,
-        )
+    // Pin the value until the worker finishes, including the interval
+    // before worker registration. A compiled nil can be a null pointer.
+    let value = if closure_ptr.is_null() {
+        dlisp_make_nil()
     } else {
-        (closure_data.func_ptr as usize, closure_data.env as usize)
+        closure_ptr
     };
-
+    let root = unsafe { crate::gc::Root::new(value) };
     tokio::task::spawn_blocking(crate::http_cancel::spawned_worker(move || {
-        let func: extern "C" fn(*mut c_void) -> i64 = unsafe { std::mem::transmute(func_ptr_val) };
-        let env = env_ptr_val as *mut c_void;
-
-        // Construct a temporary closure on stack to pass to wrapper
-        let local_closure = Closure { func, env };
-        let local_closure_ptr = &local_closure as *const _ as *mut c_void;
-
         with_gc_registered(|| unsafe {
-            let _res = GC_call_with_stack_base(run_closure_wrapper, local_closure_ptr);
+            GC_call_with_stack_base(run_closure_wrapper, root.ptr().cast());
             drop(root);
         });
     }));
-}
-
-extern "C" fn call_spawned_builtin(closure: *mut c_void) -> i64 {
-    unsafe { crate::dlisp_call_closure(closure.cast(), std::ptr::null_mut(), 0) as i64 }
 }
 
 /// # Safety

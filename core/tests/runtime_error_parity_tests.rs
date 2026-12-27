@@ -594,3 +594,22 @@ async fn transaction_scope_covers_only_the_callback() {
         assert_eq!(probe(body, compiled).await, expected, "compiled={compiled}");
     }
 }
+
+#[tokio::test]
+async fn catchable_system_and_collection_failures_really_jit() {
+    let body = r#"[(try (getenv nil) (catch e (error? e)))
+                   (try (apply set-cwd [1]) (catch e (error? e)))
+                   (try (setenv "a=b" "x") (catch e (error? e)))
+                   (try (args 1) (catch e (error? e)))
+                   (try (cwd 1) (catch e (error? e)))
+                   (try (exit nil) (catch e (error? e)))
+                   (try (conj 1 2) (catch e (error? e)))
+                   (try (conj 1 2 (throw 3)) (catch e (= (error-value e) 3)))
+                   (try (spawn) (catch e (error? e)))]"#;
+    for compiled in [false, true] {
+        assert_eq!(
+            probe(body, compiled).await,
+            Value::vector(vec![Value::Bool(true); 9])
+        );
+    }
+}

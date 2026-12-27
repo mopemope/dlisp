@@ -330,9 +330,25 @@ static FUNCTIONS: &[(&str, Entry)] = &[
     custom!("take"),
     custom!("drop"),
     custom!("type-of"),
-    custom!("setenv"),
-    custom!("getenv"),
-    custom!("set-cwd"),
+    fixed!(
+        "setenv",
+        crate::sys::dlisp_setenv,
+        " requires exactly 2 arguments (name value)",
+        name,
+        value
+    ),
+    fixed!(
+        "getenv",
+        crate::sys::dlisp_getenv,
+        " requires exactly 1 argument (name)",
+        name
+    ),
+    fixed!(
+        "set-cwd",
+        crate::sys::dlisp_set_cwd,
+        " requires exactly 1 argument (path)",
+        path
+    ),
     custom!("abs"),
     custom!("pow"),
     custom!("max"),
