@@ -478,6 +478,16 @@ failures or file/setup errors, `2` for incorrect usage and `3` for no tests.
 - interpreter 実行では `defun` の一部が JIT 化される。固定引数、`&rest`、自己再帰、相互再帰、`spawn` を含む関数が対象で、`spawn f arg...` は zero-arg thunk に lower して実行する
 - JIT/AOT のファイル操作と `sh` は同期 I/O で実行する。JIT の I/O 待機中は interpreter の協調タスクも待機する
 
+### OpenTelemetry
+
+スクリプト実行と AOT バイナリは、送信先を指定したときだけ OTLP/HTTP でトレース、メトリクス、終了ログを送ります。ローカルの Collector で OTLP/HTTP を受け付ける場合は、次のように実行します。
+
+```sh
+OTEL_SERVICE_NAME=example OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 dlisp app.lisp
+```
+
+トレースだけを送る場合は、共通の送信先を設定せず、`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:4318/v1/traces` を指定します。`OTEL_SDK_DISABLED=true` で一括停止できます。[計測対象と送信内容](spec.md#opentelemetry)も参照してください。
+
 ## Quick Example
 
 ```lisp

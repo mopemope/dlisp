@@ -34,7 +34,7 @@ pub fn fail(
             "line":line,"column":column
         }]})
     );
-    std::process::exit(1)
+    dlisp_runtime::sys::exit_failure()
 }
 
 pub fn read(path: &Path) -> std::io::Result<String> {

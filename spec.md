@@ -721,6 +721,14 @@ SQLite はランタイムに同梱する。ローカルディスク上で、複�
 - CLI が生成する AOT 実行ファイルは、未捕捉の例外が最初に伝わった最も内側の呼び出し式の位置を報告する。ファイル名、1 起算の行・Unicode スカラー値の列、0 起算の UTF-8 バイト範囲（終了位置を含まない）をコンパイル時に記録する。テキスト表示はファイル名と行・列、JSON にはバイト範囲も含む。`require` と `import` の読み込み先は解決後のパス、同梱モジュールは `<stdlib:core>` などの名前で、元ファイルを実行時に読み直さない。展開で対応が失われた式は判明する外側の式を示す。catch 節で捕捉した位置は消去し、再送出では新しい `throw` の位置を使う。位置情報のない AST から生成した部分は位置を省略できる。
 - JIT 内の失敗は判明している呼出し境界までを示す。自動実行の main 関数などで位置が不明な場合は位置を省略する。診断のために式を再実行しない。catch 節が受け取る値に位置は含めない
 
+## OpenTelemetry
+
+- ファイル実行（interpreter / JIT）と AOT バイナリの起動時に設定を読み取る。REPL、コンパイル操作、検査、テストランナーは対象外。サービス名は `OTEL_SERVICE_NAME`、`OTEL_RESOURCE_ATTRIBUTES` の `service.name`、`dlisp` の順で決まる。`dlisp.execution.mode` は 「script」 または 「aot」。
+- 送信先の指定がなければ無効。`OTEL_EXPORTER_OTLP_ENDPOINT` には `/v1/traces`、`/v1/metrics`、`/v1/logs` を追加する。`OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_ENDPOINT` は個別に指定した URL をそのまま優先する。`OTEL_EXPORTER_OTLP_PROTOCOL` は 「http/protobuf」（既定）または 「http/json」。個別の `_PROTOCOL` も使える。gRPC、HTTP リダイレクト、プロキシ経由の送信には対応しない。`OTEL_TRACES_EXPORTER=none` などで個別に、`OTEL_SDK_DISABLED=true` で全体を無効にできる。
+- トレースは実行全体の `dlisp.run` と、その配下の `dlisp.task`、`dlisp.pmap.worker` を記録する。ネストしたワーカーは呼び出し元を親とする。`pmap` はワーカー単位で計測する。メトリクスは所要時間（秒）のヒストグラム `dlisp.operation.duration` を `dlisp.operation` と `dlisp.outcome`（「ok」 / 「error」 / 「cancelled」）ごとに集計する。`pmap` で最初の例外を起こしたワーカーは「error」、それに伴って中断されたワーカーは「cancelled」とする。
+- 終了時にルートスパンと終了ログ `dlisp.run.end` に `process.exit.code` を記録する。トレースが有効な場合はログにトレース ID とスパン ID を付ける。スクリプト本文、ファイル名、引数、例外本文、アプリケーションのログは自動で送信しない。明示したリソース属性は送信される。
+- 送信はベストエフォート。通常終了時の送信待ちは全体で最大 2 秒。明示的な `exit` とエラーによる即時終了では、診断フックを含めて最大 50 ミリ秒だけ待つ。この待機中も別スレッドの処理は進むことがある。未完了の処理、強制終了、送信エラーや時間切れの場合は記録が届かないことがある。
+
 ## 構文検査
 - `dlisp --check FILE [--format text|json]` は指定した UTF-8 ファイルだけをパースする。マクロ展開、依存先の読み込み、評価、JIT、AOT は行わない。名前解決や型の正しさは保証しない
 - 終了コードは構文正常で `0`、読取失敗または構文エラーで `1`、引数の誤りで `2`。既定の `--format text` はエラー時だけ標準エラー出力に表示する

@@ -4772,3 +4772,6 @@ mod storage_supervision;
 
 #[path = "runtime_parity_tests/cluster.rs"]
 mod cluster;
+
+#[path = "runtime_parity_tests/telemetry.rs"]
+mod telemetry;

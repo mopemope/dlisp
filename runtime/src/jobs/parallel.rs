@@ -31,7 +31,7 @@ impl Group {
         let mut jobs = Vec::with_capacity(count);
         let mut workers = Vec::with_capacity(count);
         for _ in 0..count {
-            let worker = Worker::with_permit(permits.split(1).unwrap(), None);
+            let worker = Worker::with_permit(permits.split(1).unwrap(), None, "dlisp.pmap.worker");
             jobs.push(worker.job.clone());
             workers.push(worker);
         }
@@ -56,6 +56,9 @@ impl Group {
     // Publish the first failure before calling this so secondary errors
     // from interrupted peers cannot overwrite the original exception.
     pub fn cancel(&self) {
+        // The first failing lane also receives group cancellation. Preserve
+        // its error in telemetry without changing cancellation or job state.
+        http_cancel::mark_worker_failure();
         self.next.store(self.len, Ordering::Relaxed);
         for job in &self.jobs {
             job.cancel();

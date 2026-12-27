@@ -15,7 +15,10 @@ h3 = { version = "0.0.9", features = ["i-implement-a-third-party-backend-and-opt
 h3-quinn = "0.0.12"
 quinn = { version = "0.11", default-features = false, features = ["rustls-aws-lc-rs", "runtime-tokio"] }
 http = "1"
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "blocking"] }
+opentelemetry = { version = "0.33.1", default-features = false, features = ["trace", "metrics", "logs"] }
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace", "metrics", "logs"] }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "http-json", "reqwest-blocking-client", "logs"] }
 bytes = "1"
 tungstenite = "0.30"
 base64 = "0.22"

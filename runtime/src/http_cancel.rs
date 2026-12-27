@@ -39,6 +39,7 @@ impl Watch {
 pub(crate) struct Request {
     id: u64,
     jobs: Vec<Arc<Watch>>,
+    operation: Option<Arc<crate::telemetry::Operation>>,
     deadline: Option<Instant>,
     source: Source,
     start: Instant,
@@ -63,6 +64,7 @@ impl Request {
         Arc::new(Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             jobs,
+            operation: parent.as_ref().and_then(|p| p.operation.clone()),
             deadline: parent.and_then(|p| p.deadline),
             source,
             start: Instant::now(),
@@ -247,7 +249,7 @@ pub(crate) struct JobScope {
     token: Option<Arc<Token>>,
 }
 impl JobScope {
-    pub(crate) fn new(job: crate::jobs::Job, timeout: Option<u64>) -> Self {
+    pub(crate) fn new(job: crate::jobs::Job, timeout: Option<u64>, name: &'static str) -> Self {
         let token = stack(|s| s.borrow().last().and_then(|a| a.token.clone()));
         let http = current().and_then(|r| match &r.source {
             Source::Job(parent) => parent.clone(),
@@ -258,10 +260,17 @@ impl JobScope {
         if let Some(due) = timeout.and_then(|ms| r.start.checked_add(Duration::from_millis(ms))) {
             r.deadline = Some(r.deadline.map_or(due, |old| old.min(due)));
         }
+        // The request follows the work across LocalSet polls and OS threads.
+        r.operation = crate::telemetry::Operation::worker(name, r.operation.as_deref());
         r.jobs.push(Arc::new(Watch {
             signal: Mutex::new(Signal::Active(job)),
         }));
         Self { request, token }
+    }
+    pub(crate) fn record(&self, outcome: &'static str) {
+        if let Some(operation) = &self.request.operation {
+            operation.end(outcome);
+        }
     }
     pub(crate) fn finish(&self, cancelled: bool) {
         *self.request.jobs.last().unwrap().signal.lock().unwrap() = Signal::Finished(cancelled);
@@ -368,6 +377,15 @@ pub(crate) fn current() -> Option<Arc<Request>> {
                 .map(|a| a.request.clone())
         })
     })
+}
+
+pub(crate) fn mark_worker_failure() {
+    if let Some(request) = current()
+        && let Some(operation) = &request.operation
+        && !request.cancelled()
+    {
+        operation.mark_failed();
+    }
 }
 
 pub fn check() -> Result<(), String> {

@@ -163,13 +163,17 @@ impl Worker {
         let Some(permit) = permit else {
             return Ok((Job::new(false), None));
         };
-        let worker = Self::with_permit(permit, timeout);
+        let worker = Self::with_permit(permit, timeout, "dlisp.task");
         Ok((worker.job.clone(), Some(worker)))
     }
 
-    fn with_permit(permit: SemaphorePermit<'static>, timeout: Option<u64>) -> Self {
+    fn with_permit(
+        permit: SemaphorePermit<'static>,
+        timeout: Option<u64>,
+        name: &'static str,
+    ) -> Self {
         let job = Job::new(true);
-        let scope = http_cancel::JobScope::new(job.clone(), timeout);
+        let scope = http_cancel::JobScope::new(job.clone(), timeout, name);
         Self {
             job,
             slot: Some(permit),
@@ -185,6 +189,8 @@ impl Worker {
             Ok(v) => State::Done(v as usize),
             Err(e) => State::Failed(e as usize),
         };
+        // Publish the span before a joiner can flush the process session.
+        self.scope.record(state.name());
         // A successful join must already be able to reuse the worker slot.
         drop(self.slot.take());
     }
@@ -204,6 +210,7 @@ impl Drop for Worker {
         let mut state = self.job.state();
         if state.pending() {
             *state = State::Cancelled;
+            self.scope.record(state.name());
             drop(self.slot.take());
         }
         let cancelled = matches!(*state, State::Cancelled);

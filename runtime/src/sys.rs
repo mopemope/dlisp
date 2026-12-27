@@ -41,13 +41,13 @@ pub fn run_script_exit_hook() {
 
 #[doc(hidden)]
 pub fn exit_script(code: i32) -> ! {
+    let deadline = Instant::now() + EXIT_DIAGNOSTIC_TIMEOUT;
     if SCRIPT_EXIT_HOOK
         .get()
         .is_some_and(|hook| !hook.once.is_completed())
     {
         // Keep exit independent of a blocked stderr, even if a different
         // thread is already writing the report through the same hook.
-        let deadline = Instant::now() + EXIT_DIAGNOSTIC_TIMEOUT;
         let (finished, completion) = mpsc::channel();
         if std::thread::Builder::new()
             .spawn(move || {
@@ -59,7 +59,15 @@ pub fn exit_script(code: i32) -> ! {
             let _ = completion.recv_timeout(deadline.saturating_duration_since(Instant::now()));
         }
     }
-    std::process::exit(code)
+    std::process::exit(crate::telemetry::flush_until(code, deadline))
+}
+
+/// The caller already reported the error. Do not run the JIT explanation
+/// hook again, in particular when emitting machine-readable diagnostics.
+#[doc(hidden)]
+pub fn exit_failure() -> ! {
+    let deadline = Instant::now() + EXIT_DIAGNOSTIC_TIMEOUT;
+    std::process::exit(crate::telemetry::flush_until(1, deadline))
 }
 
 /// Initializes the application arguments once, before a script starts.
