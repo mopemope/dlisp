@@ -126,6 +126,7 @@ SQLite
 - `db-open`, `db-close`, `db-execute`, `db-query`, `db-transaction` でローカル DB の接続、更新、問い合わせ、一括処理を行う
 
 Concurrency:
+- `pmap` は並列度を指定してリストまたはベクターの各要素を並行処理し、結果を入力順に返す
 - `task`, `task-timeout`, `task?`, `await`, `join`, `cancel`, `task-status` で結果を待つタスクを管理する
 - `monotonic-ms`, `unix-ms`, `deadline-ms`, `remaining-ms` は時刻と期限をミリ秒単位で扱う
 - `gc-root-count` は Rust 側が保持する明示的な GC ルートの数を返す。循環参照の回収時期によって変動する。メモリ使用量の測定には使えない

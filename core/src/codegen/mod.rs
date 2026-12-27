@@ -45,6 +45,7 @@ pub const COMPILED_BUILTINS: &[&str] = &[
     "set-items",
     "ref",
     "ref?",
+    "pmap",
     "task",
     "task-timeout",
     "await",

@@ -39,6 +39,7 @@ pub fn compile_builtin<M: Module>(
         "task" => ctx.compile_indirect_call(op, list),
         "task-timeout" => ctx.compile_indirect_call(op, list),
         "await" => ctx.compile_indirect_call(op, list),
+        "pmap" => ctx.compile_indirect_call(op, list),
         "join" => ctx.compile_indirect_call(op, list),
         "cancel" => ctx.compile_indirect_call(op, list),
         "task-status" => ctx.compile_indirect_call(op, list),

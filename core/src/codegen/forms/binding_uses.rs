@@ -240,8 +240,10 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
         _ => {
             // A returned lambda can receive an evaluator-only callback
             // long after we have chosen how to build its environment.
-            uses.lambda_needs_scope |=
-                in_lambda && (bound.contains(op) || crate::forms::defun::is_callback_form(op));
+            uses.lambda_needs_scope |= in_lambda
+                && (bound.contains(op)
+                    || op == "pmap"
+                    || crate::forms::defun::is_callback_form(op));
             if !is_codegen_special_form(op) && !is_interpreter_only_special_form(op) {
                 visit_expr(head, bound, in_lambda, uses);
             }

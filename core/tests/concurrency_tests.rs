@@ -291,3 +291,59 @@ async fn recv_without_local_peers_stays_compiled() {
         Value::Integer(42)
     );
 }
+
+#[tokio::test]
+async fn pmap_is_compiled_and_preserves_input_order() {
+    let (mut i, mut e) = setup();
+    eval_str(
+        "(defun parallel (xs) (pmap 2 (lambda (x) (* x x)) xs))",
+        &mut i,
+        &mut e,
+    )
+    .await;
+    assert!(matches!(
+        e.borrow().get("parallel"),
+        Some(Value::UserFunc {
+            jit_code: Some(_),
+            ..
+        })
+    ));
+    assert_eq!(
+        eval_str("(parallel [3 1 2])", &mut i, &mut e).await,
+        Value::vector(vec![
+            Value::Integer(9),
+            Value::Integer(1),
+            Value::Integer(4)
+        ])
+    );
+}
+
+#[tokio::test]
+async fn pmap_callbacks_preserve_rebindings_in_returned_and_thrown_closures() {
+    for body in [
+        "(nth (pmap 1 (lambda (x) (lambda () (val))) [0]) 0)",
+        "(try (pmap 1 (lambda (x) (throw (lambda () (val)))) [0]) (catch e (error-value e)))",
+        "(let ((f nil)) (pmap 1 (lambda (x) (setq f (lambda () (val)))) [0]) f)",
+    ] {
+        let (mut i, mut e) = setup();
+        let program = format!(
+            "(defun val () 1)
+             (defun make () {body})
+             (defvar f (make))
+             (defun val () 2)
+             (f)"
+        );
+        assert_eq!(
+            eval_str(&program, &mut i, &mut e).await,
+            Value::Integer(2),
+            "{body}"
+        );
+        assert!(matches!(
+            e.borrow().get("make"),
+            Some(Value::UserFunc {
+                jit_code: Some(_),
+                ..
+            })
+        ));
+    }
+}

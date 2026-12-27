@@ -170,6 +170,7 @@
 - `path-name`
 - `path-parent`
 - `path-stem`
+- `pmap`
 - `pow`
 - `print`
 - `print-str`

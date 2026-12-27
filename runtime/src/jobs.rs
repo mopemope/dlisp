@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 type Ptr = *mut DlispValue;
-static SLOTS: Semaphore = Semaphore::const_new(256);
+pub mod parallel;
+const MAX_TASKS: usize = 256;
+static SLOTS: Semaphore = Semaphore::const_new(MAX_TASKS);
 
 #[derive(Clone, Copy)]
 enum State {
@@ -37,6 +39,20 @@ impl State {
 #[derive(Clone)]
 pub struct Job(Root);
 impl Job {
+    fn new(active: bool) -> Self {
+        unsafe {
+            let data = dlisp_gc_malloc(std::mem::size_of::<Mutex<State>>()).cast::<Mutex<State>>();
+            data.write(Mutex::new(if active {
+                State::Running(http_cancel::scope_id())
+            } else {
+                State::Cancelled
+            }));
+            let ptr = dlisp_gc_malloc(std::mem::size_of::<DlispValue>()).cast::<DlispValue>();
+            ptr.write(DlispValue::new_opaque(ValueType::Task, data.cast()));
+            Self(Root::new(ptr))
+        }
+    }
+
     /// # Safety
     /// The pointer must denote a live runtime value.
     pub unsafe fn from_ptr(p: Ptr) -> Result<Self, &'static str> {
@@ -101,30 +117,23 @@ impl Worker {
         } else {
             Some(SLOTS.try_acquire().map_err(|_| "task limit reached")?)
         };
-        unsafe {
-            let data = dlisp_gc_malloc(std::mem::size_of::<Mutex<State>>()).cast::<Mutex<State>>();
-            data.write(Mutex::new(if permit.is_some() {
-                State::Running(http_cancel::scope_id())
-            } else {
-                State::Cancelled
-            }));
-            let ptr = dlisp_gc_malloc(std::mem::size_of::<DlispValue>()).cast::<DlispValue>();
-            ptr.write(DlispValue::new_opaque(ValueType::Task, data.cast()));
-            let job = Job(Root::new(ptr));
-            let Some(permit) = permit else {
-                return Ok((job, None));
-            };
-            let scope = http_cancel::JobScope::new(job.clone(), timeout);
-            Ok((
-                job.clone(),
-                Some(Self {
-                    job,
-                    _slot: permit,
-                    scope,
-                }),
-            ))
+        let Some(permit) = permit else {
+            return Ok((Job::new(false), None));
+        };
+        let worker = Self::with_permit(permit, timeout);
+        Ok((worker.job.clone(), Some(worker)))
+    }
+
+    fn with_permit(permit: SemaphorePermit<'static>, timeout: Option<u64>) -> Self {
+        let job = Job::new(true);
+        let scope = http_cancel::JobScope::new(job.clone(), timeout);
+        Self {
+            job,
+            _slot: permit,
+            scope,
         }
     }
+
     fn finish(&self, result: Result<Ptr, Ptr>) {
         let cancelled = self.scope.cancelled();
         let mut state = self.job.state();
