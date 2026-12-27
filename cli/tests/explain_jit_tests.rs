@@ -1752,3 +1752,152 @@ fn stored_callbacks_follow_bindings_helpers_and_channel_values() {
         b"[:failed :failed :failed :failed :failed :failed :failed]\n"
     );
 }
+
+#[test]
+fn shared_counter_instances_survive_rebinding_and_evaluator_calls() {
+    let output = run(
+        &TempDir::new().unwrap(),
+        r#"
+        (defun pair (n)
+          [(lambda (d) (setq n (+ n d))) (lambda () n) (lambda (v) (setq n v))])
+        (defvar p (pair 2))
+        (defvar q (pair 100))
+        (defun bump (d) ((nth p 0) d))
+        (defun read-count () ((nth p 1)))
+        (print [(bump 3) (read-count) ((nth q 0) 2)])
+        (setq + (lambda (x y) (- x y)))
+        (print [(bump 2) (read-count) ((nth p 0) 1) ((nth q 1))])
+        (setq + (lambda (x y) (eval 40)))
+        (print [(bump 8) (read-count)])
+        (setq + (lambda (x y) (* x y)))
+        (print [(bump 2) (read-count)])
+    "#,
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"[5 5 102]\n[3 3 2 102]\n[40 40]\n[80 80]\n");
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert!(log.contains("JIT pair: compiled\n"), "{log}");
+}
+
+#[test]
+fn indirect_calls_revalidate_their_targets_before_execution() {
+    let output = run(
+        &TempDir::new().unwrap(),
+        r#"
+        (defun inc (n) (+ n 1))
+        (defvar fs [inc (lambda (n) (+ n 2))])
+        (defvar dict {:add inc})
+        (defun through (i x) ((nth fs i) x))
+        (defun select-op (k x) ((get dict k) x))
+        (defun call (f x) (f x))
+        (print [(through 1 10) (select-op :add 10) (call inc 10)])
+        (setq + (lambda (x y) (- x y)))
+        (print [(through 0 10) (through 1 10) (select-op :add 10) (call inc 10)])
+        (setq + (lambda (x y) (* x y)))
+        (print [(through 1 10) (select-op :add 10) (call inc 10)])
+    "#,
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"[12 11 11]\n[9 8 9 9]\n[20 10 10]\n");
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert!(log.contains("JIT call: compiled\n"), "{log}");
+    assert!(log.contains("JIT through: compiled\n"), "{log}");
+    assert!(log.contains("JIT select-op: compiled\n"), "{log}");
+}
+
+#[test]
+fn shared_slots_preserve_evaluator_only_values_and_resume_without_replaying_writes() {
+    let out = run(
+        &TempDir::new().unwrap(),
+        r#"
+        (defun mk (n) [(lambda (v) (setq n v)) (lambda () n)
+                       (lambda (x) (setq n (+ n x)) (throw n))])
+        (defvar p (mk 1))
+        (defvar ids {(nth p 1) 42})
+        ((nth p 0) (lambda () (eval 17)))
+        (print (((nth p 1))))
+        ((nth p 0) 3)
+        (print (try ((nth p 2) 2) (catch e (error-value e))))
+        (setq + (lambda (a b) (- a b)))
+        (print (try ((nth p 2) 1) (catch e (error-value e))))
+        (print [((nth p 1)) (get ids (nth p 1))])
+    "#,
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"17\n5\n4\n[4 42]\n");
+    assert!(String::from_utf8(out.stderr)
+        .unwrap()
+        .contains("JIT mk: compiled\n"));
+}
+
+#[test]
+fn indirect_relink_does_not_export_private_targets_or_override_shadowed_selectors() {
+    let out = run(
+        &TempDir::new().unwrap(),
+        r#"
+        (defun f (x) (+ x 1))
+        (defvar ops [f])
+        (defun retrieve () (nth ops 0))
+        (defun shadow (nth x) ((nth ops 0) x))
+        (defun via (x) (apply (nth ops 0) [x]))
+        (setq + (lambda (a b) (- a b)))
+        (print [(via 5) (get {f 42} (retrieve)) (shadow (lambda (v k) (lambda (y) 100)) 1)])
+        (setq + (lambda (a b) (eval 77)))
+        (print [(via 5) ((retrieve) 5)])
+    "#,
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"[4 42 100]\n[77 77]\n");
+}
+
+#[test]
+fn relink_follows_the_nearest_shared_binding_across_evaluator_scopes() {
+    let out = run(
+        &TempDir::new().unwrap(),
+        r#"
+        (defun mk (n) [(lambda (x) (setq n x)) (lambda () (lambda () n))
+                       (lambda () (let ((n 21)) (lambda () n)))])
+        (defvar p (mk 1))
+        ((nth p 0) (lambda () (eval 17)))
+        (defvar read ((nth p 1)))
+        (defvar local ((nth p 2)))
+        ((nth p 0) 1)
+        (defun demo (w r) (w 7) (r))
+        (print [(read) (demo (nth p 0) read) (read) (demo (nth p 0) local)])
+        "#,
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"[1 7 7 21]\n");
+    let log = String::from_utf8(out.stderr).unwrap();
+    assert!(log.contains("JIT demo: compiled\n"), "{log}");
+}
+
+#[test]
+fn evaluator_only_slot_values_outlive_siblings_without_pinning_discarded_slots() {
+    let out = run(
+        &TempDir::new().unwrap(),
+        r#"
+        (defun mk (n) [(lambda (x) (setq n x)) (lambda () n)])
+        (defun use (p x) ((nth p 0) x) nil)
+        (defvar p (mk 1))
+        (use p (lambda () (eval 17)))
+        (defvar start (gc-root-count))
+        (dotimes (i 500) (use (mk 42) (lambda () (eval 99))))
+        (print [(< (- (gc-root-count) start) 10) (((nth p 1)))])
+        "#,
+        &[],
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"[true 17]\n");
+}

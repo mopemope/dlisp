@@ -412,9 +412,10 @@ observed when compiled functions fell back to the interpreter. For example,
 a function that reads a variable declared later with `defvar` can appear as
 `compiled after retry`. A `compiled` entry alone does not prove the function ran.
 When a function is rebound, the JIT checks the current target before a call.
-It can compile a direct call with the new target while keeping saved function
-values usable as Map keys. If it cannot verify a target, such as a replaced
-callback inside a vector, the report can show an interpreter boundary.
+This includes callbacks passed as arguments or selected with `nth` or `get`.
+Closures that share a mutable local keep seeing each other's updates across
+JIT and interpreter calls. If a target needs the interpreter, for example
+because it uses `eval`, the report can show an interpreter boundary.
 
 Place `--explain-jit` before the script file to enable the summary. The `exit`
 builtin gives the summary up to 50 ms to finish, so a slow stderr reader can

@@ -52,11 +52,15 @@ across compiled collection operations.
 
 Compiled function identities remain available as Map keys. The JIT can exchange
 closures through `jit_runner::Bridge` without loading a module. Check standalone
-closures with arguments and immutable lexical captures. In `core/src/jit/live.rs`,
+closures with arguments, immutable captures and shared mutable locals. In `core/src/jit/live.rs`,
 the finalized entry selects the capture layout, while the Map key identifies
 the function. Verify both after rebinding. Relinking caches factories by
-syntax and supplies the current callees on each call. Keep shared mutable
-captures and unverified call targets on the evaluator path. Test both directions,
+syntax and supplies the current callees on each call. Reuse the original
+traced slot for a shared capture, including when recovering the evaluator
+scope. Check descendants and shadowing, distinct factory invocations and
+writes through an interpreter-only target. Force GC with a live sibling and
+discarded instances to check the lifetime of evaluator-only values. Verify indirect calls through function arguments,
+`nth`, `get` and `apply`. Never return a private adapter as a function value. Test both directions,
 including functions nested in collections and thrown values. With `clojure`,
 check dispatch after registration changes via `core/src/jit/values.rs` and
 `cli/tests/explain_jit_tests.rs`. Top-level declarations still bind evaluator

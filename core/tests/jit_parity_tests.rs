@@ -1930,3 +1930,109 @@ async fn rebound_calls_use_the_current_target_even_without_evaluator_bodies() {
         );
     }
 }
+
+#[tokio::test]
+async fn shared_slots_and_indirect_dispatch_survive_multiple_rebindings() {
+    for compiled in [false, true] {
+        let mut interpreter = Interpreter::new();
+        let mut env = default_env();
+        for form in parse(
+            r#"
+            (defun pair (n)
+              [(lambda (d) (setq n (+ n d))) (lambda () n) (lambda (v) (setq n v))])
+            (defun run (p d) ((nth p 0) d))
+            (defun select-op (m k x) ((get m k) x))
+            (defun call (f x) (f x))
+        "#,
+        )
+        .unwrap()
+        {
+            interpreter.eval(form, &mut env).await.unwrap();
+        }
+        for name in ["pair", "run", "select-op", "call"] {
+            let mut f = env.borrow().get(name).unwrap();
+            let Value::UserFunc { body, jit_code, .. } = &mut f else {
+                panic!("{name}")
+            };
+            assert!(jit_code.is_some(), "{name}");
+            if compiled {
+                body.clear();
+            } else {
+                *jit_code = None;
+            }
+            env.borrow_mut().set(name.into(), f);
+        }
+        for form in
+            parse("(defvar p (pair 1)) (defvar q (pair 10)) (defvar m {:op (nth p 0)})").unwrap()
+        {
+            interpreter.eval(form, &mut env).await.unwrap();
+        }
+        let Some(Value::Vector(pair)) = env.borrow().get("p") else {
+            panic!("missing pair")
+        };
+        assert_eq!(matches!(pair[0], Value::Compiled(_)), compiled);
+        let mut results = Vec::new();
+        for form in parse(
+            r#"
+            (run p 3)
+            (do (setq + (lambda (a b) (- a b))) (select-op m :op 2))
+            (call (nth q 0) 3)
+            ((nth p 1))
+            (do (setq + (lambda (a b) (eval 42))) ((nth p 0) 1))
+            ((nth p 1))
+            (do (setq + (lambda (a b) (* a b))) (run p 2))
+            ((nth q 1))
+        "#,
+        )
+        .unwrap()
+        {
+            results.push(interpreter.eval(form, &mut env).await.unwrap());
+        }
+        assert_eq!(results, [4, 2, 7, 2, 42, 42, 84, 7].map(Value::Integer));
+    }
+}
+
+#[tokio::test]
+async fn collection_keeps_live_slot_overrides_and_releases_discarded_values() {
+    let mut interpreter = Interpreter::new();
+    let mut env = default_env();
+    for form in parse(
+        r#"
+        (defun mk (n) [(lambda (x) (setq n x)) (lambda () n)])
+        (defun use (p x) ((nth p 0) x) nil)
+        (defvar p (mk 1))
+        (defvar f (lambda () (eval 17)))
+        (use p f)
+        "#,
+    )
+    .unwrap()
+    {
+        interpreter.eval(form, &mut env).await.unwrap();
+    }
+    assert!(matches!(
+        env.borrow().get("mk"),
+        Some(Value::UserFunc {
+            jit_code: Some(_),
+            ..
+        })
+    ));
+    let before = std::rc::Rc::strong_count(&env);
+    for _ in 0..4 {
+        let form = parse("(dotimes (i 128) (use (mk 42) f))")
+            .unwrap()
+            .remove(0);
+        interpreter.eval(form, &mut env).await.unwrap();
+        unsafe extern "C" {
+            fn GC_gcollect();
+        }
+        unsafe { GC_gcollect() };
+    }
+    // Each retained f owns a reference to the lexical scope. Allow for
+    // conservative stack retention and lazy cleanup on subsequent writes.
+    assert!(std::rc::Rc::strong_count(&env) < before + 256);
+    let read = parse("(((nth p 1)))").unwrap().remove(0);
+    assert_eq!(
+        interpreter.eval(read, &mut env).await.unwrap(),
+        Value::Integer(17)
+    );
+}
