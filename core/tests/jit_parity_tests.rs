@@ -1804,3 +1804,45 @@ async fn assert_record_pipeline(format: &str, source: &str, expected: &str) {
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(dir).unwrap();
 }
+
+#[tokio::test]
+async fn standalone_callbacks_and_wide_calls_preserve_effects() {
+    let definitions = r#"
+        (defvar counter 0)
+        (defun make-reader (n) (lambda () n))
+        (defun invoke (f v) (f v))
+        (defun wide (a b c d e f g h i) (setq counter (+ counter 1)) (throw (+ a i)))
+        (defun tail (a b c d e f g h &rest rest) [h (if rest (nth rest 1) 0)])
+    "#;
+    for compiled in [false, true] {
+        let mut interpreter = Interpreter::new();
+        let mut env = default_env();
+        for form in parse(definitions).unwrap() {
+            interpreter.eval(form, &mut env).await.unwrap();
+        }
+        for name in ["make-reader", "invoke", "wide", "tail"] {
+            let mut function = env.borrow().get(name).unwrap();
+            let Value::UserFunc { jit_code, body, .. } = &mut function else {
+                unreachable!()
+            };
+            if compiled {
+                assert!(jit_code.is_some(), "{name}");
+                body.clear();
+            } else {
+                *jit_code = None;
+            }
+            env.borrow_mut().set(name.into(), function);
+        }
+        let source = r#"(let ((f (make-reader 40)))
+            [(f) (+ (f) 2) (invoke (lambda (x) (+ x 1)) 41)
+             (try (wide 1 2 3 4 5 6 7 8 9) (catch e (error-value e))) counter
+             (tail 1 2 3 4 5 6 7 8) (tail 1 2 3 4 5 6 7 8 9 10)])"#;
+        assert_eq!(
+            interpreter
+                .eval(parse(source).unwrap().remove(0), &mut env)
+                .await
+                .unwrap(),
+            parse("[40 42 42 10 1 [8 0] [8 10]]").unwrap().remove(0)
+        );
+    }
+}

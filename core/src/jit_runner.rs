@@ -18,6 +18,7 @@ pub(crate) unsafe fn encode_global(
             value,
             &mut Bridge {
                 jit: Some(interpreter),
+                global: Some(value),
                 ..Default::default()
             },
         )
@@ -32,11 +33,20 @@ pub(crate) unsafe fn encode_global(
 struct Bridge<'a, 'j> {
     jit: Option<&'j mut crate::interpreter::Interpreter>,
     env: Option<&'j crate::environment::Environment>,
+    global: Option<&'a Value>,
+    temporary: Option<&'a Value>,
+    other_callable: bool,
     originals: std::collections::HashMap<*mut DlispValue, &'a Value>,
     roots: *mut DlispValue,
 }
 
 unsafe fn encode<'a>(value: &'a Value, syntax: &mut Bridge<'a, '_>) -> Option<*mut DlispValue> {
+    if matches!(value, Value::NativeFunc(_) | Value::Compiled(_)) {
+        if syntax.temporary.is_some() {
+            return None;
+        }
+        syntax.other_callable = true;
+    }
     match value {
         Value::Integer(v) => Some(dlisp_runtime::dlisp_make_int(*v)),
         Value::Float(v) => Some(dlisp_runtime::dlisp_make_float(*v)),
@@ -95,7 +105,32 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut Bridge<'a, '_>) -> Option<*m
             }
             Some(map)
         }
-        Value::UserFunc { .. } => {
+        Value::UserFunc { jit_code, env, .. } => {
+            // The dependency checker can revisit a named function in a
+            // global slot, but not a function nested in a collection.
+            if let Some(global) = syntax.global
+                && (jit_code.is_none() || !std::ptr::eq(global, value))
+                && !env.as_ref()?.borrow().has_loaded_module("clojure")
+            {
+                return None;
+            }
+            // A second callable could store the temporary adapter in a
+            // closure, atom or channel. Multiple references to the same
+            // callback (e.g. a Map key and its lookup argument) are safe.
+            if !env.as_ref()?.borrow().has_loaded_module("core") {
+                if syntax.other_callable || syntax.temporary.is_some_and(|f| f != value) {
+                    return None;
+                }
+                syntax.temporary = Some(value);
+            }
+            if jit_code.is_none()
+                && let Some((ptr, _)) = syntax
+                    .originals
+                    .iter()
+                    .find(|(_, original)| **original == value)
+            {
+                return Some(*ptr);
+            }
             let Value::Compiled(f) = syntax.jit.as_deref_mut()?.callable(value)? else {
                 return None;
             };
@@ -420,7 +455,7 @@ pub(crate) enum JitCall {
 }
 
 pub(crate) async fn invoke_closure(
-    jit: &mut crate::interpreter::Interpreter,
+    jit: Option<&mut crate::interpreter::Interpreter>,
     f: &crate::ast::CompiledClosure,
     args: Vec<Value>,
     env: &std::cell::RefCell<crate::environment::Environment>,
@@ -433,7 +468,7 @@ pub(crate) async fn invoke_closure(
         Value::list(args)
     };
     let mut syntax = Bridge {
-        jit: Some(jit),
+        jit,
         ..Default::default()
     };
     unsafe {
@@ -508,6 +543,8 @@ pub(crate) unsafe fn invoke_jit_function(
     unsafe { invoke_with_adapters(code_ptr, fixed_arity, has_rest, args, None, None) }
 }
 
+pub(crate) const DIRECT_SLOTS: usize = 8;
+
 pub(crate) unsafe fn invoke_with_adapters(
     code_ptr: *const u8,
     fixed_arity: usize,
@@ -520,7 +557,7 @@ pub(crate) unsafe fn invoke_with_adapters(
 
     // Boehm scans the stack, but not the backing storage of a Rust Vec.
     // Root each converted argument while later arguments can trigger a GC.
-    let mut slots = [std::ptr::null_mut(); 8];
+    let mut slots = [std::ptr::null_mut(); DIRECT_SLOTS];
     if fixed_arity > args.len() || fixed_arity > slots.len() - usize::from(has_rest) {
         return JitCall::NotExecuted;
     }

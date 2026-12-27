@@ -50,15 +50,24 @@ to distinguish presence from the stored value. Lambda keys use their source
 form and the identity of the captured lexical scope. Explicit empty List values retain their type
 across compiled collection operations.
 
-Compiled function identities remain available as Map keys. With `core` loaded,
-the JIT can exchange closures through `jit_runner::Bridge`. Test both directions,
+Compiled function identities remain available as Map keys. The JIT can exchange
+closures through `jit_runner::Bridge` without loading a module. Check standalone
+zero-argument closures with lexical captures, and retain the evaluator
+when a later call may need its bindings or arguments. Test both directions,
 including functions nested in collections and thrown values. With `clojure`,
 check dispatch after registration changes via `core/src/jit/values.rs` and
 `cli/tests/explain_jit_tests.rs`. Top-level declarations still bind evaluator
 names. The hierarchy and method registry use shared, GC-traced slots.
 
-Retain the evaluator for closure-bearing returns outside the module's
-dependency graph and for callbacks that can block cooperative tasks. Return analysis follows the arguments that can reach the result
+For standalone scripts, test shared `defvar` slots before and after `setq`,
+including declarations that unblock pending functions. Only unresolved
+`defun` bindings enter the retry batch. Calls beyond eight ABI slots use
+the generated closure adapter. Check both empty and nonempty `&rest`.
+Use `--explain-jit` for observed call boundaries and clear the evaluator
+body in parity tests to prove the machine code ran.
+
+Retain the evaluator for closure-bearing returns with unstable user links
+and for callbacks that can block cooperative tasks. Return analysis follows the arguments that can reach the result
 through named helpers and local lambdas, including `&rest` and calls resolved
 by later definitions. A call through an unknown function value can return
 one of its arguments. The analysis follows condition-only `cond` branches,

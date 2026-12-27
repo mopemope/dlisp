@@ -39,6 +39,7 @@
 
 補足:
 - `defmacro` は registry ではなく evaluator 側で特別扱いされる
+- `defun` は標準ライブラリを読み込まずに、9 個以上の引数、トップレベルの `defvar` の参照・更新、クロージャーの受け渡しを JIT で扱える。
 - `defun` の JIT は、ヘルパーの引数を経由して変換できない関数値を返すと判定した呼び出しを本体の実行前に interpreter へ切り替える。詳細は spec.md の `defun` の節。
 
 ## Builtins

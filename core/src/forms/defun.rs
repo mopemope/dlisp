@@ -12,7 +12,7 @@ mod closure_returns;
 pub(crate) use closure_returns::ClosureReturnRegistry;
 
 pub(crate) fn is_codegen_special_form(name: &str) -> bool {
-    if crate::forms::records::stream_operation(name).is_some() {
+    if crate::forms::records::stream_operation(name).is_some() || is_callback_form(name) {
         return true;
     }
     matches!(
@@ -20,7 +20,6 @@ pub(crate) fn is_codegen_special_form(name: &str) -> bool {
         "if" | "let"
             | "let*"
             | "lambda"
-            | "spawn"
             | "quote"
             | "setq"
             | "defvar"
@@ -38,6 +37,13 @@ pub(crate) fn is_codegen_special_form(name: &str) -> bool {
             | "recur"
             | "try"
             | "throw"
+    )
+}
+
+pub(crate) fn is_callback_form(name: &str) -> bool {
+    matches!(
+        name,
+        "spawn"
             | "map"
             | "map-indexed"
             | "apply"
@@ -386,7 +392,7 @@ fn find_uncompiled_call<'a>(
     }
 }
 
-// JIT functions have no AOT global slots. Bind only free imported constants
+// Imported constants have no JIT slots. Bind only free imported constants
 // in an outer lexical scope of the compiled body. Keep the evaluator's AST
 // and its source spans intact, and never substitute a local value as syntax.
 fn compilation_body<'a>(
@@ -414,7 +420,7 @@ fn compilation_body<'a>(
     Cow::Owned(vec![Value::List(form.into())])
 }
 
-fn retry_pending_jit_functions(
+pub(super) fn retry_pending_jit_functions(
     jit: &mut JIT,
     explanation: Option<(&JitExplanation, &FormRegistry)>,
     env: &mut Rc<RefCell<Environment>>,
@@ -422,9 +428,9 @@ fn retry_pending_jit_functions(
     let candidates: Vec<crate::ast::FuncDef> = {
         let borrowed = env.borrow();
         borrowed
-            .values
+            .pending_jit
             .iter()
-            .filter_map(|(name, value)| match value {
+            .filter_map(|name| match borrowed.values.get(name)? {
                 Value::UserFunc {
                     args,
                     rest_param,
@@ -500,15 +506,50 @@ fn retry_pending_jit_functions(
         .filter(|(name, _, _, _)| selected.contains(name))
         .collect();
 
-    for (name, args, rest_param, _) in &defs {
+    // Only functions linked to one another need to be compiled together.
+    // An invalid body must not poison other forward references.
+    let mut groups: Vec<(HashSet<String>, Vec<crate::ast::FuncDef>)> = Vec::new();
+    for def in defs {
+        let (name, args, rest, body) = &def;
+        let mut locals = args.clone();
+        locals.extend(rest.iter().cloned());
+        let mut links: HashSet<_> =
+            crate::codegen::forms::binding_uses::free_variables(body, &locals)
+                .into_iter()
+                .filter(|s| selected.contains(s))
+                .collect();
+        links.insert(name.clone());
+        let mut group = vec![def];
+        for i in (0..groups.len()).rev() {
+            if !links.is_disjoint(&groups[i].0) {
+                let (names, linked) = groups.swap_remove(i);
+                links.extend(names);
+                group.extend(linked);
+            }
+        }
+        groups.push((links, group));
+    }
+    for (_, group) in groups {
+        compile_pending_group(jit, explanation, env, &group);
+    }
+}
+
+fn compile_pending_group(
+    jit: &mut JIT,
+    explanation: Option<(&JitExplanation, &FormRegistry)>,
+    env: &mut Rc<RefCell<Environment>>,
+    defs: &[crate::ast::FuncDef],
+) {
+    for (name, args, rest_param, _) in defs {
+        env.borrow_mut().pending_jit.remove(name);
         jit.register_signature(name, args, rest_param.clone());
     }
 
-    let compiled = match jit.compile_batch_with_rest(&defs) {
+    let compiled = match jit.compile_batch_with_rest(defs) {
         Ok(compiled) => compiled,
         Err(error) => {
             if let Some((explanation, _)) = explanation {
-                for (name, _, _, _) in &defs {
+                for (name, _, _, _) in defs {
                     let failure = if defs.len() == 1 {
                         Compilation::Failed(error.clone())
                     } else {
@@ -523,7 +564,8 @@ fn retry_pending_jit_functions(
     // Retrying compilation does not rebind the function. Preserve the
     // captured environment and any source spans recorded for this binding.
     for (name, code_ptr) in &compiled {
-        if let Some(Value::UserFunc { jit_code, .. }) = env.borrow_mut().values.get_mut(name) {
+        let mut bindings = env.borrow_mut();
+        if let Some(Value::UserFunc { jit_code, .. }) = bindings.values.get_mut(name) {
             *jit_code = Some(*code_ptr as usize);
         }
     }
@@ -629,6 +671,14 @@ pub(crate) fn defun_with_explanation(
     } else {
         func_name.clone()
     };
+    let retry = matches!(
+        failure,
+        Some(
+            GateFailure::Unresolved(_)
+                | GateFailure::UnresolvedValue(_)
+                | GateFailure::UncompiledDependency(_)
+        )
+    );
     let (jit_code, compilation) = if let Some(failure) = failure {
         (
             None,
@@ -658,8 +708,11 @@ pub(crate) fn defun_with_explanation(
         env: Some(env.clone()),
     };
     env.borrow_mut().set(func_name.clone(), func);
+    if retry {
+        env.borrow_mut().pending_jit.insert(func_name.clone());
+    }
     if let Some(code) = jit_code {
-        if env.borrow().has_loaded_module("clojure") {
+        if env.borrow().has_loaded_module("clojure") || jit.declared_slot(&func_name) {
             jit.publish_function(&func_name, &symbol, code, &mut env.borrow_mut())?;
         }
         closure_returns::record(

@@ -33,7 +33,7 @@ pub fn defvar<'a>(
             let init_val = interpreter.eval(args[1].clone(), env).await?;
 
             // Find root
-            let root;
+            let mut root;
             let mut current = env.clone();
             loop {
                 let parent_opt = current.borrow().parent.clone();
@@ -47,7 +47,24 @@ pub fn defvar<'a>(
                     }
                 }
             }
-            if root.borrow().has_loaded_module("clojure")
+            let standalone = Rc::ptr_eq(env, &root) && !interpreter.jit.is_loading_library();
+            let waiting = standalone
+                && root.borrow().pending_jit.iter().any(|name| {
+                    let borrowed = root.borrow();
+                    let Some(Value::UserFunc {
+                        body,
+                        args,
+                        rest_param,
+                        ..
+                    }) = borrowed.values.get(name)
+                    else {
+                        return false;
+                    };
+                    rest_param.as_ref() != Some(&symbol_name)
+                        && crate::codegen::forms::binding_uses::free_variables(body, args)
+                            .contains(&symbol_name)
+                });
+            if (waiting || root.borrow().has_loaded_module("clojure"))
                 && root.borrow().compilation_sources.is_none()
                 && let Some(value) = interpreter.global_value(&init_val)
             {
@@ -56,6 +73,20 @@ pub fn defvar<'a>(
                     .publish(&symbol_name, value, &mut root.borrow_mut())?;
             }
             root.borrow_mut().set(symbol_name.clone(), init_val);
+            if standalone && !root.borrow().published(&symbol_name) {
+                root.borrow_mut().jit_variables.insert(symbol_name.clone());
+            }
+            if root.borrow().published(&symbol_name) {
+                super::defun::retry_pending_jit_functions(
+                    &mut interpreter.jit,
+                    interpreter
+                        .local_session
+                        .jit_explanation
+                        .get()
+                        .map(|e| (e, &interpreter.forms)),
+                    &mut root,
+                );
+            }
         }
 
         Ok(Some(Value::Symbol(symbol_name)))

@@ -94,7 +94,7 @@ impl Interpreter {
         self.local_session
             .jit_explanation
             .get_or_init(Default::default)
-            .register_exit_report(self.local_session.closure_returns.clone());
+            .register_exit_report();
         dlisp_runtime::sys::run_script_exit_hook
     }
 

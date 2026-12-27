@@ -14,6 +14,10 @@ pub struct Environment {
     pub loaded_modules: HashSet<String>,
     pub source_dirs: Vec<PathBuf>,
     pub(crate) compilation_sources: Option<Rc<RefCell<BTreeSet<PathBuf>>>>,
+    // Only unresolved defun bindings may join a forward compilation batch.
+    pub(crate) pending_jit: HashSet<String>,
+    // Allocate a permanent JIT slot only if compiled code needs this variable.
+    pub(crate) jit_variables: HashSet<String>,
     // Only literal defun bindings have reliable body locations.
     pub(crate) function_sources: HashMap<String, Rc<[SourceSpan]>>,
 }
@@ -28,6 +32,8 @@ impl Environment {
             loaded_modules: HashSet::new(),
             source_dirs: Vec::new(),
             compilation_sources: None,
+            pending_jit: HashSet::new(),
+            jit_variables: HashSet::new(),
             function_sources: HashMap::new(),
         }
     }
@@ -71,6 +77,8 @@ impl Environment {
     }
 
     pub fn set(&mut self, name: String, value: Value) {
+        self.pending_jit.remove(&name);
+        self.jit_variables.remove(&name);
         self.function_sources.remove(&name);
         self.values.insert(name, value);
     }
@@ -84,23 +92,29 @@ impl Environment {
     }
 
     pub(crate) fn unpublish(&mut self, name: &str) {
-        if let Some(global) = self.globals.remove(name) {
+        if let Some(mut global) = self.globals.remove(name) {
             global.invalidate();
         }
     }
 
     pub(crate) fn published(&self, name: &str) -> bool {
+        self.global_slot(name, true)
+    }
+
+    pub(crate) fn global_slot(&self, name: &str, require_active: bool) -> bool {
         if self.values.contains_key(name) {
-            self.globals.contains_key(name)
+            self.globals
+                .get(name)
+                .is_some_and(|g| !require_active || g.active())
         } else {
             self.parent
                 .as_ref()
-                .is_some_and(|p| p.borrow().published(name))
+                .is_some_and(|p| p.borrow().global_slot(name, require_active))
         }
     }
 
     pub fn assign(&mut self, name: &str, value: Value) -> Result<(), String> {
-        let root = if self.published(name) {
+        let root = if self.global_slot(name, false) {
             unsafe {
                 crate::jit_runner::value_to_runtime(&value).map(|v| dlisp_runtime::gc::Root::new(v))
             }
@@ -120,14 +134,18 @@ impl Environment {
             return Err(format!("cannot assign imported name '{name}'"));
         }
         if self.values.contains_key(name) {
-            if let Some(root) = root
-                && let Some(slot) = self.globals.get_mut(name)
-            {
-                slot.store(root);
-            } else {
-                self.unpublish(name);
+            if let Some(slot) = self.globals.get_mut(name) {
+                if let Some(root) = root {
+                    slot.store(root);
+                } else {
+                    // Keep the slot so a later representable assignment can
+                    // reactivate already-compiled readers.
+                    slot.invalidate();
+                }
             }
-            self.set(name.to_string(), value);
+            self.pending_jit.remove(name);
+            self.function_sources.remove(name);
+            self.values.insert(name.to_string(), value);
             Ok(())
         } else if let Some(parent) = &self.parent {
             parent.borrow_mut().assign_value(name, value, root)

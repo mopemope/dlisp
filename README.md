@@ -407,8 +407,10 @@ A native executable returns all arguments following its executable name from
 
 `dlisp --explain-jit report.lisp` runs the script and writes a summary of
 JIT compilation results to stderr before exit. The summary includes functions
-compiled after a retry, reasons compilation was skipped or failed, and reasons a
-compiled function can fall back to the interpreter at the call boundary.
+compiled after a retry, reasons compilation was skipped or failed, and the reasons
+observed when compiled functions fell back to the interpreter. For example,
+a function that reads a variable declared later with `defvar` can appear as
+`compiled after retry`. A `compiled` entry alone does not prove the function ran.
 Place `--explain-jit` before the script file to enable the summary. The `exit`
 builtin gives the summary up to 50 ms to finish, so a slow stderr reader can
 receive a partial report.
