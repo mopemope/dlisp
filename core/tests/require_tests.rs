@@ -563,3 +563,112 @@ async fn import_retry_keeps_completed_dependencies_and_legacy_cache_separate() {
     assert!(env.borrow().loaded_modules.is_empty());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn cancelled_nested_file_evaluation_restores_directory_and_allows_retry() {
+    use futures::FutureExt;
+    let (mut interpreter, mut env) = setup();
+    let dir = temp_dir("cancel");
+    let nested = dir.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    let entry = nested.join("entry.lisp");
+    let child = nested.join("child.lisp");
+    fs::write(&entry, r#"(require "./child.lisp")"#).unwrap();
+    fs::write(&child, "(pause)").unwrap();
+    env.borrow_mut().push_source_dir(dir.clone());
+    env.borrow_mut().set(
+        "pause".into(),
+        Value::NativeFunc(|_| Box::pin(std::future::pending())),
+    );
+    let source = r#"(load "./nested/entry.lisp")"#;
+    assert!(
+        eval_str(source, &mut interpreter, &mut env)
+            .now_or_never()
+            .is_none()
+    );
+    assert_eq!(env.borrow().current_source_dir(), dir);
+    // A retry must also keep the recursion guard for its own file.
+    fs::write(&child, r#"(require "./child.lisp") 42"#).unwrap();
+    assert_eq!(
+        eval_str(source, &mut interpreter, &mut env).await.unwrap(),
+        Value::Integer(42)
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn suspended_load_does_not_change_a_siblings_relative_path() {
+    use futures::FutureExt;
+    let (mut interpreter, mut env) = setup();
+    let dir = temp_dir("suspended");
+    let nested = dir.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(
+        nested.join("entry.lisp"),
+        r#"(pause) (load "./value.lisp")"#,
+    )
+    .unwrap();
+    fs::write(nested.join("value.lisp"), "11").unwrap();
+    fs::write(dir.join("value.lisp"), "22").unwrap();
+    env.borrow_mut().push_source_dir(dir.clone());
+    env.borrow_mut().set(
+        "pause".into(),
+        Value::NativeFunc(|_| {
+            Box::pin(async {
+                tokio::task::yield_now().await;
+                Ok(Value::Nil)
+            })
+        }),
+    );
+    let mut sibling = env.clone();
+    let mut work = Box::pin(eval_str(
+        r#"(load "./nested/entry.lisp")"#,
+        &mut interpreter,
+        &mut env,
+    ));
+    assert!(work.as_mut().now_or_never().is_none());
+    let other = eval_str(
+        r#"(load "./value.lisp")"#,
+        &mut default_interpreter(),
+        &mut sibling,
+    )
+    .await
+    .unwrap();
+    assert_eq!(other, Value::Integer(22));
+    assert_eq!(work.await.unwrap(), Value::Integer(11));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn child_tasks_inherit_the_source_at_launch() {
+    let dir = temp_dir("child-source");
+    let nested = dir.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(dir.join("v.lisp"), "22").unwrap();
+    fs::write(nested.join("v.lisp"), "11").unwrap();
+    fs::write(
+        nested.join("entry.lisp"),
+        r#"
+        (let ((c (chan)))
+          (spawn (lambda () (send c (load "./v.lisp"))))
+          [(recv c) (await (task (lambda () (load "./v.lisp"))))])
+    "#,
+    )
+    .unwrap();
+    let (mut interp, mut env) = setup();
+    env.borrow_mut().push_source_dir(dir.clone());
+    let local = tokio::task::LocalSet::new();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        local.run_until(eval_str(
+            r#"(load "./nested/entry.lisp")"#,
+            &mut interp,
+            &mut env,
+        )),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(result, Value::vector(vec![Value::Integer(11); 2]));
+    fs::remove_dir_all(dir).unwrap();
+}

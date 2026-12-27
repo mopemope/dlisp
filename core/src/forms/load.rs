@@ -1,7 +1,7 @@
 use crate::ast::Value;
 use crate::environment::Environment;
 use crate::eval_failure::EvalFailure;
-use crate::forms::require::{normalize_source_dir, resolve_source_path};
+use crate::forms::require::{eval_file, resolve_source_path};
 use crate::interpreter::Interpreter;
 use crate::parser::diagnostics::parse_located_with_diagnostics;
 use std::cell::RefCell;
@@ -48,13 +48,7 @@ pub async fn load_form(
             EvalFailure::message(format!("Parse error in loaded file\n{diagnostic}"))
         })?;
 
-    if let Some(parent) = canonical.parent() {
-        env.borrow_mut()
-            .push_source_dir(normalize_source_dir(parent));
-    }
-    let result = interpreter.eval_module(forms, env).await;
-    if canonical.parent().is_some() {
-        env.borrow_mut().pop_source_dir();
-    }
-    result.map(Some)
+    eval_file(interpreter, env, &canonical, forms)
+        .await
+        .map(Some)
 }

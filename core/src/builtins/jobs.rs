@@ -54,7 +54,7 @@ pub fn start(
     };
     let mut env = env.clone();
     let session = interpreter.local_session.clone();
-    tokio::task::spawn_local(async move {
+    crate::forms::require::spawn_with_source(async move {
         let work = async move {
             let mut child = Interpreter::with_local_session(session);
             let outcome = child.apply(f, args.collect(), &mut env).await;
