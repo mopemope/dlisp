@@ -952,6 +952,84 @@ async fn eval_code_with_compiled_functions(code: &str, names: &[&str]) -> Value 
 }
 
 #[tokio::test]
+async fn computed_call_heads_run_once_before_arguments() {
+    let source = r#"(defun probe ()
+        (let ((n 0))
+          [((do (setq n (+ n 1)) -) (do (setq n (* n 3)) n) 1)
+           (try ((throw :head) (setq n 99)) (catch e (error-value e)))
+           (try ((lambda (x) x)) (catch e :arity))
+           n]))"#;
+    for compiled in [false, true] {
+        let mut interpreter = Interpreter::new();
+        let mut env = default_env();
+        interpreter
+            .eval(parse(source).unwrap().remove(0), &mut env)
+            .await
+            .unwrap();
+        let mut function = env.borrow().get("probe").unwrap();
+        let Value::UserFunc { jit_code, body, .. } = &mut function else {
+            unreachable!()
+        };
+        assert!(jit_code.is_some());
+        if compiled {
+            body.clear();
+        } else {
+            *jit_code = None;
+        }
+        env.borrow_mut().set("probe".into(), function);
+        assert_eq!(
+            interpreter
+                .eval(parse("(probe)").unwrap().remove(0), &mut env)
+                .await
+                .unwrap(),
+            parse("[2 :head :arity 3]").unwrap().remove(0)
+        );
+    }
+}
+
+#[tokio::test]
+async fn computed_call_heads_preserve_returned_and_captured_closures() {
+    let result = eval_code_compiled(
+        "(defun make ()
+           (let ((saved nil))
+             ((lambda (f) (setq saved f)) (lambda () 7))
+             [saved ((lambda (x) (lambda () x)) 9)]))
+         (let ((fs (make))) [((nth fs 0)) ((nth fs 1))])",
+        "make",
+    )
+    .await;
+    assert_eq!(result, parse("[7 9]").unwrap().remove(0));
+}
+
+#[tokio::test]
+async fn computed_call_heads_track_writes_through_forwarded_callbacks() {
+    for invocation in [
+        "((lambda (f) (f)) (lambda () (setq saved (lambda () 42))))",
+        "((lambda (f) (try (f (lambda () 42)) (catch e nil))) (lambda (x) (setq saved x)))",
+        "(((lambda () (lambda () (setq saved (lambda () 42))))))",
+        "(((lambda (f) (lambda () (f))) (lambda () (setq saved (lambda () 42)))))",
+        "(try (((lambda () (lambda (x) (setq saved x)))) (lambda () 42)) (catch e nil))",
+        "(((nth [(lambda () (lambda () (setq saved (lambda () 42))))] 0)))",
+        "((lambda (f) ((f))) (lambda () (lambda () (setq saved (lambda () 42)))))",
+        "((apply (lambda () (lambda () (setq saved (lambda () 42)))) nil))",
+        "((nth (map (lambda (x) (lambda () (setq saved (lambda () x)))) [42]) 0))",
+    ] {
+        let source = format!(
+            "(defun probe (counter)
+               (let ((saved nil))
+                 (reset! counter (+ 1 (deref counter)))
+                 {invocation}
+                 saved))
+             (let ((n (atom 0))) [((probe n)) (deref n)])"
+        );
+        assert_eq!(
+            eval_code_compiled(&source, "probe").await,
+            parse("[42 1]").unwrap().remove(0)
+        );
+    }
+}
+
+#[tokio::test]
 async fn test_jit_hof_throw_is_caught_by_enclosing_try() {
     // The callback's throw must escape the higher-order builtin and reach
     // the enclosing compiled `try`, matching the interpreter's special

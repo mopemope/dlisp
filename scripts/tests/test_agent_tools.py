@@ -20,6 +20,15 @@ def module(name):
 
 
 class SymbolIndexTests(unittest.TestCase):
+    def test_stdlib_ignores_quasiquoted_function_names(self):
+        index = module("gen_symbol_index")
+        lines = ["(defmacro install (name)", "  `(defun ,name (x) x))"]
+        with patch.object(index, "read_lines", return_value=lines):
+            self.assertEqual(index.stdlib_surface(), [
+                ("install", "stdlib/src/core.lisp:1 (defmacro)"),
+                ("install", "stdlib/src/clojure.lisp:1 (defmacro)"),
+            ])
+
     def test_multiline_builtin_registration(self):
         index = module("gen_symbol_index")
         lines = ["env.set(", '    "print-str".to_string(),', "    Value::NativeFunc(print::print_str_fn),", ");"]

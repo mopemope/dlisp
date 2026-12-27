@@ -138,6 +138,13 @@ channel は FIFO で、容量を省略すると無制限。満杯のとき send 
 
 ## Bundled stdlib
 
+`(require "clojure")` は core も読み込む。[仕様](spec.md#clojure-モジュール)と[実行例](example-lisp/clojure.lisp)を参照。
+
+- 遅延列の生成と参照には `lazy-seq`, `lazy-cons`, `lazy-seq?`, `realized?`, `iterate`, `repeat`, `repeatedly`, `lazy-map`, `lazy-filter`, `seq`, `next`, `doall` を使う。`first`, `rest`, `cons`, `map`, `filter`, `take`, `drop`, `reduce` も遅延列を受け付ける。
+- `(map f)`, `(filter pred)`, `(take n)`, `(drop n)` はトランスデューサーを返す。`mapping`, `filtering`, `taking`, `dropping` も同じ変換を作る。`transduce`, `sequence`, `into` で適用し、`completing`, `reduced`, `reduced?`, `ensure-reduced`, `unreduced` で完了処理と途中終了を扱う。
+- `defprotocol`, `extend-type`, `extend-protocol` で型ごとの実装を登録し、`satisfies?`, `protocol-type` で確認する。
+- `defmulti`, `defmethod` で値ごとの処理を定義し、`methods`, `get-method`, `remove-method` で調査・削除する。`derive`, `underive`, `isa?`, `prefer-method` は親子関係と優先順位を扱う。
+
 `(require "cluster")` で [ノード間 RPC と運用監視](spec.md#ノード間-rpc-と運用監視) を読み込む。
 
 - `rpc-call`, `rpc-dispatch`, `cluster-handler` で RPC 呼び出し、振り分け、HTTP 経由のヘルスチェックと計測値取得を行う
@@ -182,6 +189,8 @@ channel は FIFO で、容量を省略すると無制限。満杯のとき send 
 - `union`, `intersection`, `difference` は集合の和・積・差を返す
 - `swap!` は Atom を関数で更新する。`dosync` は複数の Ref の更新をまとめて確定する。低水準の `transact!` とあわせて [並行実行](spec.md#並行実行) を参照
 - `inc`, `dec`, `identity`, `constantly`, `second`, `third`
+- `comp`, `partial`, `complement`, `juxt`, `fnil` は関数の合成、部分適用、判定の反転、複数の結果の収集、欠損引数の補完に使う
+- `for` は内包表記で Vector を作る。`doseq` は同じ束縛と条件で副作用を順に実行する。[注文集計の例](example-lisp/order_totals.lisp)を参照
 - `zero?`, `positive?`, `negative?`, `empty-list?`
 - `when-let`, `if-let` は真偽で分岐する。`when-some`, `if-some` は `nil` だけを欠損として扱う
 - `get-in-or` は Map と Vector の入れ子を参照し、パスが存在しない場合だけ既定値を返す
@@ -202,3 +211,4 @@ channel は FIFO で、容量を省略すると無制限。満杯のとき send 
 - `assoc-in` と `update-in` は空でないキーパスを必要とする。空パスでは再帰や更新関数の呼び出しを行わず、`try` で捕捉できるエラーになる
 - `thread-first-step`, `thread-last-step`
 - Threading macros: `->`, `->>`, `as->`, `some->`, `some->>`
+- `cond->` と `cond->>` は条件ごとに変換を選ぶ。`doto` は各呼び出しに同じ値を渡して元の値を返す

@@ -78,14 +78,14 @@ def extract_doc_names(root: Path, heading: str) -> set[str]:
 
 
 def extract_stdlib_names(root: Path) -> set[str]:
-    core_lisp = root / "stdlib/src/core.lisp"
-    try:
-        source = read_text(core_lisp)
-    except SystemExit:
-        return set()
-    return set(
-        re.findall(r"\((?:defun|defmacro)\s+\(?([^\s()\[\]]+)", source)
-    )
+    names = set()
+    for module in ("core", "clojure"):
+        path = root / f"stdlib/src/{module}.lisp"
+        if path.is_file():
+            names.update(re.findall(
+                r"^\s*\((?:defun|defmacro)\s+\(?([^\s()\[\]]+)", read_text(path), re.MULTILINE
+            ))
+    return names
 
 
 def print_snapshot(root: Path) -> None:

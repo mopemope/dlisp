@@ -846,3 +846,348 @@ stdlib_test!(cluster_helpers_compile_and_run_without_jit, async {
         Value::Integer(42)
     );
 });
+
+async fn check_core_expression(body: &str, helpers: &[&str], expected: &str) {
+    check_expression("core", body, helpers, expected).await;
+}
+
+async fn check_expression(module: &str, body: &str, helpers: &[&str], expected: &str) {
+    // Return a boolean so a result that may contain a closure never needs
+    // to cross the JIT boundary. Empty the fallback body on the compiled run.
+    // A user-defined reducer or method can also throw a closure. Confine
+    // exceptions to the compiled frame so the bridge only sees a bool.
+    let source = format!(
+        r#"(require "{module}") (defun sample () (try (= {body} '{expected}) (catch err false)))"#
+    );
+    for compiled in [false, true] {
+        let (mut i, mut e) = setup();
+        eval_str(&source, &mut i, &mut e).await;
+        for name in helpers.iter().copied().chain(["sample"]) {
+            let Some(Value::UserFunc { jit_code, .. }) = e.borrow().get(name) else {
+                panic!("expected function {name}");
+            };
+            assert!(jit_code.is_some(), "{name} must compile");
+        }
+        for (name, value) in &mut e.borrow_mut().values {
+            if let Value::UserFunc { jit_code, body, .. } = value {
+                if !compiled {
+                    *jit_code = None;
+                } else if name == "sample" {
+                    body.clear();
+                }
+            }
+        }
+        assert_eq!(
+            eval_str("(sample)", &mut i, &mut e).await,
+            Value::Bool(true),
+            "compiled={compiled}: {source}"
+        );
+    }
+}
+
+stdlib_test!(clojure_function_combinators, async {
+    check_core_expression(
+        r#"(let* ((seen [])
+                  (f (partial vector (do (setq seen (conj seen :prefix)) :a) :b))
+                  (g (juxt (lambda (x) (setq seen (conj seen :first)) (inc x))
+                           (lambda (x) (setq seen (conj seen :second)) (dec x))))
+                  (defaults (fnil vector 1 2 3)))
+             [((comp) false) ((comp +) 2 3) ((comp inc abs -) 2 7)
+              (f) (f :c :d) ((partial +) 1 2)
+              ((complement <) 3 2) ((complement identity) 0)
+              (g 5) seen ((juxt + * -) 5 3)
+              (defaults nil false 0 nil) (defaults nil nil)
+              (get (update {} :n (fnil + 0) 7) :n)
+              (try (defaults nil) (catch e :arity))
+              (try (fnil + 1 2 3 4) (catch e :defaults))
+              (try ((comp inc (lambda (x) (throw x))) :stop) (catch e (error-value e)))])"#,
+        &["comp", "partial", "complement", "juxt", "fnil"],
+        "[false 5 6 [:a :b] [:a :b :c :d] 3 true true [6 4] [:prefix :first :second] [8 15 2] [1 false 0 nil] [1 2] 7 :arity :defaults :stop]",
+    ).await;
+});
+
+stdlib_test!(clojure_combinators_preserve_nested_callback_writes, async {
+    let (mut i, mut e) = setup();
+    eval_str(
+        "(defun through-comp ()
+           (let ((g nil))
+             (((comp identity (lambda () (lambda () (setq g (lambda () 5)))))))
+             g))
+         (defun through-juxt ()
+           (let ((g nil))
+             ((nth ((juxt (lambda () (lambda () (setq g (lambda () 6)))))) 0))
+             g))",
+        &mut i,
+        &mut e,
+    )
+    .await;
+    for name in ["through-comp", "through-juxt"] {
+        assert!(matches!(
+            e.borrow().get(name),
+            Some(Value::UserFunc {
+                jit_code: Some(_),
+                ..
+            })
+        ));
+    }
+    assert_eq!(
+        eval_str("[((through-comp)) ((through-juxt))]", &mut i, &mut e).await,
+        parse("[5 6]").unwrap().remove(0)
+    );
+});
+
+stdlib_test!(clojure_threading_orders_tests_and_effects, async {
+    check_core_expression(
+        r#"(let ((trace []) (n 10))
+             [(cond-> (do (setq trace (conj trace :start)) n)
+                (do (setq trace (conj trace :a)) false) (+ (throw :skipped))
+                (do (setq trace (conj trace :b)) true) (- 3)
+                true inc)
+              trace (cond->> 3 true (- 10) true dec)
+              (cond-> nil true (list 1)) (cond->> false) (cond-> 0)
+              (deref (doto (do (setq trace (conj trace :once)) (atom 2))
+                       (swap! + 1) (swap! * 4)))
+              trace (doto n) (doto n inc dec)])"#,
+        &["expand-conditional-thread"],
+        "[8 [:start :a :b] 6 (nil 1) false 0 12 [:start :a :b :once] 10 10]",
+    )
+    .await;
+});
+
+stdlib_test!(
+    clojure_macros_reject_invalid_clauses_before_evaluation,
+    async {
+        let (mut i, mut e) = setup();
+        eval_str("(defvar seen false)", &mut i, &mut e).await;
+        for (expr, message) in [
+            ("(cond-> (setq seen true) true)", "test/form pairs"),
+            ("(cond->> 1 false inc true)", "test/form pairs"),
+            ("(for [] 1)", "binding pairs"),
+            ("(doseq [x] x)", "binding pairs"),
+            ("(for [:when true x [1]] x)", "binding pairs"),
+            (
+                "(for [x (setq seen true) :bad true] x)",
+                "unknown comprehension modifier",
+            ),
+            ("(doseq [x [] :let [y]] y)", ":let requires"),
+            ("(for [[x 1] []] x)", "vector of names"),
+        ] {
+            let error = i
+                .eval(parse(expr).unwrap().remove(0), &mut e)
+                .await
+                .unwrap_err();
+            let diagnostic = error.diagnostic("Error", i.last_error.take().as_ref());
+            assert!(diagnostic.contains(message), "{expr}: {diagnostic}");
+        }
+        assert_eq!(e.borrow().get("seen"), Some(Value::Bool(false)));
+    }
+);
+
+stdlib_test!(
+    clojure_comprehensions_keep_builtin_bindings_in_eval,
+    async {
+        let (mut i, mut e) = setup();
+        for name in ["conj", "nth", "get", "map?", "set?", "keys", "set-items"] {
+            let source = format!(
+                "(let (({name} (lambda (&rest args) :wrong)))
+               (eval '(for [[k v] {{:a 3}} x #{{1}}] [k v x])))"
+            );
+            assert_eq!(
+                eval_str(&source, &mut i, &mut e).await,
+                parse("[[:a 3 1]]").unwrap().remove(0),
+                "{name}"
+            );
+        }
+    }
+);
+
+stdlib_test!(clojure_comprehensions_scope_modifiers_per_binding, async {
+    check_core_expression(
+        r#"(let ((seen []) (calls 0) (x :outer))
+            [(for [x [1 2 3] :when (/= x 2)
+                   y (do (setq calls (inc calls)) (range 5))
+                   :while (< y x) :let [a (+ x y) b (inc a)] :when (> b 2)]
+               [x y b])
+             calls x (for [v '(nil false 0)] v) (for [v nil] (throw v))
+             (let ((get nil) (conj nil) (nth nil) (keys nil) (map? nil))
+               (for [[k v] {:a 3}] [k v]))
+             (sort (for [n #{2 3 2}] n))
+             (doseq [x '(1 2) y [0 1 2] :when y :while (< y 2)]
+               (setq seen (conj seen [x y])) false)
+             seen
+             (try (for [v [1 2 3]] (if (= v 2) (throw v) v)) (catch e (error-value e)))])"#,
+        &["expand-comprehension"],
+        "[[[3 0 4] [3 1 5] [3 2 6]] 2 :outer [nil false 0] [] [[:a 3]] [2 3] nil [[1 1] [2 1]] 2]",
+    )
+    .await;
+});
+
+stdlib_test!(
+    clojure_comprehensions_allow_recur_to_the_enclosing_loop,
+    async {
+        check_core_expression(
+            "(loop [x 0]
+           (for [i [1 2] :while (< i 2)] (when (< x 2) (recur (+ x i))))
+           (doseq [i [2 3]] (when (< x 4) (recur (+ x i))))
+           x)",
+            &[],
+            "4",
+        )
+        .await;
+    }
+);
+
+stdlib_test!(lazy_sequences_memoize_without_reading_ahead, async {
+    check_expression(
+        "clojure",
+        r#"(let* ((seen [])
+                  (xs (lazy-seq (setq seen (conj seen :start))
+                                (cons nil (lazy-seq (setq seen (conj seen :end)) [false 0]))))
+                  (ys (map inc (filter positive? (iterate inc -2)))))
+             [(realized? xs) (take 0 xs) seen (first xs) (first xs) (realized? xs)
+              (take 1 xs) seen (first (next xs)) (doall xs) seen
+              (seq (lazy-seq nil)) (first (lazy-seq [])) (rest (lazy-seq nil))
+              (take 3 ys) (first (drop 15 ys)) (take 2 (repeat nil))
+              (doall (repeat 2 false)) (doall (repeatedly 2 (constantly 0)))
+              (try (first (lazy-seq (throw :delayed))) (catch e (error-value e)))])"#,
+        &["make-lazy-step", "seq-step", "lazy-cons", "lazy-map", "lazy-filter", "iterate", "first", "rest", "next", "take", "drop"],
+        "[false [] [] nil nil true [nil] [:start] false [nil false 0] [:start :end] nil nil nil [2 3 4] 17 [nil nil] [false false] [0 0] :delayed]",
+    ).await;
+});
+
+stdlib_test!(transducers_are_reusable_and_finish_once, async {
+    check_expression(
+        "clojure",
+        r#"(let* ((emitted 0) (finished 0)
+                  (xs (repeatedly (lambda () (setq emitted (inc emitted)))))
+                  (xf (comp (drop 1) (filter (lambda (x) (= (% x 2) 0))) (take 2) (map inc)))
+                  (out (sequence xf xs))
+                  (rf (completing + (lambda (v) (setq finished (inc finished)) (* 2 v)))))
+             [emitted (first out) (first out) emitted (doall out) emitted
+              (into [] xf [1 2 3 4 5 6]) (transduce xf rf [1 2 3 4 5 6]) finished
+              (transduce xf rf 3 []) finished (into [] (comp (take 2) (take 2)) xs)
+              (reduce (lambda (acc x) (if (= x 3) (reduced acc) (+ x acc))) 0 (iterate inc 0))
+              (reduce (lambda (acc x) (reduced false)) true [1 2])
+              (unreduced (ensure-reduced (reduced nil)))
+              (reduce + []) (reduce + [5]) (reduce + [1 2 3])])"#,
+        &[
+            "sequence",
+            "into",
+            "mapping",
+            "filtering",
+            "taking",
+            "dropping",
+            "transduce",
+            "seq-reduce",
+            "completing",
+        ],
+        "[0 3 3 2 [3 5] 4 [3 5] 16 1 6 2 [1 2] 3 false nil 0 5 6]",
+    )
+    .await;
+});
+
+stdlib_test!(clojure_preserves_eager_collection_shapes, async {
+    check_expression(
+        "clojure",
+        r#"(let ((f (lambda (x) (> x 1))))
+             [(map inc nil) (map inc '(1 2)) (map inc [1 2])
+              (filter f nil) (filter f '(1 2)) (filter f [1 2])
+              (take 1 '(1 2)) (take 2 [1 2 3]) (take 1 nil)
+              (drop 1 '(1 2)) (drop 1 [1 2]) (drop 1 nil)
+              (cons 1 nil) (cons 1 2) (reduce + 3 nil)
+              (try (take -1 []) (catch e :negative))
+              (try (drop 0 :bad) (catch e :type))
+              (let ((take (lambda (x) (+ 7 x)))) (take 2))])"#,
+        &["take", "drop", "cons"],
+        "[nil (2 3) [2 3] nil (2) [2] (1) [1 2] nil (2) [2] nil (1) (1 2) 3 :negative :type 9]",
+    )
+    .await;
+});
+
+stdlib_test!(protocol_and_multifn_tables_work_inside_jit, async {
+    check_expression(
+        "clojure",
+        r#"(let* ((p (make-protocol '[[label 1]]))
+                  (label (protocol-fn p 'label))
+                  (seen 0)
+                  (m (make-multifn (lambda (x y) (setq seen (inc seen)) [x y]) :default (constantly {})))
+                  (invoke (get m :invoke)))
+             (extend-type :bool p (label [x] (if x :yes :no)))
+             ((get m :install) [1 2] +)
+             ((get m :install) :default -)
+             [(satisfies? p false) (satisfies? p 0) (label false)
+              (try (label nil) (catch e :absent))
+              (try (extend-type :bool p (label [x y] x)) (catch e :arity))
+              (label true) (invoke 1 2) (invoke 4 2) seen
+              (do ((get m :remove) [1 2]) (invoke 1 2)) seen])"#,
+        &["make-protocol", "protocol-fn", "make-multifn", "protocol-type", "satisfies?"],
+        "[true false :no :absent :arity :yes 3 2 2 -1 3]",
+    ).await;
+});
+
+stdlib_test!(
+    clojure_macro_helpers_do_not_capture_caller_bindings,
+    async {
+        check_expression(
+            "clojure",
+            r#"(let ((seq-step (lambda (x) nil))
+                (seq-map (lambda (f xs) :wrong))
+                (seq-filter (lambda (f xs) :wrong))
+                (seq-reduce (lambda (rf init xs) :wrong))
+                (mapping (lambda (f) :wrong)))
+             [(doall (lazy-seq [1 2])) (map inc [1 2]) (filter positive? [0 1])
+              (reduce + 0 [1 2]) (into [] (map inc) [1 2])])"#,
+            &[],
+            "[[1 2] [2 3] [1] 3 [2 3]]",
+        )
+        .await;
+    }
+);
+
+stdlib_test!(
+    stateful_sequence_failures_cannot_turn_into_end_of_input,
+    async {
+        check_expression(
+            "clojure",
+            r#"(let* ((calls 0)
+                  (xf (comp (take 1) (map (lambda (x) (setq calls (inc calls)) (throw :failed)))))
+                  (fail-step (sequence xf [2 3]))
+                  (fail-end (sequence (lambda (rf) (completing rf (lambda (x) (throw :end)))) []))
+                  (attempt (lambda (xs) (try (first xs) (catch err (error-value err))))))
+             [(attempt fail-step) (attempt fail-step) calls (realized? fail-step)
+              (attempt fail-end) (attempt fail-end) (realized? fail-end)])"#,
+            &["lazy-pull", "sequence"],
+            "[:failed :failed 1 false :end :end false]",
+        )
+        .await;
+    }
+);
+
+stdlib_test!(clojure_macros_keep_definition_scope_in_eval, async {
+    let (mut i, mut e) = setup();
+    eval_str(
+        r#"(require "clojure")
+           (defprotocol Label (label [x]))
+           (defmulti dispatch identity)
+           (defmethod dispatch :key [x] :ok)"#,
+        &mut i,
+        &mut e,
+    )
+    .await;
+    for name in [
+        "get", "list", "append", "cdr", "cons", "hash-map", "mapping", "seq-step",
+    ] {
+        let source = format!(
+            "(let (({name} (constantly nil)))
+                (eval '(do (extend-type :integer Label (label [x] :int))
+                           [(map inc [1 2]) (filter positive? [-1 1])
+                            (reduce + 0 [1 2]) (into [] (map inc) (lazy-seq [2]))
+                            (isa? :a :a) (label 3) ((get-method dispatch :key) :key)])))"
+        );
+        assert_eq!(
+            eval_str(&source, &mut i, &mut e).await,
+            parse("[[2 3] [1] 3 [3] true :int :ok]").unwrap().remove(0),
+            "{name}"
+        );
+    }
+});
