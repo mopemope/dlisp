@@ -804,3 +804,45 @@ stdlib_test!(
         );
     }
 );
+
+stdlib_test!(cluster_helpers_compile_and_run_without_jit, async {
+    let (mut interpreter, mut env) = setup();
+    eval_str(r#"(require "cluster")"#, &mut interpreter, &mut env).await;
+    for name in [
+        "cluster-update!",
+        "service-registry",
+        "service-register!",
+        "service-live",
+        "service-discover",
+        "service-remove!",
+        "rpc-dispatch",
+        "rpc-result",
+        "discovery-methods",
+        "cluster-handler",
+        "counter-add!",
+        "metric-update!",
+        "metrics",
+    ] {
+        let mut helper = env.borrow().get(name).unwrap();
+        let Value::UserFunc { jit_code, .. } = &mut helper else {
+            panic!("expected {name}")
+        };
+        assert!(jit_code.is_some(), "{name} must compile");
+        *jit_code = None;
+        env.borrow_mut().set(name.into(), helper);
+    }
+    assert_eq!(
+        eval_str(
+            r#"(let ((r (service-registry)) (m (metrics)))
+       (service-register! r "svc" "http://host" 30000)
+       (counter-add! m "n" 41)
+       (let ((reply (rpc-dispatch (discovery-methods r)
+          {"jsonrpc" "2.0" "method" "service.discover" "id" 1 "params" {"name" "svc"}})))
+         (counter-add! m "n" (count (rpc-result 1 reply)))))"#,
+            &mut interpreter,
+            &mut env
+        )
+        .await,
+        Value::Integer(42)
+    );
+});

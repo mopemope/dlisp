@@ -266,6 +266,20 @@ SQLite はランタイムに同梱する。ローカルディスク上で、複�
 
 ワーカーの異常終了後はリースが切れると再取得できる。外部への書き込み後、完了記録の前に停止すると同じ処理を再実行し得る。外部の処理にも ID を渡して重複を防ぐ。時計の変更はリース判定に影響する。
 
+## ノード間 RPC と運用監視
+
+`(require "cluster")` は HTTP モジュールも読み込む。次の API は単一要求に限定した JSON-RPC 2.0 のサブセットを使う。バッチ、通知、null ID は非対応。JSON オブジェクトのキーは文字列にする。
+
+- `(rpc-call url id method params options)` は文字列または整数の ID、文字列のメソッド名、ベクターまたはマップの引数を JSON で POST する。HTTP クライアントの期限、サイズ上限、TLS などの設定を渡せる。メソッドと本文の上書きは不可。自動再送しない。タイムアウト後も相手が処理を完了する可能性がある。
+- HTTP 200 でバージョン、ID と結果・エラーの排他性を検証し、成功値をそのまま返す。リモートエラーはコードとメッセージを含むマップ、不正応答は `:invalid-rpc-response`、200 以外は `{:code :rpc-http :status n}` を投げる。通信例外は呼び出し側に伝える。
+- `(rpc-dispatch methods msg)` は名前から関数へのマップを検索し、引数全体を 1 値として渡す。引数の省略時は空ベクター。予約接頭辞 rpc. と未登録名は -32601、不正要求は -32600、不正引数は -32602。ハンドラーが投げた `:invalid-service` と `:invalid-lease` は引数エラー -32602 として扱う。その他の例外は詳細を返さず内部エラー -32603 にする。HTTP では JSON 解析失敗に -32700 を返す。
+- `(service-registry)` はプロセス内の登録簿を作る。`(service-register! registry name url ttl)` は空でない名前（128 バイト以内）、HTTP(S) 接頭辞付き文字列（2048 バイト以内）、有効期間（1〜86400000 ミリ秒）を受け取り、登録 ID を返す。同名・同 URL の更新で旧 ID は無効になる。最大 256 件。単調時計で期限を判定し、期限切れは次の書き込みで回収する。
+- `(service-discover registry name)` は有効な URL のベクターを返す。`(service-remove! registry id)` は有効な登録を削除できた場合に真を返す。再起動で登録と ID はリセットされる。永続化、複製、合意形成、自動更新は行わない。
+- `(discovery-methods registry)` で公開用マップを作れる。service.register は name、url、ttl-ms、service.discover は name、service.remove は lease を各引数マップに指定する。ID は認証情報として使えない。信頼できるノードのみに公開し、必要な操作だけを選ぶ。URL は接頭辞のみ検査するため、接続前に許可先を確認する。
+- `(metrics)` はプロセス内の計測ストアを作る。`(counter-add! store name delta)` は非負整数を加算し、`(gauge-set! store name value)` は整数を設定する。更新後の値を返す。型変更不可。カウンターが符号付き 64 ビットの上限を超える場合は更新せず `:counter-overflow` を投げる。名前は空でない 128 バイト以内の文字列で最大 256 種類。登録簿と計測値は競合した更新を再試行する。
+- `(log-json level event fields)` はレベル、イベント名、追加フィールドのマップと UNIX 時刻（ミリ秒）を標準エラーに JSON で 1 行出力する。
+- `(cluster-handler methods live ready store)` は HTTP サーバー用の関数を返す。POST /rpc が RPC、GET /metrics が名前ごとの type と value を含む JSON。GET /live は生存、GET /ready は受け入れ可否を独立に検査する。各引数なし関数が真なら 200、偽や例外なら 503。検査関数は短時間で終了させる。その他の経路は 404。
+
 ## タスクの監視と再試行
 
 `(require "supervisor")` で利用できる。`(supervise options f args...)` は監視タスクを返す。子の終了を待ってから同じ関数と引数で再起動する。監視タスクを取り消すと実行中の子も取り消し、終了を待つ。
