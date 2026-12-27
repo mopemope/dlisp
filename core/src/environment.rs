@@ -8,6 +8,7 @@ use std::rc::Rc;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Environment {
     pub parent: Option<Rc<RefCell<Environment>>>,
+    pub(crate) globals: HashMap<String, crate::jit::Global>,
     pub values: HashMap<String, Value>,
     pub(crate) imports: crate::forms::modules::Imports,
     pub loaded_modules: HashSet<String>,
@@ -21,6 +22,7 @@ impl Environment {
     pub fn new(parent: Option<Rc<RefCell<Environment>>>) -> Self {
         Environment {
             parent,
+            globals: HashMap::new(),
             values: HashMap::new(),
             imports: Default::default(),
             loaded_modules: HashSet::new(),
@@ -44,7 +46,10 @@ impl Environment {
 
     pub fn get(&self, name: &str) -> Option<Value> {
         if let Some(val) = self.values.get(name) {
-            Some(val.clone())
+            self.globals
+                .get(name)
+                .and_then(|slot| slot.read(self))
+                .or_else(|| Some(val.clone()))
         } else if let Some(parent) = &self.parent {
             parent.borrow().get(name)
         } else {
@@ -70,15 +75,62 @@ impl Environment {
         self.values.insert(name, value);
     }
 
+    pub(crate) fn function_by_code(&self, code: usize) -> Option<Value> {
+        self.values
+            .values()
+            .find(|v| matches!(v,Value::UserFunc {jit_code:Some(ptr),..} if *ptr==code))
+            .cloned()
+            .or_else(|| self.parent.as_ref()?.borrow().function_by_code(code))
+    }
+
+    pub(crate) fn unpublish(&mut self, name: &str) {
+        if let Some(global) = self.globals.remove(name) {
+            global.invalidate();
+        }
+    }
+
+    pub(crate) fn published(&self, name: &str) -> bool {
+        if self.values.contains_key(name) {
+            self.globals.contains_key(name)
+        } else {
+            self.parent
+                .as_ref()
+                .is_some_and(|p| p.borrow().published(name))
+        }
+    }
+
     pub fn assign(&mut self, name: &str, value: Value) -> Result<(), String> {
+        let root = if self.published(name) {
+            unsafe {
+                crate::jit_runner::value_to_runtime(&value).map(|v| dlisp_runtime::gc::Root::new(v))
+            }
+        } else {
+            None
+        };
+        self.assign_value(name, value, root)
+    }
+
+    pub(crate) fn assign_value(
+        &mut self,
+        name: &str,
+        value: Value,
+        root: Option<dlisp_runtime::gc::Root>,
+    ) -> Result<(), String> {
         if self.imports.reserved(name) {
             return Err(format!("cannot assign imported name '{name}'"));
         }
         if self.values.contains_key(name) {
+            if let Some(root) = root
+                && let Some(slot) = self.globals.get_mut(name)
+            {
+                slot.store(root);
+            } else {
+                self.unpublish(name);
+            }
             self.set(name.to_string(), value);
             Ok(())
         } else if let Some(parent) = &self.parent {
-            parent.borrow_mut().assign(name, value)
+            parent.borrow_mut().assign_value(name, value, root)
         } else {
             Err(format!("Undefined variable '{}'", name))
         }

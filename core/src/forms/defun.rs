@@ -121,6 +121,17 @@ struct JitGate<'a> {
     forms: Option<&'a FormRegistry>,
 }
 
+pub(crate) fn can_compile_adapter(jit: &JIT, env: &Environment, expr: &Value) -> bool {
+    let gate = JitGate {
+        jit,
+        env,
+        current_func: "",
+        pending_functions: &HashSet::new(),
+        forms: None,
+    };
+    find_uncompiled_call(&gate, expr, &[]).is_none()
+}
+
 fn find_uncompiled_call<'a>(
     gate: &JitGate<'_>,
     expr: &'a Value,
@@ -137,6 +148,10 @@ fn find_uncompiled_call<'a>(
                     return None;
                 }
 
+                if op == "defvar" && gate.current_func.is_empty() {
+                    // Adapter execution must never bypass evaluator declarations.
+                    return Some(GateFailure::Unsupported(op));
+                }
                 if op == "defvar" {
                     // The name is a declaration. Only the initializer is evaluated.
                     return items
@@ -276,7 +291,11 @@ fn find_uncompiled_call<'a>(
                     return None;
                 }
 
-                if op != gate.current_func && !is_codegen_special_form(op) && !locals.contains(op) {
+                if op != gate.current_func
+                    && !is_codegen_special_form(op)
+                    && !locals.contains(op)
+                    && !gate.jit.has_global(op, gate.env)
+                {
                     match gate.env.get(op) {
                         Some(Value::UserFunc {
                             jit_code: Some(code),
@@ -325,7 +344,11 @@ fn find_uncompiled_call<'a>(
                 .iter()
                 .find_map(|item| find_uncompiled_call(gate, item, locals))
         }
-        Value::Symbol(name) if name != gate.current_func && !locals.contains(name) => {
+        Value::Symbol(name)
+            if name != gate.current_func
+                && !locals.contains(name)
+                && !gate.jit.has_global(name, gate.env) =>
+        {
             match gate.env.get(name) {
                 Some(Value::UserFunc {
                     jit_code: Some(code),
@@ -597,13 +620,22 @@ pub(crate) fn defun_with_explanation(
             .iter()
             .find_map(|expr| find_uncompiled_call(&gate, expr, &locals))
     };
+    // Cranelift definitions are immutable. Rebinding a published name
+    // creates a new body and retargets its slot after compilation.
+    let symbol = if jit.declared_slot(&func_name) {
+        let symbol = jit.fresh_name();
+        jit.register_signature(&symbol, &arg_names, rest_param.clone());
+        symbol
+    } else {
+        func_name.clone()
+    };
     let (jit_code, compilation) = if let Some(failure) = failure {
         (
             None,
             explanation.map(|_| Compilation::Blocked(failure.to_string())),
         )
     } else {
-        match jit.compile_with_rest(&func_name, &arg_names, rest_param.clone(), &compiled_body) {
+        match jit.compile_with_rest(&symbol, &arg_names, rest_param.clone(), &compiled_body) {
             Ok(code) => {
                 let code = code as usize;
                 (
@@ -627,11 +659,17 @@ pub(crate) fn defun_with_explanation(
     };
     env.borrow_mut().set(func_name.clone(), func);
     if let Some(code) = jit_code {
+        if env.borrow().has_loaded_module("clojure") {
+            jit.publish_function(&func_name, &symbol, code, &mut env.borrow_mut())?;
+        }
         closure_returns::record(
             &jit.closure_returns,
             &env.borrow(),
             [(func_name.as_str(), code)],
         );
+    }
+    if jit_code.is_none() {
+        env.borrow_mut().unpublish(&func_name);
     }
     if let (Some((explanation, _)), Some(compilation)) = (explanation, compilation) {
         explanation.record(env, &func_name, compilation);

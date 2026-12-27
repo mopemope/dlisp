@@ -5,13 +5,18 @@ use crate::forms::defun::ClosureReturnRegistry;
 use cranelift_jit::{JITBuilder, JITModule};
 
 mod script_io;
+mod values;
 use script_io::ScriptIoBindings;
 pub(crate) use script_io::ScriptIoRegistry;
+pub(crate) use values::Global;
 
 #[allow(dead_code)]
 pub struct JIT {
     codegen: CodeGen,
     module: JITModule,
+    globals: values::Slots,
+    adapters: std::collections::HashMap<usize, crate::ast::CompiledClosure>,
+    next_adapter: usize,
     pub(crate) closure_returns: ClosureReturnRegistry,
     script_io_bindings: ScriptIoBindings,
 }
@@ -643,11 +648,15 @@ impl JIT {
             dlisp_runtime::errors::dlisp_error_value as *const u8,
         );
 
+        let globals = values::install_slots(&mut builder);
         let module = JITModule::new(builder);
 
         Self {
             codegen: CodeGen::new(),
             module,
+            globals,
+            adapters: Default::default(),
+            next_adapter: 0,
             closure_returns,
             script_io_bindings: ScriptIoBindings::new(script_io),
         }
@@ -703,6 +712,20 @@ impl JIT {
         env: &Environment,
     ) -> Option<crate::interpreter::explanation::Fallback> {
         self.script_io_bindings.binding_fallback(code, env)
+    }
+
+    pub(crate) fn loading_library(&mut self, enabled: bool) -> bool {
+        std::mem::replace(&mut self.script_io_bindings.loading_library, enabled)
+    }
+
+    pub(crate) fn bridges_closures(&self, code: usize, args: &[Value]) -> bool {
+        self.script_io_bindings.uses_library(code) && !self.requires_cooperation(code, args)
+    }
+
+    pub(crate) fn requires_cooperation(&self, code: usize, args: &[Value]) -> bool {
+        self.script_io_bindings
+            .escape_fallback(code, args)
+            .is_some()
     }
 
     pub(crate) fn returns_closure(&self, code: usize) -> bool {

@@ -10,7 +10,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[derive(Clone, Default)]
 struct Dependencies {
+    defined_in_library: bool,
+    library: bool,
+    globals: HashSet<String>,
     streams_records: bool,
+    touches_globals: bool,
     // Effects propagate to callers, but bindings belong to the callee's scope.
     builtins: HashSet<&'static str>,
     direct_builtins: HashSet<&'static str>,
@@ -20,7 +24,9 @@ struct Dependencies {
 impl Dependencies {
     fn include(&mut self, name: &str, code: usize, nested: &Self) {
         self.functions.insert((name.to_owned(), code));
-        // Only blocking effects are transitive. Function names must be
+        self.library |= nested.library;
+        self.touches_globals |= nested.touches_globals;
+        // Effects and library use are transitive. Function names must be
         // resolved in the lexical environment of each direct caller.
         self.builtins.extend(&nested.builtins);
         self.streams_records |= nested.streams_records;
@@ -41,6 +47,8 @@ impl ScriptIoRegistry {
 
 /// Function and builtin bindings that compiled calls rely on, including through callees.
 pub(super) struct ScriptIoBindings {
+    pub(super) loading_library: bool,
+    pub(super) globals: HashSet<String>,
     by_name: HashMap<String, (usize, Dependencies)>,
     by_address: ScriptIoRegistry,
 }
@@ -48,9 +56,36 @@ pub(super) struct ScriptIoBindings {
 impl ScriptIoBindings {
     pub(super) fn new(by_address: ScriptIoRegistry) -> Self {
         Self {
+            loading_library: false,
+            globals: HashSet::new(),
             by_name: HashMap::new(),
             by_address,
         }
+    }
+
+    pub(super) fn is_user_definition(&self, name: &str, code: usize) -> bool {
+        self.by_name
+            .get(name)
+            .is_some_and(|(ptr, used)| *ptr == code && !used.defined_in_library)
+    }
+
+    pub(super) fn uses_library(&self, code: usize) -> bool {
+        let registry = self.by_address.lock();
+        // A returned lambda cannot refresh a directly linked, redefined
+        // user function. Keep that lookup in its lexical environment.
+        registry.get(&code).is_some_and(|used| {
+            used.library
+                && used
+                    .functions
+                    .iter()
+                    .all(|(_, id)| registry.get(id).is_some_and(|f| f.library))
+        })
+    }
+
+    pub(super) fn name(&self, code: usize) -> Option<&str> {
+        self.by_name
+            .iter()
+            .find_map(|(name, (ptr, _))| (*ptr == code).then_some(name.as_str()))
     }
 
     pub(super) fn has_code(&self, name: &str, code: usize) -> bool {
@@ -73,12 +108,23 @@ impl ScriptIoBindings {
             let mut changed = false;
             for (name, symbols, _) in &functions {
                 let mut used = Dependencies {
+                    defined_in_library: self.loading_library,
+                    library: self.loading_library,
                     streams_records: symbols.streams_records,
                     ..Dependencies::default()
                 };
                 let prefix = crate::forms::modules::INTERNAL_PREFIX;
                 for symbol in &symbols.names {
                     let symbol = symbol.as_str();
+                    if !name.starts_with(prefix) && self.globals.contains(symbol) {
+                        used.globals.insert(symbol.into());
+                        used.touches_globals = true;
+                        used.library |= self
+                            .by_name
+                            .get(symbol)
+                            .is_some_and(|(_, used)| used.library);
+                        continue;
+                    }
                     // Mirror the isolated name table in module_compile_func.
                     if (!name.starts_with(prefix) || symbol.starts_with(prefix))
                         && let Some((code, callee)) = dependencies
@@ -95,7 +141,10 @@ impl ScriptIoBindings {
                     }
                 }
                 let (_, previous) = dependencies.get_mut(name).unwrap();
-                if used.streams_records != previous.streams_records
+                if used.touches_globals != previous.touches_globals
+                    || used.globals.len() > previous.globals.len()
+                    || used.library != previous.library
+                    || used.streams_records != previous.streams_records
                     || used.builtins.len() > previous.builtins.len()
                     || used.direct_builtins.len() > previous.direct_builtins.len()
                     || used.functions.len() > previous.functions.len()
@@ -127,6 +176,21 @@ impl ScriptIoBindings {
         let mut seen = HashSet::from([code]);
         let mut pending = Vec::new();
         let mut enqueue = |used: &Dependencies, env: &Environment, pending: &mut Vec<_>| {
+            for name in &used.globals {
+                if !env.published(name) {
+                    return Some(Fallback::ChangedBindings);
+                }
+                // A live function slot can have a new dependency graph.
+                if let Some(Value::UserFunc {
+                    jit_code: Some(code),
+                    env: Some(scope),
+                    ..
+                }) = env.get(name)
+                    && seen.insert(code)
+                {
+                    pending.push((code, scope));
+                }
+            }
             if TRACKED_COMPILED_BUILTINS.iter().any(|(name, original)| {
                 used.direct_builtins.contains(name)
                     && env.get(name) != Some(Value::NativeFunc(*original))
@@ -157,6 +221,18 @@ impl ScriptIoBindings {
     }
 
     pub(super) fn local_task_fallback(&self, code: usize, args: &[Value]) -> Option<Fallback> {
+        if self
+            .by_address
+            .lock()
+            .get(&code)
+            .is_some_and(|used| used.touches_globals)
+        {
+            return Some(Fallback::MutableCallback);
+        }
+        self.escape_fallback(code, args)
+    }
+
+    pub(super) fn escape_fallback(&self, code: usize, args: &[Value]) -> Option<Fallback> {
         let registry = self.by_address.lock();
         // Compiled code from outside this session has no dependency metadata.
         let Some(used) = registry.get(&code) else {
@@ -165,6 +241,13 @@ impl ScriptIoBindings {
         if used.streams_records {
             return Some(Fallback::LocalTasks);
         }
+        Self::callback_effect(&used.builtins, args)
+    }
+
+    pub(super) fn callback_effect(
+        builtins: &HashSet<&'static str>,
+        args: &[Value],
+    ) -> Option<Fallback> {
         // A native callback can be passed by the caller instead of being
         // named in the function body. Check before executing side effects.
         let mut callbacks = Vec::new();
@@ -188,10 +271,9 @@ impl ScriptIoBindings {
                 _ => {}
             }
         }
-        if used.builtins.contains("recv") || callbacks.contains(&"recv") {
+        if builtins.contains("recv") || callbacks.contains(&"recv") {
             Some(Fallback::LocalReceive)
-        } else if used
-            .builtins
+        } else if builtins
             .iter()
             .chain(&callbacks)
             .any(|&name| matches!(name, "deref" | "try-recv"))
@@ -199,7 +281,7 @@ impl ScriptIoBindings {
             // A mutable handle may yield a blocking callback. Reading it
             // here would race with updates or consume a channel message.
             Some(Fallback::MutableCallback)
-        } else if used.builtins.iter().chain(&callbacks).any(|&name| {
+        } else if builtins.iter().chain(&callbacks).any(|&name| {
             matches!(
                 name,
                 "send"

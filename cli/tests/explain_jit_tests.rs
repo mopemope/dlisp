@@ -931,3 +931,238 @@ fn streaming_conversion_takes_the_blocking_io_boundary_even_as_a_callback() {
         );
     }
 }
+
+#[test]
+fn clojure_compiled_sequences_and_live_dispatch_do_not_fall_back() {
+    let dir = TempDir::new().unwrap();
+    let source = r#"
+        (require "clojure")
+        (defprotocol Describe (describe [x]))
+        (extend-type :integer Describe (describe [x] (+ 1 x)))
+        (defmulti render :kind)
+        (defmethod render :sample [x] (describe (get x :value)))
+        (defmethod render :default [x] :unknown)
+        (defun wrapped (fs) (list (first fs) ((first fs) 41)))
+        (print [(contains? (hash-map inc 1) (identity inc)) (contains? (hash-map inc 1) (first (wrapped [inc]))) (second (wrapped [inc]))])
+        (defun readings ()
+          (into [] (comp (filter positive?) (map inc) (take 3)) (iterate inc -1)))
+        (defun report (event) [(render event) (satisfies? Describe 1) (isa? :temp :sample)])
+        (print (readings))
+        (print (take 4 (map inc (iterate inc 0))))
+        (print (report {:kind :temp :value 4}))
+        (derive :temp :sample)
+        (print (report {:kind :temp :value 4}))
+        (extend-type :integer Describe (describe [x] (+ 10 x)))
+        (print (report {:kind :temp :value 4}))
+        (print ((partial + 40) 2))
+        (print (transduce (map inc) + 0 [1 2]))
+        (let ((seen 0))
+          (let ((rf (completing (lambda (a x) (setq seen (+ x seen)) (+ a x)))))
+            (print [(transduce (map inc) rf 0 [1 2]) seen])))
+    "#;
+    let out = run(&dir, source, &["--explain-jit"], &[]);
+    let log = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success(), "{log}");
+    assert_eq!(
+        out.stdout,
+        b"[true true 42]\n[2 3 4]\n[1 2 3 4]\n[:unknown true false]\n[5 true true]\n[14 true true]\n42\n5\n[5 5]\n"
+    );
+    for name in [
+        "wrapped",
+        "readings",
+        "report",
+        "comp",
+        "partial",
+        "iterate",
+        "into",
+        "make-multifn",
+        "protocol-fn",
+        "transduce",
+    ] {
+        assert!(
+            log.lines()
+                .any(|row| row == format!("JIT {name}: compiled")),
+            "{name}: {log}"
+        );
+    }
+    assert!(!log.contains("interpreter boundary"), "{log}");
+}
+
+#[test]
+fn clojure_callbacks_share_global_state_and_function_rebindings() {
+    let dir = TempDir::new().unwrap();
+    let out = run(
+        &dir,
+        r#"
+        (require "clojure")
+        (defvar n 0)
+        (defmulti action identity)
+        (defmethod action :go [x] (setq n (inc n)) n)
+        (defprotocol Show (display [x]))
+        (extend-type :integer Show (display [x] (+ n x)))
+        (defvar xf (map inc))
+        (print (transduce xf (completing (lambda (a x) (setq n (+ x n)) (+ a x))) 0 [1 2]))
+        (print [n (action :go) (display 1) n])
+        (defvar f (partial + 2))
+        (defun use-f () (f 5))
+        (print (use-f))
+        (setq f inc)
+        (print (use-f))
+        (defun f (x) (+ 10 x))
+        (print [(f 5) (use-f)])
+        (defvar main (partial print 42))
+    "#,
+        &["--explain-jit"],
+        &[],
+    );
+    let log = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{log}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "5\n[5 6 7 6]\n7\n6\n[15 15]\n42\n"
+    );
+    assert!(log.contains("JIT use-f: compiled"), "{log}");
+}
+
+#[test]
+fn loading_core_preserves_cooperative_calls_function_keys_and_redefinition() {
+    let dir = TempDir::new().unwrap();
+    let out = run(
+        &dir,
+        r#"
+        (require "core")
+        (defun fetch () inc)
+        (defun maker (f) (lambda () f))
+        (defvar f (maker inc))
+        (print [(contains? (hash-map inc 1) (fetch)) (contains? (hash-map inc 1) (f))])
+        (defun add (x) (+ x 1))
+        (defun wrapper () (lambda (x) (inc (add x))))
+        (defvar saved (wrapper))
+        (defun add (x) (+ x 10))
+        (print [(inc (add 2)) (saved 2)])
+        (defun make-reader () (lambda (ch) (recv ch)))
+        (defvar reader (make-reader))
+        (let ((ch (chan))) (spawn (lambda () (send ch 42))) (print (reader ch)))
+    "#,
+        &[],
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "[true true]\n[13 13]\n42\n"
+    );
+}
+
+#[test]
+fn clojure_global_slots_respect_lexical_scope_and_cooperative_tasks() {
+    let dir = TempDir::new().unwrap();
+    let out = run(
+        &dir,
+        r#"
+        (defvar n 42)
+        (require "clojure")
+        (defvar f (partial + 1))
+        (defvar both {:helper inc :xf (partial + 2)})
+        (let ((f (partial + 2)))
+          (defun lexical (x) (f x))
+          (print [(f 1) (lexical 1) ((get both :helper) 3)]))
+        (defmulti select-n (lambda (x) n))
+        (defmethod select-n 42 [x] n)
+        (print (select-n 0))
+        (defun read-n () n)
+        (defvar ch (chan))
+        (defun stream (ch) (lazy-seq (list (recv ch))))
+        (defvar xs (stream ch))
+        (spawn (lambda () (setq n 17) (send ch 42)))
+        (print [(first xs) (read-n) n])
+    "#,
+        &[],
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "[3 3 4]\n42\n[42 17 17]\n"
+    );
+}
+
+#[test]
+fn clojure_avoids_stale_or_blocking_global_callbacks() {
+    let dir = TempDir::new().unwrap();
+    let out = run(
+        &dir,
+        r#"
+        (require "clojure")
+        (defvar f (partial + 1))
+        (defun tester (x) (f x))
+        (defun f (x) (eval '(+ 1 2)))
+        (print [(f 1) (tester 1)])
+        (defvar temp nil)
+        (defun reset-temp () (setq temp inc) nil)
+        (reset-temp)
+        (print (contains? (hash-map inc 1) temp))
+        (setq temp (lambda (x) (eval x)))
+        (print (temp '(+ 1 2)))
+        (defvar r recv)
+        (defun reader (ch) (r ch))
+        (defvar ch (chan))
+        (defun make-reader () (partial r ch))
+        (defvar read-later (make-reader))
+        (defvar cell (atom recv))
+        (defun make-xs () (lazy-seq (list ((deref cell) ch))))
+        (defvar xs (make-xs))
+        (defun invoke (a f x) (f x))
+        (defvar action (partial invoke 1))
+        (spawn (lambda () (send ch 40) (send ch 41) (send ch 42) (send ch 43)))
+        (print [(action recv ch) (reader ch) (read-later) (first xs)])
+    "#,
+        &[],
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "[3 3]\ntrue\n3\n[40 41 42 43]\n"
+    );
+}
+
+#[test]
+fn saved_methods_and_lazy_steps_observe_new_definitions() {
+    let dir = TempDir::new().unwrap();
+    let out = run(
+        &dir,
+        r#"
+        (require "clojure")
+        (defun helper (x) (+ x 1))
+        (defmulti action identity)
+        (defmethod action :x [x] (helper 10))
+        (defvar xs (lazy-seq (list (helper 10))))
+        (defun helper (x) (+ x 2))
+        (print [(helper 10) (action :x) (first xs)])
+        (defvar m {})
+        (defun init () (setq m (hash-map inc 1)) nil)
+        (init)
+        (print (contains? m inc))
+        (defvar f (partial + 1))
+        (defvar items (lazy-seq (list (f 10))))
+        (setq f (lambda (x) (eval x)))
+        (print [(f 10) (try (first items) (catch err :unsupported))])
+        (defvar r nil)
+        (defun set-r () (setq r recv) nil)
+        (set-r)
+        (defun reader (ch) (r ch))
+        (defun forward (ch) (reader ch))
+        (defvar ch (chan))
+        (spawn (lambda () (send ch 42)))
+        (print (forward ch))
+    "#,
+        &[],
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "[12 12 12]\ntrue\n[10 :unsupported]\n42\n"
+    );
+}

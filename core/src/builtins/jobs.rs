@@ -43,7 +43,9 @@ pub fn start(
     } else {
         None
     };
-    let Some(f @ (Value::NativeFunc(_) | Value::UserFunc { .. })) = args.next() else {
+    let Some(f @ (Value::NativeFunc(_) | Value::UserFunc { .. } | Value::Compiled(_))) =
+        args.next()
+    else {
         return Err("task requires a function".to_string().into());
     };
     let (job, worker) = Worker::start(limit).map_err(str::to_string)?;

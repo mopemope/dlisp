@@ -241,24 +241,13 @@ pub fn catalog() -> BTreeMap<String, Json> {
             };
             let is_macro = op == "defmacro";
             let args: Vec<_> = params.iter().map(ToString::to_string).collect();
-            // Declarations and operations on the module's shared registries
-            // require global slots, which are available in AOT and the evaluator.
+            // Declarations are evaluated at top level. Compiled functions
+            // can access the resulting bindings and update their registries.
             let top = matches!(name.as_str(), "defprotocol" | "defmulti" | "defmethod");
-            let global = top
-                || matches!(
-                    name.as_str(),
-                    "methods"
-                        | "get-method"
-                        | "remove-method"
-                        | "prefer-method"
-                        | "derive"
-                        | "underive"
-                        | "isa?"
-                );
             let entry = json!({
                 "name":name,"module":module,"kind":if is_macro {"macro"}else{"function"},
                 "arguments":args,"returns":returns,"example":example,
-                "interpreter":true,"jit":!global,"aot":true,"top_level":top,
+                "interpreter":true,"jit":!top,"aot":true,"top_level":top,
                 "compiled_function_value":!is_macro
             });
             // Keep the default signature discoverable before require.

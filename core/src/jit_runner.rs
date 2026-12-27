@@ -6,7 +6,22 @@ use dlisp_runtime::value::{DlispValue, MapData, ValueType, VectorData};
 use std::ffi::{CStr, c_void};
 
 pub(crate) unsafe fn value_to_runtime(value: &Value) -> Option<*mut DlispValue> {
-    unsafe { encode(value, &mut SyntaxMaps::default()) }
+    unsafe { encode(value, &mut Bridge::default()) }
+}
+
+pub(crate) unsafe fn encode_global(
+    interpreter: &mut crate::interpreter::Interpreter,
+    value: &Value,
+) -> Option<*mut DlispValue> {
+    unsafe {
+        encode(
+            value,
+            &mut Bridge {
+                jit: Some(interpreter),
+                ..Default::default()
+            },
+        )
+    }
 }
 
 // A compiled macro helper sees ordinary maps. If it forwards the very same
@@ -14,12 +29,14 @@ pub(crate) unsafe fn value_to_runtime(value: &Value) -> Option<*mut DlispValue> 
 // The GC cannot see Rust HashMap storage. Keep a traced chain alive for the
 // duration of this call so addresses cannot be recycled (even for duplicates).
 #[derive(Default)]
-struct SyntaxMaps<'a> {
+struct Bridge<'a, 'j> {
+    jit: Option<&'j mut crate::interpreter::Interpreter>,
+    env: Option<&'j crate::environment::Environment>,
     originals: std::collections::HashMap<*mut DlispValue, &'a Value>,
     roots: *mut DlispValue,
 }
 
-unsafe fn encode<'a>(value: &'a Value, syntax: &mut SyntaxMaps<'a>) -> Option<*mut DlispValue> {
+unsafe fn encode<'a>(value: &'a Value, syntax: &mut Bridge<'a, '_>) -> Option<*mut DlispValue> {
     match value {
         Value::Integer(v) => Some(dlisp_runtime::dlisp_make_int(*v)),
         Value::Float(v) => Some(dlisp_runtime::dlisp_make_float(*v)),
@@ -78,6 +95,18 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut SyntaxMaps<'a>) -> Option<*m
             }
             Some(map)
         }
+        Value::UserFunc { .. } => {
+            let Value::Compiled(f) = syntax.jit.as_deref_mut()?.callable(value)? else {
+                return None;
+            };
+            // A helper such as identity can forward the same function,
+            // including as a collection key. Preserve its lexical identity.
+            let ptr = f.0.ptr();
+            syntax.originals.insert(ptr, value);
+            syntax.roots = unsafe { dlisp_runtime::dlisp_make_cons(ptr, syntax.roots) };
+            Some(ptr)
+        }
+        Value::Compiled(f) => Some(f.0.ptr()),
         Value::Channel(addr) | Value::Atom(addr) | Value::Ref(addr) | Value::Task(addr) => {
             // The handle is the address of the canonical GC-allocated
             // wrapper `DlispValue`, so it can be passed to the FFI as-is.
@@ -107,10 +136,25 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut SyntaxMaps<'a>) -> Option<*m
 }
 
 pub(crate) unsafe fn runtime_to_value(ptr: *mut DlispValue) -> Option<Value> {
-    unsafe { decode(ptr, &SyntaxMaps::default()) }
+    unsafe { decode(ptr, &Bridge::default()) }
 }
 
-unsafe fn decode(ptr: *mut DlispValue, syntax: &SyntaxMaps) -> Option<Value> {
+pub(crate) unsafe fn decode_global(
+    ptr: *mut DlispValue,
+    env: &crate::environment::Environment,
+) -> Option<Value> {
+    unsafe {
+        decode(
+            ptr,
+            &Bridge {
+                env: Some(env),
+                ..Default::default()
+            },
+        )
+    }
+}
+
+unsafe fn decode(ptr: *mut DlispValue, syntax: &Bridge) -> Option<Value> {
     if ptr.is_null() {
         return Some(Value::Nil);
     }
@@ -151,8 +195,27 @@ unsafe fn decode(ptr: *mut DlispValue, syntax: &SyntaxMaps) -> Option<Value> {
         ValueType::Task => Some(Value::Task(unsafe { dlisp_runtime::gc::Root::new(ptr) })),
         ValueType::Atom => Some(Value::Atom(unsafe { dlisp_runtime::gc::Root::new(ptr) })),
         ValueType::Closure => {
+            if let Some(original) = syntax.originals.get(&ptr) {
+                return Some((*original).clone());
+            }
             let closure = unsafe { value.payload.closure_val.as_ref() }?;
-            let name = dlisp_runtime::builtin_values::name(closure)?;
+            // A named function returned via another call still denotes
+            // the same evaluator binding, including as a Map key.
+            if closure.key_form == 0
+                && closure.env.is_null()
+                && let Some(env) = syntax.env
+                && let Some(original) = env.function_by_code(closure.func_ptr as usize)
+            {
+                return Some(original);
+            }
+            let Some(name) = dlisp_runtime::builtin_values::name(closure) else {
+                if closure.apply_ptr.is_null() {
+                    return None;
+                }
+                return Some(Value::Compiled(crate::ast::CompiledClosure(unsafe {
+                    dlisp_runtime::gc::Root::new(ptr)
+                })));
+            };
             TRACKED_COMPILED_BUILTINS
                 .iter()
                 .find(|(builtin, _)| *builtin == name)
@@ -171,7 +234,7 @@ unsafe fn decode(ptr: *mut DlispValue, syntax: &SyntaxMaps) -> Option<Value> {
     }
 }
 
-unsafe fn list_to_value(mut ptr: *mut DlispValue, syntax: &SyntaxMaps) -> Option<Value> {
+unsafe fn list_to_value(mut ptr: *mut DlispValue, syntax: &Bridge) -> Option<Value> {
     let mut items = Vec::new();
     loop {
         if ptr.is_null() {
@@ -193,7 +256,7 @@ unsafe fn list_to_value(mut ptr: *mut DlispValue, syntax: &SyntaxMaps) -> Option
     }
 }
 
-unsafe fn vector_to_value(ptr: *mut DlispValue, syntax: &SyntaxMaps) -> Option<Value> {
+unsafe fn vector_to_value(ptr: *mut DlispValue, syntax: &Bridge) -> Option<Value> {
     let value = unsafe { &*ptr };
     if value.type_ != ValueType::Vector {
         return None;
@@ -208,7 +271,7 @@ unsafe fn vector_to_value(ptr: *mut DlispValue, syntax: &SyntaxMaps) -> Option<V
     Some(Value::Vector(items.into()))
 }
 
-unsafe fn map_to_value(ptr: *mut DlispValue, syntax: &SyntaxMaps) -> Option<Value> {
+unsafe fn map_to_value(ptr: *mut DlispValue, syntax: &Bridge) -> Option<Value> {
     let value = unsafe { &*ptr };
     if value.type_ != ValueType::Map {
         return None;
@@ -356,6 +419,67 @@ pub(crate) enum JitCall {
     UnsupportedReturn,
 }
 
+pub(crate) async fn invoke_closure(
+    jit: &mut crate::interpreter::Interpreter,
+    f: &crate::ast::CompiledClosure,
+    args: Vec<Value>,
+    env: &std::cell::RefCell<crate::environment::Environment>,
+    concurrent: bool,
+) -> Result<JitCall, String> {
+    let count = args.len() as i64;
+    let input = if args.is_empty() {
+        Value::Nil
+    } else {
+        Value::list(args)
+    };
+    let mut syntax = Bridge {
+        jit: Some(jit),
+        ..Default::default()
+    };
+    unsafe {
+        let Some(list) = encode(&input, &mut syntax) else {
+            return Ok(JitCall::NotExecuted);
+        };
+        if concurrent {
+            // The closure may receive a blocking callback only now, long
+            // after it was created. Keep the local executor free to run
+            // peers. Only GC roots cross threads, never evaluator values.
+            use dlisp_runtime::{errors, gc::Root};
+            let input = Root::new(list);
+            let closure = f.0.clone();
+            let work = dlisp_runtime::http_cancel::blocking(move || {
+                dlisp_runtime::dlisp_gc_init();
+                let ptr = dlisp_runtime::dlisp_call_closure(closure.ptr(), input.ptr(), count);
+                if ptr == errors::dlisp_throw_sentinel() {
+                    Err(Root::new(errors::dlisp_take_thrown()))
+                } else {
+                    Ok(Root::new(ptr))
+                }
+            });
+            return match tokio::task::spawn_blocking(work)
+                .await
+                .map_err(|e| e.to_string())?
+            {
+                Ok(result) => Ok(decode_global(result.ptr(), &env.borrow())
+                    .map_or(JitCall::UnsupportedReturn, JitCall::Returned)),
+                Err(thrown) => {
+                    errors::dlisp_throw(thrown.ptr());
+                    Ok(JitCall::Threw)
+                }
+            };
+        }
+        let result = dlisp_runtime::dlisp_call_closure(f.0.ptr(), list, count);
+        if result == dlisp_runtime::errors::dlisp_throw_sentinel() {
+            return Ok(JitCall::Threw);
+        }
+        let scope = env.borrow();
+        syntax.env = Some(&scope);
+        let value = decode(result, &syntax);
+        std::hint::black_box(syntax.roots);
+        Ok(value.map_or(JitCall::UnsupportedReturn, JitCall::Returned))
+    }
+}
+
 /// Executes a JIT-compiled function with the given arguments.
 ///
 /// # Safety
@@ -381,6 +505,17 @@ pub(crate) unsafe fn invoke_jit_function(
     has_rest: bool,
     args: &[Value],
 ) -> JitCall {
+    unsafe { invoke_with_adapters(code_ptr, fixed_arity, has_rest, args, None, None) }
+}
+
+pub(crate) unsafe fn invoke_with_adapters(
+    code_ptr: *const u8,
+    fixed_arity: usize,
+    has_rest: bool,
+    args: &[Value],
+    jit: Option<&mut crate::interpreter::Interpreter>,
+    env: Option<&std::cell::RefCell<crate::environment::Environment>>,
+) -> JitCall {
     dlisp_runtime::dlisp_gc_init();
 
     // Boehm scans the stack, but not the backing storage of a Rust Vec.
@@ -389,7 +524,12 @@ pub(crate) unsafe fn invoke_jit_function(
     if fixed_arity > args.len() || fixed_arity > slots.len() - usize::from(has_rest) {
         return JitCall::NotExecuted;
     }
-    let mut syntax = SyntaxMaps::default();
+    let scope = env.map(|e| e.borrow());
+    let mut syntax = Bridge {
+        jit,
+        env: scope.as_deref(),
+        ..Default::default()
+    };
     let rest_value;
     let runtime_args = &mut slots[..fixed_arity + usize::from(has_rest)];
     for (slot, arg) in runtime_args.iter_mut().zip(&args[..fixed_arity]) {

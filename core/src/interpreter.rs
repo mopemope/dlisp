@@ -46,6 +46,7 @@ pub(crate) struct LocalSession {
 /// applied as a function (builtin `NativeFunc` or closure).
 pub struct Interpreter {
     pub jit: JIT,
+    pub(crate) factories: std::collections::HashMap<Value, (String, usize)>,
     pub forms: FormRegistry,
     pub last_error: Option<Value>,
     /// Maximum concurrent `eval`/`expand`/backquote nesting. Exceeding it raises a
@@ -76,6 +77,7 @@ impl Interpreter {
                 local_session.script_io.clone(),
                 local_session.closure_returns.clone(),
             ),
+            factories: Default::default(),
             forms: standard_registry(),
             last_error: None,
             max_eval_depth: effective_max_eval_depth(),
@@ -121,7 +123,7 @@ impl Interpreter {
         env: &mut Rc<RefCell<Environment>>,
     ) -> Result<(), EvalFailure> {
         let main = env.borrow().get("main");
-        if let Some(func @ Value::UserFunc { .. }) = main {
+        if let Some(func @ (Value::UserFunc { .. } | Value::Compiled(_))) = main {
             let source = env.borrow().function_source("main");
             apply::apply_with_source(self, func, vec![], env, source).await?;
         }
@@ -214,6 +216,19 @@ impl Interpreter {
         }
         // Expand macros first
         let expanded = self.expand(val, env).await?;
+
+        // Keep a lexical scope with its callbacks. A stateful reducer
+        // must share the caller's actual cells, not copies of captured values.
+        if !self.building_syntax
+            && !self.has_other_local_tasks()
+            && !dlisp_runtime::http_cancel::in_job()
+            && matches!(&expanded, Value::List(xs) if matches!(xs.first(), Some(Value::Symbol(s)) if matches!(s.as_str(), "let" | "let*")))
+            && env.borrow().parent.is_none()
+            && env.borrow().has_loaded_module("clojure")
+            && let Some(call) = self.expression(&expanded, &env.borrow())
+        {
+            return apply::finish_call(self, call);
+        }
 
         match expanded {
             Value::Symbol(s) => env

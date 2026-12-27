@@ -42,11 +42,45 @@ pub enum Value {
     Set(imbl::HashSet<Value>),
     /// Handle to a runtime channel (address of its GC-allocated state).
     Channel(Root),
+    Compiled(CompiledClosure),
     /// Handle to a runtime atom (address of its GC-allocated state).
     Atom(Root),
     Ref(Root),
     Task(Root),
     Nil,
+}
+
+/// A callable with a traced capture environment. Only the JIT bridge
+/// constructs these, after checking the runtime tag and apply entry.
+#[derive(Debug, Clone)]
+pub struct CompiledClosure(pub(crate) Root);
+
+impl CompiledClosure {
+    fn key(&self) -> (u64, *const std::ffi::c_void, *const std::ffi::c_void) {
+        unsafe { (*(*self.0.ptr()).payload.closure_val).key() }
+    }
+}
+
+impl PartialEq for CompiledClosure {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+impl Eq for CompiledClosure {}
+impl Hash for CompiledClosure {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.key().hash(state)
+    }
+}
+impl PartialOrd for CompiledClosure {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for CompiledClosure {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.key().cmp(&other.key())
+    }
 }
 
 impl Value {
@@ -146,6 +180,7 @@ impl Value {
             Value::Set(_) => 17,
             Value::Ref(_) => 18,
             Value::Task(_) => 19,
+            Value::Compiled(_) => 20,
         }
     }
 
@@ -212,6 +247,7 @@ impl PartialEq for Value {
                     body: b_body,
                 },
             ) => a_args == b_args && a_rest == b_rest && a_body == b_body,
+            (Value::Compiled(a), Value::Compiled(b)) => a == b,
             (Value::Channel(a), Value::Channel(b)) => a == b,
             (Value::Task(a), Value::Task(b))
             | (Value::Ref(a), Value::Ref(b))
@@ -253,6 +289,7 @@ impl Hash for Value {
                     v.hash(state);
                 }
             }
+            Value::Compiled(f) => f.hash(state),
             Value::NativeFunc(f) => (*f as usize).hash(state),
             Value::UserFunc {
                 args,
@@ -378,6 +415,7 @@ impl Ord for Value {
                 .cmp(b_a)
                 .then_with(|| a_r.cmp(b_r))
                 .then_with(|| a_b.cmp(b_b)),
+            (Value::Compiled(a), Value::Compiled(b)) => a.cmp(b),
             (Value::Channel(a), Value::Channel(b)) => a.cmp(b),
             (Value::Task(a), Value::Task(b))
             | (Value::Ref(a), Value::Ref(b))
@@ -439,7 +477,7 @@ impl fmt::Display for Value {
             }
             Value::Nil => write!(f, "nil"),
             Value::NativeFunc(_) => write!(f, "<native-func>"),
-            Value::UserFunc { .. } => write!(f, "<user-func>"),
+            Value::UserFunc { .. } | Value::Compiled(_) => write!(f, "<user-func>"),
             Value::Macro { .. } => write!(f, "<macro>"),
             Value::Channel(_) => write!(f, "<channel>"),
             Value::Task(_) => write!(f, "<task>"),
