@@ -378,6 +378,37 @@ pub fn check() -> Result<(), String> {
     }
 }
 
+// Only cancellable scopes need periodic checks. An ordinary unbounded
+// wait can park until its channel or task changes state.
+pub(crate) fn wait_interval(remaining: Option<Duration>) -> Option<Duration> {
+    if current().is_some() {
+        Some(remaining.unwrap_or(STEP).min(STEP))
+    } else {
+        remaining
+    }
+}
+
+pub(crate) async fn wait_for_change(
+    change: impl Future<Output = ()>,
+    remaining: Option<Duration>,
+) -> Result<(), String> {
+    if let Some(duration) = wait_interval(remaining) {
+        // Embedded evaluators may run without a Tokio timer. Bind just
+        // the deadline to the shared I/O driver, never the caller's task.
+        let timed = {
+            let _enter = crate::http2::DRIVER
+                .as_ref()
+                .map_err(|e| e.to_string())?
+                .enter();
+            tokio::time::timeout(duration, change)
+        };
+        let _ = timed.await;
+    } else {
+        change.await;
+    }
+    Ok(())
+}
+
 pub async fn sleep(duration: Duration) -> Result<(), String> {
     let Some(request) = current() else {
         tokio::time::sleep(duration).await;

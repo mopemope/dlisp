@@ -17,6 +17,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 
 use crate::constructors::{dlisp_make_bool, dlisp_make_nil};
 use crate::gc::dlisp_gc_malloc;
@@ -44,6 +45,8 @@ pub struct ChanData {
     state: Mutex<ChanState>,
     not_empty: Condvar,
     not_full: Condvar,
+    readable: Notify,
+    writable: Notify,
 }
 
 #[repr(C)]
@@ -114,6 +117,8 @@ fn new_channel(capacity: Option<i64>) -> Ptr {
             }),
             not_empty: Condvar::new(),
             not_full: Condvar::new(),
+            readable: Notify::new(),
+            writable: Notify::new(),
         };
         wrap(ValueType::Channel, data as *mut std::ffi::c_void)
     }
@@ -137,6 +142,7 @@ pub unsafe extern "C" fn dlisp_chan_send(
 // Never hold this lock while acquiring a channel lock.
 static GENERATION: Mutex<u64> = Mutex::new(0);
 static SELECT_READY: Condvar = Condvar::new();
+static ASYNC_SELECT: Notify = Notify::const_new();
 static SELECTORS: AtomicUsize = AtomicUsize::new(0);
 
 struct Subscription;
@@ -161,6 +167,7 @@ fn wake_selectors() {
     *generation = generation.wrapping_add(1);
     drop(generation);
     SELECT_READY.notify_all();
+    ASYNC_SELECT.notify_waiters();
 }
 
 fn send_once(
@@ -209,6 +216,7 @@ fn send_once(
     state.count += 1;
     drop(state);
     data.not_empty.notify_one();
+    data.readable.notify_waiters();
     wake_selectors();
     Ok(Some(true))
 }
@@ -352,7 +360,7 @@ pub unsafe fn poll_channel_op(
             return Ok(Some(new_channel(Some(cap))));
         }
         ("chan", _) => return Err("chan requires zero or one argument".into()),
-        ("chan-count", [_]) | ("send", [_, _]) => None,
+        ("chan-count" | "recv", [_]) | ("send", [_, _]) => None,
         ("try-send", [_, _]) => Some(Duration::ZERO),
         ("send-timeout", [_, _, ms]) | ("recv-timeout" | "select", [_, ms]) => {
             let ms = integer(*ms)
@@ -377,7 +385,7 @@ pub unsafe fn poll_channel_op(
     };
     let begin = started.unwrap_or_else(Instant::now);
     let step = if cooperative {
-        Duration::from_millis(1)
+        Duration::ZERO
     } else {
         crate::http_cancel::STEP
     };
@@ -403,6 +411,13 @@ pub unsafe fn poll_channel_op(
                 let count = data.state.lock().unwrap_or_else(|p| p.into_inner()).count;
                 Some(crate::dlisp_make_int(count))
             }
+            "recv" => receive(
+                data,
+                Some(wait),
+                crate::http_cancel::current().as_deref(),
+                None,
+            )
+            .map(|(value, _)| value.unwrap_or_else(crate::constructors::nil_value)),
             "recv-timeout" => receive(
                 data,
                 Some(wait),
@@ -426,6 +441,62 @@ pub unsafe fn poll_channel_op(
         }
     }
     Ok(result)
+}
+
+/// Wait for channel readiness without blocking the local executor.
+///
+/// # Safety
+/// Keep all arguments rooted until the future completes or is dropped.
+pub async unsafe fn channel_op_async(name: &str, args: &[Ptr]) -> Result<Ptr, String> {
+    let begin = Instant::now();
+    // Validate and take the uncontended path before registering. This is
+    // also the only attempt for zero timeouts and nonblocking operations.
+    if let Some(value) = unsafe { poll_channel_op(name, args, None, true)? } {
+        return Ok(value);
+    }
+    let _subscription = (name == "select").then(Subscription::start);
+    let change = match name {
+        "select" => &ASYNC_SELECT,
+        "recv" | "recv-timeout" => &chan_data(args[0]).unwrap().readable,
+        "send" | "send-timeout" => &chan_data(args[0]).unwrap().writable,
+        _ => unreachable!("only blocking operations can return pending"),
+    };
+    let timeout = match name {
+        "send" | "recv" => None,
+        _ => Some(Duration::from_millis(
+            integer(*args.last().unwrap()).unwrap() as u64,
+        )),
+    };
+    wait_until_ready(change, begin, timeout, || unsafe {
+        poll_channel_op(name, args, Some(begin), true)
+    })
+    .await
+}
+
+async fn wait_until_ready(
+    change: &Notify,
+    begin: Instant,
+    timeout: Option<Duration>,
+    mut attempt: impl FnMut() -> Result<Option<Ptr>, String>,
+) -> Result<Ptr, String> {
+    let mut retried = false;
+    loop {
+        // notify_waiters records changes even before the first poll of
+        // Notified. A concurrent send, receive or close cannot be lost.
+        let notified = change.notified();
+        if let Some(value) = attempt()? {
+            return Ok(value);
+        }
+        let remaining = timeout.map(|t| t.saturating_sub(begin.elapsed()));
+        crate::http_cancel::wait_for_change(notified, remaining).await?;
+        // Unrelated sends can notify a select during every scan. Even a
+        // succession of immediately ready notifications must let local
+        // producers run. The first wake still gets an immediate retry.
+        if retried {
+            tokio::task::yield_now().await;
+        }
+        retried = true;
+    }
 }
 
 /// Blocking dispatch for compiled code.
@@ -560,6 +631,7 @@ fn receive(
     drop(state);
     if bounded {
         data.not_full.notify_one();
+        data.writable.notify_waiters();
     }
     Some((Some(value), closed))
 }
@@ -621,6 +693,8 @@ pub unsafe extern "C" fn dlisp_chan_close(chan: *mut DlispValue) -> *mut DlispVa
     drop(state);
     data.not_empty.notify_all();
     data.not_full.notify_all();
+    data.readable.notify_waiters();
+    data.writable.notify_waiters();
     wake_selectors();
     dlisp_make_nil()
 }
@@ -805,6 +879,20 @@ pub unsafe fn transaction(name: &str, args: &[Ptr]) -> Result<Ptr, &'static str>
 mod tests {
     use super::*;
     use crate::constructors::dlisp_make_int;
+
+    #[tokio::test]
+    async fn unrelated_notifications_cannot_monopolize_the_executor() {
+        // Simulate an unrelated channel changing during every select scan.
+        let signal = Notify::new();
+        let mut scans = 0;
+        let mut wait = std::pin::pin!(wait_until_ready(&signal, Instant::now(), None, || {
+            scans += 1;
+            signal.notify_waiters();
+            Ok((scans == 32).then_some(std::ptr::null_mut()))
+        }));
+        assert!(futures::poll!(wait.as_mut()).is_pending());
+        wait.await.unwrap();
+    }
 
     #[test]
     fn expired_select_does_not_consume_a_late_value() {

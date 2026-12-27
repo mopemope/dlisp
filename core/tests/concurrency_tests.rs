@@ -141,10 +141,8 @@ async fn test_spawned_task_communicates_via_channel() {
     let res = local
         .run_until(async move {
             let (mut i, mut e) = setup();
-            // The spawned task runs on the same thread; recv polls
-            // cooperatively until the value arrives. The channel is passed
-            // as an argument because compiled functions cannot reference
-            // defvar globals.
+            // The producer shares this thread. Waiting for a notification
+            // must leave the executor free to run it.
             eval_str(
                 "(require \"core\")\
                  (defun fill (out) (send out 99))\
@@ -346,4 +344,120 @@ async fn pmap_callbacks_preserve_rebindings_in_returned_and_thrown_closures() {
             })
         ));
     }
+}
+
+// Drive a single poll by hand: an OS-thread operation must wake the parked
+// future itself, without a timer tick or a turn of the local executor.
+#[derive(Default)]
+struct Signal(std::sync::atomic::AtomicBool);
+
+impl std::task::Wake for Signal {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn parked<F: Future + ?Sized>(future: std::pin::Pin<&mut F>) -> impl Fn() -> bool + use<F> {
+    use std::sync::{Arc, atomic::Ordering};
+    let signal = Arc::new(Signal::default());
+    let waker = std::task::Waker::from(signal.clone());
+    assert!(
+        future
+            .poll(&mut std::task::Context::from_waker(&waker))
+            .is_pending()
+    );
+    signal.0.store(false, Ordering::Release);
+    move || signal.0.load(Ordering::Acquire)
+}
+
+#[tokio::test]
+async fn channel_changes_wake_parked_interpreter_operations() {
+    use dlisp_core::builtins::concurrency::*;
+    let ch = chan(&[Value::Integer(1)]).await.unwrap();
+    let Value::Channel(root) = ch.clone() else {
+        unreachable!()
+    };
+    let mut receiver = recv(std::slice::from_ref(&ch));
+    let mut selector = select(&[Value::vector(vec![ch.clone()]), Value::Integer(30000)]);
+    let mut timed = recv_timeout(&[ch.clone(), Value::Integer(30000)]);
+    let received = parked(receiver.as_mut());
+    let selected = parked(selector.as_mut());
+    let timed_ready = parked(timed.as_mut());
+    std::thread::spawn(move || unsafe {
+        dlisp_runtime::dlisp_chan_send(root.ptr(), dlisp_runtime::dlisp_make_nil());
+    })
+    .join()
+    .unwrap();
+    assert!(received() && selected() && timed_ready());
+    let mut sender = send(&[ch.clone(), Value::Integer(42)]);
+    let sent = parked(sender.as_mut());
+    assert_eq!(receiver.await.unwrap(), Value::Nil);
+    assert!(sent());
+    assert_eq!(sender.await.unwrap(), Value::Bool(true));
+    assert_eq!(
+        selector.await.unwrap(),
+        Value::vector(vec![
+            Value::Keyword("value".into()),
+            Value::Integer(0),
+            Value::Integer(42)
+        ])
+    );
+    let closed = parked(timed.as_mut());
+    close(&[ch]).await.unwrap();
+    assert!(closed());
+    assert_eq!(
+        timed.await.unwrap(),
+        Value::vector(vec![Value::Keyword("closed".into()), Value::Nil])
+    );
+}
+
+#[tokio::test]
+async fn task_completion_wakes_all_joiners_even_if_worker_never_started() {
+    use dlisp_runtime::jobs::Worker;
+    for run in [true, false] {
+        let (job, worker) = Worker::start(None).unwrap();
+        let worker = worker.unwrap();
+        let (_, env) = setup();
+        let Some(Value::NativeFunc(join)) = env.borrow().get("join") else {
+            unreachable!()
+        };
+        let mut first = join(&[Value::Task(job.root())]);
+        let mut second = join(&[Value::Task(job.root()), Value::Integer(30000)]);
+        let a = parked(first.as_mut());
+        let b = parked(second.as_mut());
+        if run {
+            unsafe {
+                worker
+                    .run(async { Ok(dlisp_runtime::dlisp_make_int(7)) })
+                    .await
+            };
+        } else {
+            drop(worker);
+        }
+        assert!(a() && b());
+        let expected = if run {
+            ("ok", Value::Integer(7))
+        } else {
+            ("cancelled", Value::Nil)
+        };
+        let expected = Value::vector(vec![Value::Keyword(expected.0.into()), expected.1]);
+        assert_eq!(first.await.unwrap(), expected);
+        assert_eq!(second.await.unwrap(), expected);
+    }
+}
+
+#[test]
+fn embedded_channel_timeout_works_without_a_host_timer() {
+    use dlisp_core::builtins::concurrency::{chan, recv_timeout};
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let ch = chan(&[]).await.unwrap();
+            let result = recv_timeout(&[ch, Value::Integer(2)]).await.unwrap();
+            assert_eq!(
+                result,
+                Value::vector(vec![Value::Keyword("timeout".into()), Value::Nil])
+            );
+        });
 }

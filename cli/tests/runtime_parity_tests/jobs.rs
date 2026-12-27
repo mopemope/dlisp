@@ -221,3 +221,21 @@ fn pmap_yields_to_local_producer_when_passed_as_a_callback() {
             "JIT consume: compiled (interpreter boundary: blocking script I/O with local tasks)\n",
         );
 }
+
+#[test]
+fn multiple_joiners_share_completion_and_cancel_independently() {
+    all(
+        r#"
+        (let* ((q (chan)) (ready (chan))
+               (child (task recv q))
+               (wait (lambda () (send ready true) (join child)))
+               (a (task wait)) (b (task wait)) (c (task wait)))
+          (recv ready) (recv ready) (recv ready)
+          (cancel b)
+          (print (join b 2000))
+          (print (join child 2))
+          (send q 42)
+          (print [(await a) (await c) (join child 0)]))"#,
+        "[:cancelled nil]\n[:timeout nil]\n[[:ok 42] [:ok 42] [:ok 42]]\n",
+    );
+}

@@ -78,17 +78,9 @@ fn channel(name: &'static str, args: &[Value]) -> LocalBoxFuture<'static, Builti
             unsafe { dlisp_runtime::dlisp_vector_push(roots.ptr(), ptr) };
             pointers.push(ptr);
         }
-        let begin = std::time::Instant::now();
-        let mut started = None;
-        loop {
-            let result = unsafe {
-                dlisp_runtime::concurrency::poll_channel_op(name, &pointers, started, true)?
-            };
-            if let Some(value) = result {
-                return unsafe { from_runtime(value) };
-            }
-            started = Some(begin);
-            tokio::task::yield_now().await;
+        unsafe {
+            let value = dlisp_runtime::concurrency::channel_op_async(name, &pointers).await?;
+            from_runtime(value)
         }
     })
 }
@@ -140,14 +132,10 @@ pub fn recv(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
             return Err("recv requires exactly 1 argument (channel)".to_string());
         }
         let addr = require_channel(&args[0], "recv")?;
-        // Yield only on timeout so a queued nil is delivered exactly once.
-        loop {
-            dlisp_runtime::http_cancel::check()?;
-            let received = unsafe { dlisp_runtime::concurrency::poll_recv(handle_ptr(addr), 1) };
-            if let Some((value, _)) = received {
-                return unsafe { from_runtime(value) };
-            }
-            tokio::task::yield_now().await;
+        unsafe {
+            let value =
+                dlisp_runtime::concurrency::channel_op_async("recv", &[handle_ptr(addr)]).await?;
+            from_runtime(value)
         }
     })
 }
