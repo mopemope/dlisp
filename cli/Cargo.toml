@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+dlisp_runtime = { path = "../runtime" }
 dlisp-core = { path = "../core" }
 serde_json = { workspace = true }
 rustyline = { workspace = true }

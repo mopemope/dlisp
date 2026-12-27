@@ -36,6 +36,7 @@ pub mod services;
 pub mod strings;
 pub mod sys;
 pub mod task;
+pub mod telemetry;
 pub mod text;
 mod tls;
 pub mod value;

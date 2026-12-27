@@ -48,7 +48,7 @@ extern "C" fn run_user_main_wrapper(_sb: *mut c_void, arg: *mut c_void) -> *mut 
             } else {
                 eprintln!("Error in main: {message}");
             }
-            std::process::exit(1);
+            crate::sys::exit_failure();
         }
         std::ptr::null_mut()
     }
@@ -80,6 +80,7 @@ pub unsafe extern "C" fn dlisp_main(user_main_ptr: extern "C" fn(*mut c_void) ->
     // Initialize GC
     dlisp_gc_init();
 
+    crate::telemetry::start("aot");
     let rt = Runtime::new().unwrap();
     rt.block_on(async {
         // Run the user's main function
@@ -92,6 +93,8 @@ pub unsafe extern "C" fn dlisp_main(user_main_ptr: extern "C" fn(*mut c_void) ->
 
         handle.await.unwrap();
     });
+    drop(rt);
+    crate::telemetry::finish(0);
 }
 
 #[repr(C)]

@@ -16,6 +16,7 @@ use config::setup_logging;
 use dlisp_core::builtins::sys::init_script_args;
 use dlisp_core::forms::require::normalize_source_dir;
 use dlisp_core::interpreter::{default_env, Interpreter};
+use dlisp_runtime::telemetry;
 use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -116,8 +117,14 @@ fn parse_cli() -> (Cli, Vec<OsString>) {
     (Cli::parse_from(argv), script_args)
 }
 
+fn main() -> anyhow::Result<()> {
+    let result = run();
+    telemetry::finish(i32::from(result.is_err()));
+    result
+}
+
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> anyhow::Result<()> {
+async fn run() -> anyhow::Result<()> {
     let (args, script_args) = parse_cli();
     if let Some(filter) = args.api {
         let entries = dlisp_core::api::catalog();
@@ -191,6 +198,7 @@ async fn main() -> anyhow::Result<()> {
     local
         .run_until(async move {
             if let Some(file) = args.file {
+                telemetry::start("script");
                 let content = diagnostics::read(&file)?;
                 let mut env = default_env();
                 if let Some(parent) = file.parent() {
@@ -219,7 +227,7 @@ async fn main() -> anyhow::Result<()> {
                                     e.diagnostic("Error", interpreter.last_error.as_ref())
                                 );
                                 explain();
-                                std::process::exit(1);
+                                dlisp_runtime::sys::exit_failure();
                             }
                         }
 
@@ -235,7 +243,7 @@ async fn main() -> anyhow::Result<()> {
                                 e.diagnostic("Error in main", interpreter.last_error.as_ref())
                             );
                             explain();
-                            std::process::exit(1);
+                            dlisp_runtime::sys::exit_failure();
                         }
 
                         explain();
@@ -243,7 +251,7 @@ async fn main() -> anyhow::Result<()> {
                     }
                     Err(diagnostic) => {
                         eprintln!("{diagnostic}");
-                        std::process::exit(1);
+                        dlisp_runtime::sys::exit_failure();
                     }
                 }
             } else {
