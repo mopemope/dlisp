@@ -117,6 +117,10 @@ use std::sync::{
 unsafe extern "C" {
     fn GC_malloc_uncollectable(size: usize) -> *mut c_void;
     fn GC_free(p: *mut c_void);
+    fn GC_malloc_atomic_uncollectable(size: usize) -> *mut c_void;
+    fn GC_general_register_disappearing_link(link: *mut *mut c_void, obj: *const c_void) -> c_int;
+    fn GC_move_disappearing_link(link: *mut *mut c_void, new_link: *mut *mut c_void) -> c_int;
+    fn GC_unregister_disappearing_link(link: *mut *mut c_void) -> c_int;
 }
 /// JIT machine code can retain an absolute slot address after its module
 /// is gone. Keep the word mapped as long as the code, and let Boehm trace
@@ -183,6 +187,62 @@ impl Root {
         self.address as u64
     }
 }
+/// Tracks a particular allocation, even if its address is later reused.
+/// Never exposes or promotes the pointer after registration.
+#[derive(Debug)]
+pub struct WeakLink {
+    link: *mut *mut c_void,
+    _fallback: Option<Root>,
+}
+
+impl WeakLink {
+    /// # Safety
+    /// The root must point to the beginning of a collectable GC allocation.
+    pub unsafe fn new(root: &Root) -> Self {
+        dlisp_gc_init();
+        let layout = std::alloc::Layout::new::<*mut c_void>();
+        // The collector may clear this word, but must not trace its contents.
+        unsafe {
+            let link = GC_malloc_atomic_uncollectable(layout.size()).cast::<*mut c_void>();
+            if link.is_null() {
+                std::alloc::handle_alloc_error(layout);
+            }
+            link.write(root.ptr().cast());
+            if GC_general_register_disappearing_link(link, root.ptr().cast()) != 0 {
+                // Leak detection mode can disable disappearing links. Keep
+                // the allocation alive rather than alias a future allocation.
+                GC_free(link.cast());
+                return Self {
+                    link: std::ptr::null_mut(),
+                    _fallback: Some(root.clone()),
+                };
+            }
+            Self {
+                link,
+                _fallback: None,
+            }
+        }
+    }
+
+    pub fn is_alive(&self) -> bool {
+        // Boehm documents moving a link to itself as a registration test.
+        // This avoids reading the weak pointer concurrently with collection.
+        self.link.is_null() || unsafe { GC_move_disappearing_link(self.link, self.link) == 0 }
+    }
+}
+
+impl Drop for WeakLink {
+    fn drop(&mut self) {
+        if !self.link.is_null() {
+            dlisp_gc_init();
+            unsafe {
+                GC_unregister_disappearing_link(self.link);
+                GC_free(self.link.cast());
+            }
+        }
+    }
+}
+
 impl PartialEq for Root {
     fn eq(&self, other: &Self) -> bool {
         self.address == other.address

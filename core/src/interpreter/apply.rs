@@ -44,27 +44,14 @@ async fn try_relinked(
     args: &[Value],
     env: &RefCell<Environment>,
 ) -> Result<JitCall, EvalFailure> {
-    if interpreter.has_other_local_tasks()
-        || dlisp_runtime::http_cancel::in_job()
-        || !args.iter().all(|v| {
-            matches!(
-                v,
-                Value::Integer(_)
-                    | Value::Float(_)
-                    | Value::String(_)
-                    | Value::Keyword(_)
-                    | Value::Bool(_)
-                    | Value::Nil
-            )
-        })
-    {
+    if interpreter.has_other_local_tasks() || dlisp_runtime::http_cancel::in_job() {
         return Ok(JitCall::NotExecuted);
     }
     // Bound specialization work, including cyclic or recursive definitions.
-    let Some(f) = interpreter.relink(function, &mut 16) else {
+    let Some((f, inputs)) = interpreter.relink_call(function, args) else {
         return Ok(JitCall::NotExecuted);
     };
-    Ok(crate::jit_runner::invoke_closure(None, &f, args.to_vec(), env, false).await?)
+    Ok(crate::jit_runner::invoke_closure(None, &f, inputs, env, false).await?)
 }
 
 // Keep closure recovery out of the recursive evaluator's stack frame.
@@ -179,7 +166,9 @@ pub(super) async fn apply_with_source(
                     let original = scope.borrow().live.original(code_ptr);
                     if matches!(
                         reason,
-                        Fallback::ChangedBindings | Fallback::ChangedFunctions
+                        Fallback::ChangedBindings
+                            | Fallback::ChangedFunctions
+                            | Fallback::ChangedGlobals
                     ) && let Some(original) = original
                     {
                         let call = try_relinked(interpreter, &original, &args, scope).await?;
@@ -226,7 +215,17 @@ pub(super) async fn apply_with_source(
                         }
                     };
                     match call {
-                        JitCall::NotExecuted => Some(Fallback::UnsupportedCall),
+                        JitCall::NotExecuted => {
+                            let original = scope.borrow().live.original(code_ptr);
+                            if let Some(original) = original {
+                                let call =
+                                    try_relinked(interpreter, &original, &args, scope).await?;
+                                if !matches!(call, JitCall::NotExecuted) {
+                                    return finish_call(interpreter, call, scope);
+                                }
+                            }
+                            Some(Fallback::UnsupportedCall)
+                        }
                         executed => return finish_call(interpreter, executed, scope),
                     }
                 };

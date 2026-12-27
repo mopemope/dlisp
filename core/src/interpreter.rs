@@ -46,7 +46,7 @@ pub(crate) struct LocalSession {
 /// applied as a function (builtin `NativeFunc` or closure).
 pub struct Interpreter {
     pub jit: JIT,
-    pub(crate) relinks: std::collections::HashMap<Value, usize>,
+    pub(crate) relinks: std::collections::HashMap<Value, crate::jit::Factory>,
     pub(crate) factories: std::collections::HashMap<Value, (String, usize)>,
     pub forms: FormRegistry,
     pub last_error: Option<Value>,

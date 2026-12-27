@@ -54,6 +54,9 @@ impl Environment {
 
     pub fn get(&self, name: &str) -> Option<Value> {
         if let Some(val) = self.values.get(name) {
+            if let Some(slot) = self.live.shared(name) {
+                return slot.read(self);
+            }
             self.globals
                 .get(name)
                 .and_then(|slot| slot.read(self))
@@ -140,6 +143,10 @@ impl Environment {
             return Err(format!("cannot assign imported name '{name}'"));
         }
         if self.values.contains_key(name) {
+            if let Some(slot) = self.live.shared(name) {
+                slot.write(&value);
+                return Ok(());
+            }
             if let Some(slot) = self.globals.get_mut(name) {
                 if let Some(root) = root {
                     slot.store(root);
