@@ -788,6 +788,23 @@ stdlib_test!(
             *jit_code = None;
             env.borrow_mut().set(name.into(), helper);
         }
+        // Fail after the first launch, independent of map iteration order.
+        // The failing child is never added to the cleanup group.
+        assert_eq!(
+            eval_str(
+                r#"(defvar launched 0) (defvar stopped 0)
+                    (setq supervise (lambda (opts f &rest args)
+                        (setq launched (+ launched 1))
+                        (if (= launched 2) (throw :launch) :running)))
+                    (setq supervisor-stop (lambda (group) (setq stopped (count group))))
+                    (try (supervisor-start {:a [{} +] :b [{} +]})
+                         (catch e (if (= (error-value e) :launch) stopped -1)))"#,
+                &mut interpreter,
+                &mut env
+            )
+            .await,
+            Value::Integer(1)
+        );
         assert_eq!(
             eval_str(
                 r#"(with-db (db ":memory:")

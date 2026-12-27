@@ -36,6 +36,7 @@ struct Bridge<'a, 'j> {
     global: Option<&'a Value>,
     temporary: Option<&'a Value>,
     other_callable: bool,
+    allow_local: bool,
     originals: std::collections::HashMap<*mut DlispValue, &'a Value>,
     roots: *mut DlispValue,
 }
@@ -106,9 +107,10 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut Bridge<'a, '_>) -> Option<*m
             Some(map)
         }
         Value::UserFunc { jit_code, env, .. } => {
-            // The dependency checker can revisit a named function in a
-            // global slot, but not a function nested in a collection.
+            // Lexical adapters can only be recovered during the same call.
+            // A persistent standalone key needs a registered root definition.
             if let Some(global) = syntax.global
+                && env.as_ref()?.borrow().parent.is_some()
                 && (jit_code.is_none() || !std::ptr::eq(global, value))
                 && !env.as_ref()?.borrow().has_loaded_module("clojure")
             {
@@ -117,8 +119,11 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut Bridge<'a, '_>) -> Option<*m
             // A second callable could store the temporary adapter in a
             // closure, atom or channel. Multiple references to the same
             // callback (e.g. a Map key and its lookup argument) are safe.
-            if !env.as_ref()?.borrow().has_loaded_module("core") {
-                if syntax.other_callable || syntax.temporary.is_some_and(|f| f != value) {
+            if syntax.global.is_none() && !env.as_ref()?.borrow().has_loaded_module("clojure") {
+                if (!syntax.allow_local && env.as_ref()?.borrow().parent.is_some())
+                    || syntax.other_callable
+                    || syntax.temporary.is_some_and(|f| f != value)
+                {
                     return None;
                 }
                 syntax.temporary = Some(value);
@@ -141,7 +146,14 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut Bridge<'a, '_>) -> Option<*m
             syntax.roots = unsafe { dlisp_runtime::dlisp_make_cons(ptr, syntax.roots) };
             Some(ptr)
         }
-        Value::Compiled(f) => Some(f.0.ptr()),
+        Value::Compiled(f) => {
+            if let Some(guard) = &f.1
+                && !guard.valid(f, &syntax.jit.as_deref()?.jit)
+            {
+                return None;
+            }
+            Some(f.0.ptr())
+        }
         Value::Channel(addr) | Value::Atom(addr) | Value::Ref(addr) | Value::Task(addr) => {
             // The handle is the address of the canonical GC-allocated
             // wrapper `DlispValue`, so it can be passed to the FFI as-is.
@@ -164,6 +176,12 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut Bridge<'a, '_>) -> Option<*m
         Value::NativeFunc(_) => TRACKED_COMPILED_BUILTINS
             .iter()
             .find(|(_, original)| *value == Value::NativeFunc(*original))
+            // A function passed by the caller can store a callback read
+            // from a global, even when the arguments contain no closure.
+            .filter(|(name, _)| {
+                (syntax.env.is_none() && syntax.jit.is_none())
+                    || !crate::jit::retains_callback(name)
+            })
             .and_then(|(name, _)| dlisp_runtime::builtin_values::id(name))
             .map(dlisp_runtime::dlisp_builtin_function),
         _ => None,
@@ -247,9 +265,13 @@ unsafe fn decode(ptr: *mut DlispValue, syntax: &Bridge) -> Option<Value> {
                 if closure.apply_ptr.is_null() {
                     return None;
                 }
-                return Some(Value::Compiled(crate::ast::CompiledClosure(unsafe {
-                    dlisp_runtime::gc::Root::new(ptr)
-                })));
+                let guard = syntax
+                    .env
+                    .and_then(|env| env.guard(closure.func_ptr as usize));
+                return Some(Value::Compiled(crate::ast::CompiledClosure(
+                    unsafe { dlisp_runtime::gc::Root::new(ptr) },
+                    guard,
+                )));
             };
             TRACKED_COMPILED_BUILTINS
                 .iter()
@@ -563,6 +585,9 @@ pub(crate) unsafe fn invoke_with_adapters(
     }
     let scope = env.map(|e| e.borrow());
     let mut syntax = Bridge {
+        allow_local: jit
+            .as_ref()
+            .is_some_and(|i| i.jit.accepts_temporary_callbacks(code_ptr as usize)),
         jit,
         env: scope.as_deref(),
         ..Default::default()

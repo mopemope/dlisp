@@ -4,10 +4,12 @@ use crate::environment::Environment;
 use crate::forms::defun::ClosureReturnRegistry;
 use cranelift_jit::{JITBuilder, JITModule};
 
+mod live;
+pub(crate) use live::{Guard, LiveBindings};
 mod script_io;
 mod values;
 use script_io::ScriptIoBindings;
-pub(crate) use script_io::ScriptIoRegistry;
+pub(crate) use script_io::{ScriptIoRegistry, retains_callback};
 pub(crate) use values::Global;
 
 #[allow(dead_code)]
@@ -15,7 +17,7 @@ pub struct JIT {
     codegen: CodeGen,
     module: JITModule,
     globals: values::Slots,
-    adapters: std::collections::HashMap<usize, crate::ast::CompiledClosure>,
+    adapters: std::collections::HashMap<usize, dlisp_runtime::gc::Root>,
     next_adapter: usize,
     pub(crate) closure_returns: ClosureReturnRegistry,
     script_io_bindings: ScriptIoBindings,
@@ -684,8 +686,19 @@ impl JIT {
         rest_param: Option<String>,
         body: &[Value],
     ) -> Result<*const u8, String> {
+        self.compile_definition(name, args, rest_param, body)
+            .map(|(code, _)| code)
+    }
+
+    pub(crate) fn compile_definition(
+        &mut self,
+        name: &str,
+        args: &[String],
+        rest_param: Option<String>,
+        body: &[Value],
+    ) -> Result<(*const u8, Vec<crate::codegen::context::ClosureForm>), String> {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let id = self.codegen.compile_with_rest(
+            let (id, forms) = self.codegen.module_compile_func(
                 &mut self.module,
                 name,
                 args,
@@ -697,13 +710,13 @@ impl JIT {
                 .finalize_definitions()
                 .map_err(|e| e.to_string())?;
 
-            Ok::<*const u8, String>(self.module.get_finalized_function(id))
+            Ok::<_, String>((self.module.get_finalized_function(id), forms))
         }));
 
-        let code = result.map_err(|_| "JIT compilation failed".to_string())??;
+        let (code, forms) = result.map_err(|_| "JIT compilation failed".to_string())??;
         let names = script_io::dependencies(args, rest_param.as_ref(), body);
         self.script_io_bindings.record([(name, names, code)]);
-        Ok(code)
+        Ok((code, forms))
     }
 
     pub(crate) fn binding_fallback(
@@ -711,6 +724,9 @@ impl JIT {
         code: usize,
         env: &Environment,
     ) -> Option<crate::interpreter::explanation::Fallback> {
+        if !env.has_loaded_module("clojure") && self.closure_returns.stores_closure(code) {
+            return Some(crate::interpreter::explanation::Fallback::ClosureStorage);
+        }
         self.script_io_bindings.binding_fallback(code, env)
     }
 
@@ -720,6 +736,14 @@ impl JIT {
 
     pub(crate) fn loading_library(&mut self, enabled: bool) -> bool {
         std::mem::replace(&mut self.script_io_bindings.loading_library, enabled)
+    }
+
+    pub(crate) fn accepts_core_callbacks(&self, code: usize) -> bool {
+        self.script_io_bindings.accepts_core_callbacks(code)
+    }
+
+    pub(crate) fn live(&self, code: usize) -> bool {
+        self.script_io_bindings.live(code)
     }
 
     pub(crate) fn accepts_temporary_callbacks(&self, code: usize) -> bool {
@@ -761,16 +785,25 @@ impl JIT {
         &mut self,
         defs: &[crate::ast::FuncDef],
     ) -> Result<Vec<(String, *const u8)>, String> {
+        self.compile_pending(defs, &mut Vec::new())
+    }
+
+    pub(crate) fn compile_pending(
+        &mut self,
+        defs: &[crate::ast::FuncDef],
+        layouts: &mut Vec<Vec<crate::codegen::context::ClosureForm>>,
+    ) -> Result<Vec<(String, *const u8)>, String> {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut ids = Vec::with_capacity(defs.len());
             for (name, args, rest_param, body) in defs {
-                let id = self.codegen.compile_with_rest(
+                let (id, forms) = self.codegen.module_compile_func(
                     &mut self.module,
                     name,
                     args,
                     rest_param.clone(),
                     body,
                 )?;
+                layouts.push(forms);
                 ids.push((name.clone(), id));
             }
 

@@ -88,7 +88,7 @@ fn reports_final_compilation_status_in_name_order() {
             "JIT forward: compiled after retry\n",
             "JIT invalid: compilation failed: recur outside loop\n",
             "JIT map-blocked: unresolved call: a-missing\n",
-            "JIT returns-function: compiled (interpreter boundary: closure-bearing return)\n",
+            "JIT returns-function: compiled\n",
             "JIT square: compiled\n",
             "JIT unresolved: unresolved call: missing\n",
             "JIT unsupported: unsupported call: eval\n",
@@ -161,16 +161,11 @@ fn reports_script_io_boundary_choices_without_repeating_side_effects() {
         ),
         "{stderr}"
     );
-    assert!(
-        stderr.contains(
-            "JIT read-probe: compiled (interpreter boundary: changed builtin bindings)\n"
-        ),
-        "{stderr}"
-    );
+    assert!(stderr.contains("JIT read-probe: compiled\n"), "{stderr}");
 }
 
 #[test]
-fn changed_user_functions_invalidate_direct_and_transitive_jit_calls() {
+fn changed_user_functions_relink_direct_and_transitive_jit_calls() {
     let dir = TempDir::new().unwrap();
     for replacement in ["(setq answer (lambda () 2))", "(defun answer () 2)"] {
         let source = format!(
@@ -188,9 +183,7 @@ fn changed_user_functions_invalidate_direct_and_transitive_jit_calls() {
         let log = String::from_utf8(output.stderr).unwrap();
         for name in ["outer", "middle"] {
             assert!(
-                log.contains(&format!(
-                    "JIT {name}: compiled after retry (interpreter boundary: changed function bindings)"
-                )),
+                log.contains(&format!("JIT {name}: compiled after retry\n")),
                 "{log}"
             );
         }
@@ -633,10 +626,7 @@ fn spliced_nil_predicate_preserves_argument_effects() {
         let run = run(&dir, &program, &["--explain-jit"], &[]);
         assert!(run.status.success(), "{body}: {run:?}");
         assert_eq!(run.stdout, b"42\n");
-        assert_eq!(
-            run.stderr,
-            b"JIT make: compiled (interpreter boundary: closure-bearing return)\n"
-        );
+        assert_eq!(run.stderr, b"JIT make: compiled\n");
     }
 }
 
@@ -1362,12 +1352,7 @@ fn global_writes_and_indirect_calls_keep_the_original_evaluator_scope() {
     );
     assert!(output.status.success(), "{output:?}");
     let log = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        log.contains(
-            "JIT save: compiled (interpreter boundary: possible closure storage in global binding)"
-        ),
-        "{log}"
-    );
+    assert!(log.contains("JIT save: compiled\n"), "{log}");
     assert_eq!(output.stdout, b":unsupported\n[100 100 100]\n42\n");
 }
 
@@ -1421,5 +1406,349 @@ fn captured_rest_assignment_is_local_even_with_a_global_of_the_same_name() {
     assert_eq!(
         output.stderr,
         b"JIT consume: compiled\nJIT read-xs: compiled\n"
+    );
+}
+
+#[test]
+fn live_bindings_and_function_keys_use_jit_before_and_after_rebinding() {
+    let output = run(
+        &TempDir::new().unwrap(),
+        r#"
+        (defvar n 1)
+        (defun inc (x) (+ x 1))
+        (defun step () (setq n (inc n)))
+        (defvar f (lambda (x) (+ x 2)))
+        (defvar dict {f 5 inc 6})
+        (defun lookup (g) (get dict g))
+        (defvar saved nil)
+        (defun save (g) (setq saved [g]) nil)
+        (defun use-saved (x) ((nth saved 0) x))
+        (defun start () (save inc))
+        (defun make (offset) (lambda (x) (+ x offset)))
+        (defvar add (make 10))
+        (defun use-add (x) (add x))
+        (defun factory () (lambda (fn) (fn 1)))
+        (defun install () (setq saved [(lambda (x) (+ x 3))]) nil)
+        (print [(step) (lookup f) (lookup inc) (use-add 2)])
+        (start)
+        (print (use-saved 2))
+        (save f)
+        (print (use-saved 2))
+        (install)
+        (print (use-saved 2))
+        (let ((k 7)) (print ((factory) (lambda (n) (+ k n)))))
+        (setq + (lambda (a b) 100))
+        (print [(use-saved 2) (use-add 2) (add 2) (inc 2)])
+    "#,
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        b"[2 5 6 12]\n3\n4\n5\n8\n[100 100 100 100]\n"
+    );
+    let log = String::from_utf8(output.stderr).unwrap();
+    for name in [
+        "step", "lookup", "save", "start", "factory", "make", "install", "inc", "use-add",
+    ] {
+        assert!(log.contains(&format!("JIT {name}: compiled\n")), "{log}");
+    }
+}
+
+#[test]
+fn returned_nested_captured_and_thrown_functions_follow_live_bindings() {
+    for (maker, call) in [
+        (
+            "(defun mk (f) (lambda (x) (f x)))",
+            "(mk (lambda (n) (+ n 1)))",
+        ),
+        ("(defun mk () (lambda () (lambda (n) (+ n 1))))", "((mk))"),
+        (
+            "(defun mk () (throw (lambda (n) (+ n 1))))",
+            "(try (mk) (catch e (error-value e)))",
+        ),
+        ("(defun mk (n) (lambda (x) (+ x n)))", "(mk 1)"),
+    ] {
+        let source = format!(
+            r#"
+            {maker}
+            (defvar saved {call})
+            (defun via-saved (x) (saved x))
+            (print [(saved 2) (via-saved 2)])
+            (setq + (lambda (x y) (- x y)))
+            (print [(saved 8) (via-saved 8)])
+            (setq + (lambda (x y) (eval 100)))
+            (print [(saved 2) (via-saved 2)])
+        "#
+        );
+        let output = run(&TempDir::new().unwrap(), &source, &["--explain-jit"], &[]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"[3 3]\n[7 7]\n[100 100]\n", "{output:?}");
+    }
+}
+
+#[test]
+fn stored_function_keys_survive_core_loading_and_atom_keeps_evaluator_checks() {
+    let output = run(
+        &TempDir::new().unwrap(),
+        r#"
+        (defvar k (lambda (x) x))
+        (defvar dict {k 42})
+        (defun lookup (g) (get dict g))
+        (defun stash (f) (atom f))
+        (print (try (stash k) (catch e :failed)))
+        (print (lookup k))
+        (require "core")
+        (print (lookup k))
+    "#,
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b":failed\n42\n42\n");
+    assert!(String::from_utf8(output.stderr)
+        .unwrap()
+        .contains("JIT lookup: compiled\n"));
+}
+
+#[test]
+fn root_callbacks_saved_after_loading_core_keep_their_definition() {
+    let out = run(
+        &TempDir::new().unwrap(),
+        r#"
+        (require "core")
+        (defvar f (lambda (x) (+ x 1)))
+        (defvar d {f 42})
+        (defvar saved nil)
+        (defun save (g) (setq saved [g]) nil)
+        (defun stash (g) (atom g))
+        (print (try (stash f) (catch e :failed)))
+        (save f)
+        (print (get d (nth saved 0)))
+        (setq + (lambda (x y) 100))
+        (print ((nth saved 0) 1))
+    "#,
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b":failed\n42\n100\n");
+    assert!(String::from_utf8(out.stderr)
+        .unwrap()
+        .contains("JIT save: compiled\n"));
+}
+
+#[test]
+fn atom_cannot_retain_callbacks_via_globals_and_helpers() {
+    let out = run(
+        &TempDir::new().unwrap(),
+        r#"
+        (defvar f (lambda (x) (+ x 1)))
+        (defun mk () (lambda (x) (+ x 1)))
+        (defun add1 (x) (+ x 1))
+        (defvar g (mk))
+        (defvar xs [add1])
+        (defun stash () (atom f))
+        (defun stash-generated () (atom g))
+        (defun stash-local () (let ((a atom)) (a g)))
+        (defun stash-apply () (apply atom [g]))
+        (defun stash-named () (atom add1))
+        (defun stash-vector () (atom [add1]))
+        (defun stash-selected () (atom (nth [add1] 0)))
+        (defun stash-nested () (atom (nth xs 0)))
+        (defun stash-returned () (atom (mk)))
+        (print [(try (stash) (catch e :failed))
+                (try (stash-generated) (catch e :failed))
+                (try (stash-local) (catch e :failed))
+                (try (stash-apply) (catch e :failed))
+                (try (stash-named) (catch e :failed))
+                (try (stash-vector) (catch e :failed))
+                (try (stash-selected) (catch e :failed))
+                (try (stash-nested) (catch e :failed))
+                (try (stash-returned) (catch e :failed))])
+    "#,
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        out.stdout,
+        b"[:failed :failed :failed :failed :failed :failed :failed :failed :failed]\n"
+    );
+}
+
+#[test]
+fn redefinition_keeps_old_keys_and_compiles_the_new_definition() {
+    let out = run(
+        &TempDir::new().unwrap(),
+        r#"
+        (defun a (x) (+ x 1))
+        (defun b (x) (a x))
+        (defvar original a)
+        (defvar d {a 42})
+        (defun lookup (f) (get d f))
+        (defun a (x) 7)
+        (print [(b 2) (original 2) (lookup original) (lookup a)])
+        (setq + -)
+        (print (original 2))
+    "#,
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"[7 3 42 nil]\n1\n");
+    let log = String::from_utf8(out.stderr).unwrap();
+    for name in ["a", "b", "lookup"] {
+        assert!(log.contains(&format!("JIT {name}: compiled\n")), "{log}");
+    }
+    assert!(!log.contains("compilation failed"), "{log}");
+}
+
+#[test]
+fn condition_only_cond_does_not_export_a_private_relink_adapter() {
+    let out = run(
+        &TempDir::new().unwrap(),
+        r#"
+        (defun bar () (cond (+)))
+        (setq + (lambda (a b) (- a b)))
+        (defvar z (bar))
+        (print (get {+ 42} z))
+        (setq - (lambda (a b) 100))
+        (print (z 2 1))
+    "#,
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"42\n100\n");
+}
+
+#[test]
+fn indirect_runtime_sinks_and_unguarded_helpers_stay_in_the_evaluator() {
+    let out = run(
+        &TempDir::new().unwrap(),
+        r#"
+        (defvar a atom)
+        (defvar f (lambda (x) (+ x 1)))
+        (defun stash (g) (a g))
+        (defun indirect (op g) (op g))
+        (defun mk () (lambda (x) (+ x 1)))
+        (defvar callback (mk))
+        (defun store-global (op) (op callback))
+        (defun store-nested (ops) ((nth ops 0) callback))
+        (print [(try (store-global atom) (catch e :failed))
+                (try (store-nested [atom]) (catch e :failed))
+                (try (stash f) (catch e :failed))
+                (try (indirect atom (mk)) (catch e :failed))])
+        (defvar saved nil)
+        (defun foo (x) (+ x 1))
+        (defun wrapper () (lambda (x) (foo x)))
+        (defun install () (setq saved (wrapper)) nil)
+        (install)
+        (setq foo (lambda (x) 100))
+        (print (saved 2))
+        (defun counter (n) (lambda (x) (setq n (+ n x))))
+        (defun reset-counter () (setq saved (counter 1)) nil)
+        (reset-counter)
+        (print (saved 2))
+        (setq + (lambda (x y) 100))
+        (print (saved 2))
+    "#,
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        out.stdout,
+        b"[:failed :failed :failed :failed]\n100\n3\n100\n"
+    );
+}
+
+#[test]
+fn direct_links_are_retired_when_a_definition_gets_a_slot() {
+    let out = run(
+        &TempDir::new().unwrap(),
+        r#"
+        (defun f (x) (+ 1 x))
+        (defvar original f)
+        (defun call (x) (f x))
+        (defun f (x) 6)
+        (setq f original)
+        (defun replace () (setq f (lambda (x) 77)) (call 1))
+        (print [(replace) (f 1) (call 1)])
+    "#,
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"[77 77 77]\n");
+}
+
+#[test]
+fn redefined_arity_uses_a_fresh_entry_even_on_retry() {
+    for (replacement, expected) in [
+        (
+            "(defun f (x y) (later x y)) (defun later (x y) (+ x y))",
+            "compiled after retry",
+        ),
+        (
+            "(setq f (lambda (n) 7)) (defun f (x y) (+ x y))",
+            "compiled",
+        ),
+    ] {
+        let src = format!("(defun f (x) x) (defvar old f) {replacement} (print [(f 2 3) (old 4)])");
+        let out = run(&TempDir::new().unwrap(), &src, &["--explain-jit"], &[]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"[5 4]\n");
+        let log = String::from_utf8(out.stderr).unwrap();
+        assert!(log.contains(&format!("JIT f: {expected}\n")), "{log}");
+    }
+}
+
+#[test]
+fn jit_assigned_native_alias_cannot_retain_a_callback() {
+    let out = run(
+        &TempDir::new().unwrap(),
+        r#"
+        (defvar a nil)
+        (defun set-op () (setq a atom) nil)
+        (defvar f (lambda (x) (+ x 1)))
+        (defun stash () (a f))
+        (set-op)
+        (print (try (stash) (catch e :failed)))
+    "#,
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b":failed\n");
+}
+
+#[test]
+fn stored_callbacks_follow_bindings_helpers_and_channel_values() {
+    let src = r#"
+        (defun inc (x) (+ x 1))
+        (defun store (g) (atom g))
+        (defun via-store () (store inc))
+        (defun local () (let ((g inc)) (atom g)))
+        (defun local-vector () (let ((g [inc])) (atom (nth g 0))))
+        (defun local-lambda () (let ((g (lambda (x) (+ x 1)))) (atom g)))
+        (defun enqueue () (let ((c (chan 2))) (send c (lambda (x) (+ x 1))) c))
+        (defun enqueue-try () (let ((c (chan 2))) (try-send c inc) c))
+        (defun enqueue-timeout () (let ((c (chan 2))) (send-timeout c inc 1) c))
+        (print [(try (via-store) (catch e :failed))
+                (try (local) (catch e :failed))
+                (try (local-vector) (catch e :failed))
+                (try (local-lambda) (catch e :failed))
+                (try (enqueue) (catch e :failed))
+                (try (enqueue-try) (catch e :failed))
+                (try (enqueue-timeout) (catch e :failed))])
+    "#;
+    let out = run(&TempDir::new().unwrap(), src, &["--explain-jit"], &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        out.stdout,
+        b"[:failed :failed :failed :failed :failed :failed :failed]\n"
     );
 }

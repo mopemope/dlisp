@@ -53,7 +53,7 @@ pub enum Value {
 /// A callable with a traced capture environment. Only the JIT bridge
 /// constructs these, after checking the runtime tag and apply entry.
 #[derive(Debug, Clone)]
-pub struct CompiledClosure(pub(crate) Root);
+pub struct CompiledClosure(pub(crate) Root, pub(crate) Option<Rc<crate::jit::Guard>>);
 
 impl CompiledClosure {
     fn key(&self) -> (u64, *const std::ffi::c_void, *const std::ffi::c_void) {

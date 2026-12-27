@@ -1846,3 +1846,87 @@ async fn standalone_callbacks_and_wide_calls_preserve_effects() {
         );
     }
 }
+
+#[tokio::test]
+async fn guarded_closures_and_stored_callbacks_keep_identity_in_machine_code() {
+    let mut interpreter = Interpreter::new();
+    let mut env = default_env();
+    for form in parse(
+        r#"
+        (defvar n 1)
+        (defun inc (x) (+ x 1))
+        (defun step () (setq n (inc n)))
+        (defvar f (lambda (x) (+ x 2)))
+        (defvar dict {f 5 inc 6})
+        (defun lookup (k) (get dict k))
+        (defvar saved nil)
+        (defun save (g) (setq saved [g]) nil)
+        (defun call (v) ((nth saved 0) v))
+        (defun make (n) (lambda (x) (+ n x)))
+        (defun install () (setq saved [(lambda (x) (+ x 3))]) nil)
+    "#,
+    )
+    .unwrap()
+    {
+        interpreter.eval(form, &mut env).await.unwrap();
+    }
+    for name in ["step", "lookup", "save", "call", "make", "install"] {
+        let mut function = env.borrow().get(name).unwrap();
+        let Value::UserFunc { jit_code, body, .. } = &mut function else {
+            panic!("{name}")
+        };
+        assert!(jit_code.is_some(), "{name}");
+        body.clear();
+        env.borrow_mut().set(name.into(), function);
+    }
+    let mut results = Vec::new();
+    for form in parse(
+        r#"
+        (step) (lookup f) (lookup inc)
+        (do (save f) (call 3))
+        (do (install) (call 3))
+        (let ((g (make 10))) (g 2))
+        (do (setq + (lambda (a b) 100)) ((nth saved 0) 1))
+    "#,
+    )
+    .unwrap()
+    {
+        results.push(interpreter.eval(form, &mut env).await.unwrap());
+    }
+    assert_eq!(results, [2, 5, 6, 5, 6, 12, 100].map(Value::Integer));
+}
+
+#[tokio::test]
+async fn rebound_calls_use_the_current_target_even_without_evaluator_bodies() {
+    let mut interpreter = Interpreter::new();
+    let mut env = default_env();
+    for form in parse(
+        "(defun answer (x) (+ x 1)) (defun middle (x) (answer x)) (defun outer (x) (middle x))",
+    )
+    .unwrap()
+    {
+        interpreter.eval(form, &mut env).await.unwrap();
+    }
+    for name in ["middle", "outer"] {
+        let mut function = env.borrow().get(name).unwrap();
+        let Value::UserFunc { jit_code, body, .. } = &mut function else {
+            panic!("{name}")
+        };
+        assert!(jit_code.is_some(), "{name}");
+        body.clear();
+        env.borrow_mut().set(name.into(), function);
+    }
+    for (replacement, expected) in [
+        ("(setq + -)", 3),
+        ("(setq answer (lambda (x) (* x 2)))", 8),
+        ("(setq answer (lambda (x) (* x 3)))", 12),
+    ] {
+        let form = parse(replacement).unwrap().remove(0);
+        interpreter.eval(form, &mut env).await.unwrap();
+        let form = parse("(outer 4)").unwrap().remove(0);
+        assert_eq!(
+            interpreter.eval(form, &mut env).await.unwrap(),
+            Value::Integer(expected)
+        );
+    }
+}

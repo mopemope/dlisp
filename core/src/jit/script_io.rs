@@ -11,11 +11,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 #[derive(Clone, Default)]
 struct Dependencies {
     defined_in_library: bool,
+    live: bool,
     library: bool,
     globals: HashSet<String>,
     streams_records: bool,
     lambda_needs_scope: bool,
     may_save_callback: bool,
+    spawns: bool,
     writes_free_variable: bool,
     touches_globals: bool,
     // Effects propagate to callers, but bindings belong to the callee's scope.
@@ -24,10 +26,24 @@ struct Dependencies {
     functions: HashSet<(String, usize)>,
 }
 
+pub(crate) fn retains_callback(name: &str) -> bool {
+    matches!(
+        name,
+        "atom" | "ref" | "reset!" | "ref-set" | "send" | "send-timeout" | "try-send"
+    )
+}
+
 impl Dependencies {
+    // Mutable runtime handles and spawned tasks cannot restore an
+    // evaluator callback from the owning environment's registry.
+    fn retains_in_runtime(&self) -> bool {
+        self.spawns || self.builtins.iter().any(|name| retains_callback(name))
+    }
+
     fn include(&mut self, name: &str, code: usize, nested: &Self) {
         self.functions.insert((name.to_owned(), code));
         self.library |= nested.library;
+        self.spawns |= nested.spawns;
         self.touches_globals |= nested.touches_globals;
         self.writes_free_variable |= nested.writes_free_variable;
         // Effects and library use are transitive. Function names must be
@@ -67,10 +83,30 @@ impl ScriptIoBindings {
         }
     }
 
-    pub(super) fn is_user_definition(&self, name: &str, code: usize) -> bool {
+    pub(super) fn user_code(&self, name: &str) -> Option<usize> {
         self.by_name
             .get(name)
-            .is_some_and(|(ptr, used)| *ptr == code && !used.defined_in_library)
+            .and_then(|(ptr, used)| (!used.defined_in_library).then_some(*ptr))
+    }
+
+    pub(super) fn mark_live(&self, code: usize) {
+        if let Some(used) = self.by_address.lock().get_mut(&code) {
+            used.live = !used.retains_in_runtime();
+        }
+    }
+
+    pub(super) fn accepts_core_callbacks(&self, code: usize) -> bool {
+        self.by_address
+            .lock()
+            .get(&code)
+            .is_some_and(|used| used.defined_in_library || !used.retains_in_runtime())
+    }
+
+    pub(super) fn live(&self, code: usize) -> bool {
+        self.by_address
+            .lock()
+            .get(&code)
+            .is_some_and(|used| used.live)
     }
 
     // Standalone evaluator callbacks have call-local identities. Don't let
@@ -80,18 +116,7 @@ impl ScriptIoBindings {
             !used.may_save_callback
                 && !used.touches_globals
                 && used.functions.is_empty()
-                && !used.builtins.iter().any(|name| {
-                    matches!(
-                        *name,
-                        "atom"
-                            | "ref"
-                            | "reset!"
-                            | "ref-set"
-                            | "send"
-                            | "send-timeout"
-                            | "try-send"
-                    )
-                })
+                && !used.retains_in_runtime()
         })
     }
 
@@ -100,7 +125,7 @@ impl ScriptIoBindings {
         // A returned lambda cannot refresh a directly linked, redefined
         // user function. Keep that lookup in its lexical environment.
         registry.get(&code).is_some_and(|used| {
-            (used.library || (!used.touches_globals && !used.lambda_needs_scope))
+            (used.library || used.live || (!used.touches_globals && !used.lambda_needs_scope))
                 && used
                     .functions
                     .iter()
@@ -139,6 +164,7 @@ impl ScriptIoBindings {
                     streams_records: symbols.streams_records,
                     lambda_needs_scope: symbols.lambda_needs_scope,
                     may_save_callback: symbols.may_save_callback,
+                    spawns: symbols.spawns,
                     writes_free_variable: symbols.writes_free_variable,
                     ..Dependencies::default()
                 };
@@ -176,6 +202,7 @@ impl ScriptIoBindings {
                     || used.streams_records != previous.streams_records
                     || used.lambda_needs_scope != previous.lambda_needs_scope
                     || used.may_save_callback != previous.may_save_callback
+                    || used.spawns != previous.spawns
                     || used.writes_free_variable != previous.writes_free_variable
                     || used.builtins.len() > previous.builtins.len()
                     || used.direct_builtins.len() > previous.direct_builtins.len()
@@ -205,33 +232,96 @@ impl ScriptIoBindings {
 
         // Check each edge in the environment where the call was compiled.
         // Visit each callee body once, including mutually recursive groups.
+        let standalone = !env.has_loaded_module("clojure");
+        // A local alias or apply can use a builtin in value position to
+        // retain a function read from a global, even through a helper.
+        let may_retain_global = used.retains_in_runtime() && standalone;
+        let writes = used.writes_free_variable && standalone;
         let mut seen = HashSet::from([code]);
         let mut pending = Vec::new();
         let mut enqueue = |used: &Dependencies, env: &Environment, pending: &mut Vec<_>| {
             // A function returning nil can still export a lambda via setq.
             // Recheck this on every edge, including indirect callers.
-            let may_store = used.writes_free_variable && !env.has_loaded_module("clojure");
+            let may_store =
+                used.writes_free_variable && !used.live && !env.has_loaded_module("clojure");
             if may_store && (used.lambda_needs_scope || !used.functions.is_empty()) {
+                return Some(Fallback::ClosureStorage);
+            }
+            // The caller may store a closure returned by a helper whose
+            // captures (e.g. shared cells) cannot be recovered at all.
+            if writes && !used.live && used.may_save_callback {
                 return Some(Fallback::ClosureStorage);
             }
             for name in &used.globals {
                 if !env.published(name) {
                     return Some(Fallback::ChangedGlobals);
                 }
-                // A live function slot can have a new dependency graph.
-                if let Some(Value::UserFunc {
-                    jit_code: Some(code),
-                    env: Some(scope),
-                    ..
-                }) = env.get(name)
-                {
-                    // Copying an alias into another slot or collection
-                    // would lose its evaluator scope if it is later rebound.
-                    if may_store {
-                        return Some(Fallback::ClosureStorage);
-                    }
-                    if seen.insert(code) {
-                        pending.push((code, scope));
+                // A callback may be nested in a collection. Validate its
+                // lexical dependencies before the caller performs any writes.
+                if let Some(value) = env.get(name) {
+                    let mut values = vec![&value];
+                    while let Some(value) = values.pop() {
+                        let (code, scope) = match value {
+                            Value::NativeFunc(_)
+                                if standalone
+                                    && TRACKED_COMPILED_BUILTINS.iter().any(|(name, f)| {
+                                        retains_callback(name) && *value == Value::NativeFunc(*f)
+                                    }) =>
+                            {
+                                return Some(Fallback::ClosureStorage);
+                            }
+                            Value::UserFunc {
+                                jit_code,
+                                env: Some(scope),
+                                ..
+                            } => {
+                                let code =
+                                    jit_code.or_else(|| scope.borrow().live.anonymous_code(value));
+                                let Some(code) = code else {
+                                    if env.has_loaded_module("clojure") {
+                                        continue;
+                                    }
+                                    return Some(Fallback::ChangedGlobals);
+                                };
+                                if may_store || may_retain_global {
+                                    return Some(Fallback::ClosureStorage);
+                                }
+                                (code, scope.clone())
+                            }
+                            Value::Compiled(f) if f.1.is_some() => {
+                                let guard = f.1.as_ref().unwrap();
+                                if may_retain_global {
+                                    return Some(Fallback::ClosureStorage);
+                                }
+                                if !guard.scalar_captures(f) {
+                                    return Some(Fallback::ChangedGlobals);
+                                }
+                                let Some(scope) = guard.scope.upgrade() else {
+                                    return Some(Fallback::ChangedGlobals);
+                                };
+                                (guard.owner, scope)
+                            }
+                            Value::List(items) | Value::Vector(items) => {
+                                values.extend(items);
+                                continue;
+                            }
+                            Value::Map(_) | Value::MapLiteral(_) => {
+                                values.extend(value.map_entries().flat_map(|(k, v)| [k, v]));
+                                continue;
+                            }
+                            Value::Set(items) => {
+                                values.extend(items.iter());
+                                continue;
+                            }
+                            Value::Error(inner) => {
+                                values.push(inner);
+                                continue;
+                            }
+                            _ => continue,
+                        };
+                        if seen.insert(code) {
+                            pending.push((code, scope));
+                        }
                     }
                 }
             }
@@ -317,10 +407,11 @@ impl ScriptIoBindings {
         }
         if builtins.contains("recv") || callbacks.contains(&"recv") {
             Some(Fallback::LocalReceive)
-        } else if builtins
-            .iter()
-            .chain(&callbacks)
-            .any(|&name| matches!(name, "deref" | "try-recv"))
+        } else if callbacks.iter().any(|name| retains_callback(name))
+            || builtins
+                .iter()
+                .chain(&callbacks)
+                .any(|&name| matches!(name, "deref" | "try-recv"))
         {
             // A mutable handle may yield a blocking callback. Reading it
             // here would race with updates or consume a channel message.
@@ -412,6 +503,11 @@ pub(super) fn dependencies(args: &[String], rest: Option<&String>, body: &[Value
 
 /// Compare code identities without cloning the callee's body on every call.
 fn callee_env(env: &Environment, name: &str, expected: usize) -> Option<Rc<RefCell<Environment>>> {
+    // Once a direct target has a slot, a preceding JIT write in this
+    // same invocation may change it after the preflight check.
+    if env.globals.contains_key(name) {
+        return None;
+    }
     match env.values.get(name) {
         Some(Value::UserFunc {
             jit_code: Some(code),
