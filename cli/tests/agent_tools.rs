@@ -140,6 +140,13 @@ fn catalog_tracks_optional_results_and_parameters() {
         "transduce",
         "extend-type",
         "satisfies?",
+        "derive",
+        "underive",
+        "isa?",
+        "methods",
+        "get-method",
+        "prefer-method",
+        "remove-method",
     ] {
         assert_eq!(entry(name)["module"], "clojure");
         assert_eq!(entry(name)["jit"], true);
@@ -371,7 +378,7 @@ fn core_data_examples_are_executable_in_jit_and_aot() {
     let entries: Value = serde_json::from_slice(&catalog.stdout).unwrap();
     let mut program = String::from("(require \"core\")\n(defun main ()\n");
     let mut expected = String::new();
-    let mut compiled = vec![("main", false)];
+    let mut compiled = vec!["main"];
     for (name, result) in [
         ("if-let", "1"),
         ("if-some", "false"),
@@ -409,7 +416,7 @@ fn core_data_examples_are_executable_in_jit_and_aot() {
         assert_eq!(item["jit"], true);
         assert_eq!(item["aot"], true);
         if item["kind"] == "function" {
-            compiled.push((name, item["returns"] == "function"));
+            compiled.push(name);
         }
         let example = item["example"].as_str().unwrap();
         let expression = match name {
@@ -437,15 +444,10 @@ fn core_data_examples_are_executable_in_jit_and_aot() {
     assert!(run.status.success(), "{run:?}");
     assert_eq!(run.stdout, expected.as_bytes());
     let log = String::from_utf8(run.stderr).unwrap();
-    for (name, returns_function) in compiled {
-        let boundary = if returns_function {
-            " (interpreter boundary: closure-bearing return)"
-        } else {
-            ""
-        };
+    for name in compiled {
         assert!(
             log.lines()
-                .any(|line| line == format!("JIT {name}: compiled{boundary}")),
+                .any(|line| line == format!("JIT {name}: compiled")),
             "{name}: {log}"
         );
     }

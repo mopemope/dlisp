@@ -50,9 +50,15 @@ to distinguish presence from the stored value. Lambda keys use their source
 form and the identity of the captured lexical scope. Explicit empty List values retain their type
 across compiled collection operations.
 
-Compiled function identities remain available as Map keys. At the
-interpreter boundary, known closure-bearing return expressions run in the
-evaluator. Return analysis follows the arguments that can reach the result
+Compiled function identities remain available as Map keys. With `core` loaded,
+the JIT can exchange closures through `jit_runner::Bridge`. Test both directions,
+including functions nested in collections and thrown values. With `clojure`,
+check dispatch after registration changes via `core/src/jit/values.rs` and
+`cli/tests/explain_jit_tests.rs`. Top-level declarations still bind evaluator
+names. The hierarchy and method registry use shared, GC-traced slots.
+
+Retain the evaluator for closure-bearing returns outside the module's
+dependency graph and for callbacks that can block cooperative tasks. Return analysis follows the arguments that can reach the result
 through named helpers and local lambdas, including `&rest` and calls resolved
 by later definitions. A call through an unknown function value can return
 one of its arguments. The analysis follows condition-only `cond` branches,

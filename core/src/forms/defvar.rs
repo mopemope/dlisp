@@ -47,6 +47,14 @@ pub fn defvar<'a>(
                     }
                 }
             }
+            if root.borrow().has_loaded_module("clojure")
+                && root.borrow().compilation_sources.is_none()
+                && let Some(value) = interpreter.global_value(&init_val)
+            {
+                interpreter
+                    .jit
+                    .publish(&symbol_name, value, &mut root.borrow_mut())?;
+            }
             root.borrow_mut().set(symbol_name.clone(), init_val);
         }
 

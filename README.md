@@ -98,7 +98,7 @@ cargo test --workspace --quiet
 (into [] (comp (filter positive?) (take 3) (map inc)) (iterate inc -1)) ; [2 3 4]
 ```
 
-`target/debug/dlisp example-lisp/clojure.lisp` で[実行例](example-lisp/clojure.lisp)を試せます。イベントの種類と値の型に応じて表示を切り替える例も含みます。[関数一覧](FUNCTIONS.md#bundled-stdlib)と[評価規則](spec.md#clojure-モジュール)も参照してください。
+`target/debug/dlisp --explain-jit example-lisp/clojure.lisp` で[実行例](example-lisp/clojure.lisp)を試せます。標準出力に計算結果、標準エラーに `JIT readings: compiled` などのコンパイル結果が表示されます。イベントの種類と値の型に応じて表示を切り替える例も含みます。[関数一覧](FUNCTIONS.md#bundled-stdlib)と[評価規則](spec.md#clojure-モジュール)も参照してください。
 
 ## 別プロセスでジョブを受け渡す
 

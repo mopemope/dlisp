@@ -49,6 +49,7 @@ pub(crate) struct JitExplanation {
 
 #[derive(Default)]
 struct Results {
+    closure_bridge: bool,
     scopes: HashMap<usize, HashMap<String, Compilation>>,
     fallbacks: HashMap<usize, BTreeSet<Fallback>>,
 }
@@ -74,6 +75,13 @@ impl JitExplanation {
             return;
         }
         definitions.insert(name.to_owned(), compilation);
+    }
+
+    pub(crate) fn enable_closures(&self) {
+        self.results
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .closure_bridge = true;
     }
 
     pub(crate) fn fallback(&self, code: usize, reason: Fallback) {
@@ -116,7 +124,7 @@ impl Results {
                             String::from("compiled")
                         };
                         let mut fallbacks = self.fallbacks.get(code).cloned().unwrap_or_default();
-                        if closures.returns_closure(*code) {
+                        if !self.closure_bridge && closures.returns_closure(*code) {
                             fallbacks.insert(Fallback::ClosureReturn);
                         }
                         if !fallbacks.is_empty() {

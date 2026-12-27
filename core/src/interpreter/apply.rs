@@ -5,7 +5,7 @@ use crate::environment::Environment;
 use crate::eval_failure::EvalFailure;
 use crate::interpreter::Interpreter;
 use crate::interpreter::explanation::Fallback;
-use crate::jit_runner::{JitCall, invoke_jit_function, runtime_to_value};
+use crate::jit_runner::{JitCall, invoke_with_adapters, runtime_to_value};
 use crate::parser::SourceSpan;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -19,6 +19,24 @@ pub async fn apply(
     apply_with_source(interpreter, func, args, env, None).await
 }
 
+pub(super) fn finish_call(
+    interpreter: &mut Interpreter,
+    call: JitCall,
+) -> Result<Value, EvalFailure> {
+    match call {
+        JitCall::Returned(value) => Ok(value),
+        JitCall::Threw => {
+            let value = dlisp_runtime::errors::dlisp_take_thrown();
+            interpreter.last_error = unsafe { runtime_to_value(value) };
+            Err(EvalFailure::Message("DLISP_THROW".to_string()))
+        }
+        JitCall::NotExecuted => Err("compiled closure received an unsupported argument"
+            .to_string()
+            .into()),
+        JitCall::UnsupportedReturn => Err("JIT returned an unsupported value".to_string().into()),
+    }
+}
+
 pub(super) async fn apply_with_source(
     interpreter: &mut Interpreter,
     func: Value,
@@ -26,7 +44,15 @@ pub(super) async fn apply_with_source(
     env: &mut Rc<RefCell<Environment>>,
     source: Option<Rc<[SourceSpan]>>,
 ) -> Result<Value, EvalFailure> {
+    let bridge = env.borrow().has_loaded_module("core");
     match func {
+        Value::Compiled(f) => {
+            let concurrent =
+                interpreter.has_other_local_tasks() || dlisp_runtime::http_cancel::in_job();
+            let call =
+                crate::jit_runner::invoke_closure(interpreter, &f, args, env, concurrent).await?;
+            finish_call(interpreter, call)
+        }
         // NativeFunc receives only the arguments. Dispatch callbacks here,
         // by the resolved value, so aliases, shadowing and apply all work.
         Value::NativeFunc(_)
@@ -89,7 +115,9 @@ pub(super) async fn apply_with_source(
                     && let Some(reason) = interpreter.jit.local_task_fallback(code_ptr, &args)
                 {
                     Some(reason)
-                } else if interpreter.jit.returns_closure(code_ptr) {
+                } else if interpreter.jit.returns_closure(code_ptr)
+                    && (!bridge || !interpreter.jit.bridges_closures(code_ptr, &args))
+                {
                     Some(Fallback::ClosureReturn)
                 } else if let Some(reason) = interpreter
                     .jit
@@ -98,24 +126,18 @@ pub(super) async fn apply_with_source(
                     Some(reason)
                 } else {
                     let call = unsafe {
-                        invoke_jit_function(
+                        invoke_with_adapters(
                             code_ptr as *const u8,
                             param_names.len(),
                             rest_param.is_some(),
                             &args,
+                            bridge.then_some(interpreter),
+                            Some(captured_env.as_ref().unwrap_or(env)),
                         )
                     };
                     match call {
-                        JitCall::Returned(value) => return Ok(value),
-                        JitCall::Threw => {
-                            let value = dlisp_runtime::errors::dlisp_take_thrown();
-                            interpreter.last_error = unsafe { runtime_to_value(value) };
-                            return Err(EvalFailure::Message("DLISP_THROW".to_string()));
-                        }
-                        JitCall::UnsupportedReturn => {
-                            return Err("JIT returned an unsupported value".to_string().into());
-                        }
                         JitCall::NotExecuted => Some(Fallback::UnsupportedCall),
+                        executed => return finish_call(interpreter, executed),
                     }
                 };
                 if let (Some(explanation), Some(reason)) =

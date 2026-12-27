@@ -172,8 +172,51 @@ pub async fn require_form(
     }
 
     let forms = located_module_forms(&module)?;
-    let result = interpreter.eval_module(forms, env).await?;
+    let previous = interpreter
+        .jit
+        .loading_library(matches!(module.as_str(), "core" | "clojure"));
+    let result = interpreter.eval_module(forms, env).await;
+    interpreter.jit.loading_library(previous);
+    let result = result?;
 
+    if module == "clojure" && env.borrow().compilation_sources.is_none() {
+        // Include earlier user definitions as well as the module's data.
+        // Keep the standard library's own direct call bindings intact.
+        let pending: Vec<_> = env
+            .borrow()
+            .values
+            .iter()
+            .filter(|(name, v)| match v {
+                Value::UserFunc {
+                    jit_code: Some(code),
+                    ..
+                } => interpreter.jit.is_user_definition(name, *code),
+                Value::NativeFunc(_) | Value::UserFunc { .. } | Value::Macro { .. } => false,
+                _ => name.as_str() != "*clojure-ops*",
+            })
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        for (name, value) in pending {
+            if let Value::UserFunc {
+                jit_code: Some(code),
+                ..
+            } = value
+            {
+                interpreter
+                    .jit
+                    .publish_function(&name, &name, code, &mut env.borrow_mut())?;
+            } else if let Some(root) = interpreter.global_value(&value) {
+                interpreter
+                    .jit
+                    .publish(&name, root, &mut env.borrow_mut())?;
+            }
+        }
+    }
+    if module == "core"
+        && let Some(report) = interpreter.local_session.jit_explanation.get()
+    {
+        report.enable_closures();
+    }
     env.borrow_mut().mark_loaded_module(&module);
     Ok(Some(result))
 }

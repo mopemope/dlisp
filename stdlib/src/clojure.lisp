@@ -274,7 +274,7 @@
 (clojure-op :fold (rf xs) (reduce-seq rf xs))
 
 (defun expand-seq-call (ops key f inputs)
-  (cons (get ops key) (cons f inputs)))
+  (append (list (get ops key) f) inputs))
 
 (defmacro map (f &rest inputs)
   (expand-seq-call *clojure-ops* (if inputs :map :mapping) f inputs))

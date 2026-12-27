@@ -118,6 +118,23 @@ unsafe extern "C" {
     fn GC_malloc_uncollectable(size: usize) -> *mut c_void;
     fn GC_free(p: *mut c_void);
 }
+/// JIT machine code can retain an absolute slot address after its module
+/// is gone. Keep the word mapped as long as the code, and let Boehm trace
+/// each value written by generated code (including writes during a call).
+pub fn jit_global_slot() -> &'static std::sync::atomic::AtomicPtr<DlispValue> {
+    use std::sync::atomic::AtomicPtr;
+    dlisp_gc_init();
+    let layout = std::alloc::Layout::new::<AtomicPtr<DlispValue>>();
+    unsafe {
+        let ptr = GC_malloc_uncollectable(layout.size()).cast::<AtomicPtr<DlispValue>>();
+        if ptr.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        ptr.write(AtomicPtr::new(std::ptr::null_mut()));
+        &*ptr
+    }
+}
+
 static ROOTS: AtomicUsize = AtomicUsize::new(0);
 pub fn root_count() -> usize {
     ROOTS.load(Ordering::Relaxed)

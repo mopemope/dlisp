@@ -1191,3 +1191,107 @@ stdlib_test!(clojure_macros_keep_definition_scope_in_eval, async {
         );
     }
 });
+
+stdlib_test!(
+    compiled_clojure_values_cross_calls_and_observe_updates,
+    async {
+        let (mut i, mut e) = setup();
+        eval_str(
+            r#"
+        (require "clojure")
+        (defmulti classify identity)
+        (defmethod classify :parent [x] :matched)
+        (defmethod classify :default [x] :other)
+        (defun attach () (derive :child :parent))
+        (defun detach () (underive :child :parent))
+        (defun inspect () [(classify :child) (isa? :child :parent)
+                           ((get-method classify :child) :child) (count (methods classify))])
+        (defun source (n) (iterate inc n))
+        (defun escape (n) (throw (partial + n)))
+        (defvar xs nil)
+        (defun reset-source () (setq xs (source 40)) nil)
+        (reset-source)
+    "#,
+            &mut i,
+            &mut e,
+        )
+        .await;
+        // Force collection while the only reference to the sequence is
+        // the slot written by generated code. The initial binding is nil.
+        unsafe extern "C" {
+            fn GC_gcollect();
+        }
+        unsafe { GC_gcollect() };
+        for name in [
+            "reset-source",
+            "attach",
+            "detach",
+            "inspect",
+            "source",
+            "escape",
+            "partial",
+            "iterate",
+        ] {
+            let mut env = e.borrow_mut();
+            let Some(Value::UserFunc { jit_code, body, .. }) = env.values.get_mut(name) else {
+                panic!("expected {name}");
+            };
+            assert!(jit_code.is_some(), "{name} must compile");
+            body.clear();
+        }
+        let v = eval_str(
+            r#"
+        (defvar add (try (escape 40) (catch err (error-value err))))
+        [(inspect) (do (attach) (inspect)) (do (detach) (inspect))
+         (take 3 xs) (take 2 (source 5)) (add 2) ((partial + 39) 3)]
+    "#,
+            &mut i,
+            &mut e,
+        )
+        .await;
+        assert_eq!(
+            v.to_string(),
+            "[[:other false :other 2] [:matched true :matched 2] [:other false :other 2] [40 41 42] [5 6] 42 42]"
+        );
+    }
+);
+
+stdlib_test!(
+    existing_and_reactivated_callbacks_use_current_bindings,
+    async {
+        let (mut i, mut e) = setup();
+        let v = eval_str(
+            r#"
+        (defun helper (x) (+ x 1))
+        (require "clojure")
+        (defmulti action identity)
+        (defmethod action :x [x] (helper 10))
+        (defvar xs (lazy-seq (list (helper 10))))
+        (defun helper (x) (+ x 2))
+        (defun again (x) (+ x 1))
+        (defvar ys (lazy-seq (list (again 10))))
+        (defun again (x) (eval x))
+        (defun again (x) (+ x 2))
+        (defun a (x) (+ x 1))
+        (defun b (x) (a x))
+        (defun c (x) (b x))
+        (defun a (x) (eval x))
+        [(helper 10) (action :x) (first xs) (again 10) (first ys)
+         (a 10) (b 10) (c 10) (let ((x 10)) (b x))]
+    "#,
+            &mut i,
+            &mut e,
+        )
+        .await;
+        assert_eq!(v.to_string(), "[12 12 12 12 12 10 10 10 10]");
+        for name in ["helper", "again"] {
+            assert!(matches!(
+                e.borrow().get(name),
+                Some(Value::UserFunc {
+                    jit_code: Some(_),
+                    ..
+                })
+            ));
+        }
+    }
+);

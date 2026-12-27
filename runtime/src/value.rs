@@ -61,7 +61,7 @@ pub struct ClosureData {
 }
 
 impl ClosureData {
-    pub(crate) fn key(&self) -> (u64, *const std::ffi::c_void, *const std::ffi::c_void) {
+    pub fn key(&self) -> (u64, *const std::ffi::c_void, *const std::ffi::c_void) {
         if self.key_form == 0 {
             (0, self.func_ptr, self.env.cast())
         } else {
