@@ -186,6 +186,7 @@ pub async fn require_form(
             .borrow()
             .values
             .iter()
+            .filter(|(name, _)| !env.borrow().published(name))
             .filter(|(name, v)| match v {
                 Value::UserFunc {
                     jit_code: Some(code),
@@ -211,11 +212,6 @@ pub async fn require_form(
                     .publish(&name, root, &mut env.borrow_mut())?;
             }
         }
-    }
-    if module == "core"
-        && let Some(report) = interpreter.local_session.jit_explanation.get()
-    {
-        report.enable_closures();
     }
     env.borrow_mut().mark_loaded_module(&module);
     Ok(Some(result))

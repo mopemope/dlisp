@@ -44,13 +44,13 @@ pub(super) async fn apply_with_source(
     env: &mut Rc<RefCell<Environment>>,
     source: Option<Rc<[SourceSpan]>>,
 ) -> Result<Value, EvalFailure> {
-    let bridge = env.borrow().has_loaded_module("core");
     match func {
         Value::Compiled(f) => {
             let concurrent =
                 interpreter.has_other_local_tasks() || dlisp_runtime::http_cancel::in_job();
             let call =
-                crate::jit_runner::invoke_closure(interpreter, &f, args, env, concurrent).await?;
+                crate::jit_runner::invoke_closure(Some(interpreter), &f, args, env, concurrent)
+                    .await?;
             finish_call(interpreter, call)
         }
         // NativeFunc receives only the arguments. Dispatch callbacks here,
@@ -116,7 +116,7 @@ pub(super) async fn apply_with_source(
                 {
                     Some(reason)
                 } else if interpreter.jit.returns_closure(code_ptr)
-                    && (!bridge || !interpreter.jit.bridges_closures(code_ptr, &args))
+                    && !interpreter.jit.bridges_closures(code_ptr, &args)
                 {
                     Some(Fallback::ClosureReturn)
                 } else if let Some(reason) = interpreter
@@ -125,15 +125,38 @@ pub(super) async fn apply_with_source(
                 {
                     Some(reason)
                 } else {
-                    let call = unsafe {
-                        invoke_with_adapters(
-                            code_ptr as *const u8,
-                            param_names.len(),
-                            rest_param.is_some(),
-                            &args,
-                            bridge.then_some(interpreter),
-                            Some(captured_env.as_ref().unwrap_or(env)),
-                        )
+                    let scope = captured_env.as_ref().unwrap_or(env);
+                    let adapt = scope.borrow().has_loaded_module("core")
+                        || interpreter.jit.accepts_temporary_callbacks(code_ptr);
+                    // Beyond the fixed Rust ABI use the generated list adapter.
+                    // It packs &rest and propagates throws like any compiled call.
+                    let call = if param_names.len() + usize::from(rest_param.is_some())
+                        > crate::jit_runner::DIRECT_SLOTS
+                    {
+                        match interpreter.jit.wide_adapter(code_ptr) {
+                            Some(f) => {
+                                crate::jit_runner::invoke_closure(
+                                    adapt.then_some(interpreter),
+                                    &f,
+                                    args.clone(),
+                                    scope,
+                                    false,
+                                )
+                                .await?
+                            }
+                            None => JitCall::NotExecuted,
+                        }
+                    } else {
+                        unsafe {
+                            invoke_with_adapters(
+                                code_ptr as *const u8,
+                                param_names.len(),
+                                rest_param.is_some(),
+                                &args,
+                                adapt.then_some(interpreter),
+                                Some(scope),
+                            )
+                        }
                     };
                     match call {
                         JitCall::NotExecuted => Some(Fallback::UnsupportedCall),

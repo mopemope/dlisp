@@ -714,12 +714,20 @@ impl JIT {
         self.script_io_bindings.binding_fallback(code, env)
     }
 
+    pub(crate) fn is_loading_library(&self) -> bool {
+        self.script_io_bindings.loading_library
+    }
+
     pub(crate) fn loading_library(&mut self, enabled: bool) -> bool {
         std::mem::replace(&mut self.script_io_bindings.loading_library, enabled)
     }
 
+    pub(crate) fn accepts_temporary_callbacks(&self, code: usize) -> bool {
+        self.script_io_bindings.accepts_temporary_callbacks(code)
+    }
+
     pub(crate) fn bridges_closures(&self, code: usize, args: &[Value]) -> bool {
-        self.script_io_bindings.uses_library(code) && !self.requires_cooperation(code, args)
+        self.script_io_bindings.has_stable_links(code) && !self.requires_cooperation(code, args)
     }
 
     pub(crate) fn requires_cooperation(&self, code: usize, args: &[Value]) -> bool {

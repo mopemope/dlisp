@@ -5,8 +5,6 @@ use std::io::Write;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 
-use crate::forms::defun::ClosureReturnRegistry;
-
 pub(crate) enum Compilation {
     Compiled { code: usize, retried: bool },
     Blocked(String),
@@ -20,7 +18,9 @@ pub(crate) enum Fallback {
     LocalReceive,
     MutableCallback,
     ClosureReturn,
+    ClosureStorage,
     ChangedBindings,
+    ChangedGlobals,
     ChangedFunctions,
     UnsupportedCall,
 }
@@ -31,8 +31,10 @@ impl Fallback {
             Self::LocalReceive => "blocking recv with local tasks",
             Self::MutableCallback => "mutable callback source with local tasks",
             Self::LocalTasks => "blocking script I/O with local tasks",
+            Self::ClosureStorage => "possible closure storage in global binding",
             Self::ClosureReturn => "closure-bearing return",
             Self::ChangedFunctions => "changed function bindings",
+            Self::ChangedGlobals => "changed global bindings",
             Self::ChangedBindings => "changed builtin bindings",
             Self::UnsupportedCall => "unsupported arguments or arity",
         }
@@ -49,7 +51,6 @@ pub(crate) struct JitExplanation {
 
 #[derive(Default)]
 struct Results {
-    closure_bridge: bool,
     scopes: HashMap<usize, HashMap<String, Compilation>>,
     fallbacks: HashMap<usize, BTreeSet<Fallback>>,
 }
@@ -77,13 +78,6 @@ impl JitExplanation {
         definitions.insert(name.to_owned(), compilation);
     }
 
-    pub(crate) fn enable_closures(&self) {
-        self.results
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .closure_bridge = true;
-    }
-
     pub(crate) fn fallback(&self, code: usize, reason: Fallback) {
         self.results
             .lock()
@@ -94,13 +88,10 @@ impl JitExplanation {
             .insert(reason);
     }
 
-    pub(super) fn register_exit_report(&self, closures: ClosureReturnRegistry) {
+    pub(super) fn register_exit_report(&self) {
         let results = Arc::clone(&self.results);
         dlisp_runtime::sys::register_script_exit_hook(move || {
-            let rows = results
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .rows(&closures);
+            let rows = results.lock().unwrap_or_else(|err| err.into_inner()).rows();
             let mut output = std::io::stderr().lock();
             for (name, status) in rows {
                 if writeln!(output, "JIT {name}: {status}").is_err() {
@@ -112,7 +103,7 @@ impl JitExplanation {
 }
 
 impl Results {
-    fn rows(&self, closures: &ClosureReturnRegistry) -> BTreeSet<(String, String)> {
+    fn rows(&self) -> BTreeSet<(String, String)> {
         let mut rows = BTreeSet::new();
         for definitions in self.scopes.values() {
             for (name, compilation) in definitions {
@@ -123,14 +114,13 @@ impl Results {
                         } else {
                             String::from("compiled")
                         };
-                        let mut fallbacks = self.fallbacks.get(code).cloned().unwrap_or_default();
-                        if !self.closure_bridge && closures.returns_closure(*code) {
-                            fallbacks.insert(Fallback::ClosureReturn);
-                        }
-                        if !fallbacks.is_empty() {
+                        if let Some(fallbacks) = self.fallbacks.get(code) {
                             status.push_str(" (interpreter boundary: ");
-                            let descriptions: Vec<_> =
-                                fallbacks.into_iter().map(Fallback::description).collect();
+                            let descriptions: Vec<_> = fallbacks
+                                .iter()
+                                .copied()
+                                .map(Fallback::description)
+                                .collect();
                             status.push_str(&descriptions.join(", "));
                             status.push(')');
                         }

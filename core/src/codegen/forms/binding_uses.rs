@@ -14,11 +14,16 @@ struct VariableUse {
 struct Uses {
     variables: HashMap<String, VariableUse>,
     streams_records: bool,
+    lambda_needs_scope: bool,
+    may_save_callback: bool,
 }
 
 pub(crate) struct Symbols {
     pub names: Vec<String>,
     pub streams_records: bool,
+    pub lambda_needs_scope: bool,
+    pub may_save_callback: bool,
+    pub writes_free_variable: bool,
 }
 
 pub(crate) fn free_variables(body: &[Value], args: &[String]) -> Vec<String> {
@@ -28,11 +33,17 @@ pub(crate) fn free_variables(body: &[Value], args: &[String]) -> Vec<String> {
 pub(crate) fn symbols(body: &[Value], args: &[String]) -> Symbols {
     let mut uses = Uses::default();
     visit_body(body, &args.iter().cloned().collect(), false, &mut uses);
+    // An escaped closure cannot re-check a free name after a later setq.
+    uses.lambda_needs_scope |= uses.variables.values().any(|v| v.captured);
+    let writes_free_variable = uses.variables.values().any(|v| v.written);
     let mut names: Vec<_> = uses.variables.into_keys().collect();
     names.sort();
     Symbols {
         names,
         streams_records: uses.streams_records,
+        lambda_needs_scope: uses.lambda_needs_scope,
+        may_save_callback: uses.may_save_callback,
+        writes_free_variable,
     }
 }
 
@@ -125,9 +136,11 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
         return;
     };
     let Value::Symbol(op) = head else {
+        uses.lambda_needs_scope |= in_lambda;
         visit_body(list, bound, in_lambda, uses);
         return;
     };
+    uses.may_save_callback |= matches!(op.as_str(), "lambda" | "spawn" | "throw" | "defvar");
     match (op.as_str(), args) {
         ("quote", _) => {}
         // These special forms can block a local task, even though the
@@ -158,6 +171,8 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
         }
         ("lambda", [Value::List(params), body @ ..]) => {
             let mut inner_bound = bound.clone();
+            // Even an unused parameter may receive a non-convertible value.
+            uses.lambda_needs_scope |= !params.is_empty();
             let mut params = params.iter();
             while let Some(Value::Symbol(name)) = params.next() {
                 if name == "&rest" {
@@ -219,6 +234,10 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
             }
         }
         _ => {
+            // A returned lambda can receive an evaluator-only callback
+            // long after we have chosen how to build its environment.
+            uses.lambda_needs_scope |=
+                in_lambda && (bound.contains(op) || crate::forms::defun::is_callback_form(op));
             if !is_codegen_special_form(op) && !is_interpreter_only_special_form(op) {
                 visit_expr(head, bound, in_lambda, uses);
             }

@@ -29,7 +29,7 @@ pub fn setq<'a>(
             let val = interpreter.eval(args[i + 1].clone(), env).await?;
 
             // Attempt to update existing variable in env or its parents
-            let root = if env.borrow().published(&symbol_name) {
+            let root = if env.borrow().global_slot(&symbol_name, false) {
                 interpreter.global_value(&val)
             } else {
                 None

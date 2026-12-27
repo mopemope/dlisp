@@ -1,4 +1,4 @@
-//! Interpreter/JIT bindings for the opt-in closure bridge.
+//! Interpreter/JIT bindings for the closure bridge.
 use super::JIT;
 use crate::ast::Value;
 use crate::environment::Environment;
@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 #[derive(Clone, Debug)]
 pub(crate) struct Global {
     slot: &'static AtomicPtr<DlispValue>,
-    original: Root,
+    original: Option<Root>,
 }
 
 impl PartialEq for Global {
@@ -25,7 +25,7 @@ impl PartialEq for Global {
 impl Global {
     pub(crate) fn read(&self, env: &Environment) -> Option<Value> {
         let ptr = self.slot.load(Ordering::Acquire);
-        if ptr.is_null() || ptr == self.original.ptr() {
+        if ptr.is_null() || ptr == self.original.as_ref()?.ptr() {
             return None;
         }
         unsafe { crate::jit_runner::decode_global(ptr, env) }
@@ -33,14 +33,19 @@ impl Global {
 
     // An already returned closure may still contain the slot address.
     // Never call the old function if the replacement is interpreter-only.
-    pub(crate) fn invalidate(&self) {
+    pub(crate) fn active(&self) -> bool {
+        self.original.is_some()
+    }
+
+    pub(crate) fn invalidate(&mut self) {
+        self.original = None;
         self.slot
             .store(dlisp_runtime::dlisp_make_nil(), Ordering::Release);
     }
 
     pub(crate) fn store(&mut self, value: Root) {
         self.slot.store(value.ptr(), Ordering::Release);
-        self.original = value;
+        self.original = Some(value);
     }
 }
 
@@ -114,7 +119,7 @@ impl JIT {
             name.to_owned(),
             Global {
                 slot,
-                original: root,
+                original: Some(root),
             },
         );
         Ok(())
@@ -141,14 +146,31 @@ impl JIT {
         {
             return Ok(());
         }
+        let f = self.function_adapter(symbol, code)?;
+        self.publish(name, f.0, env)
+    }
+
+    pub(crate) fn wide_adapter(&mut self, code: usize) -> Option<crate::ast::CompiledClosure> {
+        if let Some(f) = self.adapters.get(&code) {
+            return Some(f.clone());
+        }
+        let symbol = self.script_io_bindings.name(code)?.to_owned();
+        self.function_adapter(&symbol, code).ok()
+    }
+
+    fn function_adapter(
+        &mut self,
+        symbol: &str,
+        code: usize,
+    ) -> Result<crate::ast::CompiledClosure, String> {
         let wrapper = self.fresh_name();
         let entry = self.compile(&wrapper, &[], &[Value::Symbol(symbol.into())])?;
         let call = unsafe { crate::jit_runner::invoke_jit_function(entry, 0, false, &[]) };
         let crate::jit_runner::JitCall::Returned(Value::Compiled(f)) = call else {
-            return Err(format!("failed to adapt {name}"));
+            return Err(format!("failed to adapt {symbol}"));
         };
         self.adapters.insert(code, f.clone());
-        self.publish(name, f.0, env)
+        Ok(f)
     }
 }
 
@@ -157,7 +179,7 @@ impl Environment {
         if self.values.contains_key(name) {
             self.globals
                 .get(name)
-                .is_some_and(|g| std::ptr::eq(g.slot, slot))
+                .is_some_and(|g| g.active() && std::ptr::eq(g.slot, slot))
         } else {
             self.parent
                 .as_ref()
@@ -167,6 +189,37 @@ impl Environment {
 }
 
 impl crate::interpreter::Interpreter {
+    pub(crate) fn prepare_globals(
+        &mut self,
+        definition: &[Value],
+        env: &std::cell::RefCell<Environment>,
+    ) -> Result<(), String> {
+        let [Value::Symbol(_), Value::List(params), body @ ..] = definition else {
+            return Ok(());
+        };
+        if self.jit.is_loading_library()
+            || env.borrow().jit_variables.is_empty()
+            || env.borrow().compilation_sources.is_some()
+        {
+            return Ok(());
+        }
+        let mut locals = Vec::new();
+        for param in params {
+            crate::forms::defun::collect_pattern_names(param, &mut locals);
+        }
+        for name in crate::codegen::forms::binding_uses::free_variables(body, &locals) {
+            if !env.borrow().jit_variables.contains(&name) || env.borrow().published(&name) {
+                continue;
+            }
+            let value = env.borrow().get(&name);
+            if let Some(root) = value.as_ref().and_then(|v| self.global_value(v)) {
+                self.jit.publish(&name, root, &mut env.borrow_mut())?;
+                env.borrow_mut().jit_variables.remove(&name);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn global_value(&mut self, value: &Value) -> Option<Root> {
         if super::ScriptIoBindings::callback_effect(
             &Default::default(),
@@ -224,7 +277,13 @@ impl crate::interpreter::Interpreter {
             return None;
         };
         let scope = scope.borrow();
+        let standalone = !scope.has_loaded_module("core");
         let expr = if let Some(code) = jit_code {
+            // A higher-order caller can hand one argument to another.
+            // Check both the caller and any function supplied as a value.
+            if standalone && !self.jit.accepts_temporary_callbacks(*code) {
+                return None;
+            }
             if self.jit.binding_fallback(*code, &scope).is_some()
                 || self.jit.requires_cooperation(*code, &[])
             {
@@ -240,6 +299,11 @@ impl crate::interpreter::Interpreter {
             }
             Value::Symbol(name.to_owned())
         } else {
+            if standalone
+                && crate::codegen::forms::binding_uses::symbols(body, args).may_save_callback
+            {
+                return None;
+            }
             let mut params: Vec<_> = args.iter().cloned().map(Value::Symbol).collect();
             if let Some(rest) = rest_param {
                 params.extend([Value::Symbol("&rest".into()), Value::Symbol(rest.clone())]);
@@ -252,7 +316,11 @@ impl crate::interpreter::Interpreter {
         // Never snapshot a lexical variable. The evaluator owns those
         // bindings and a compiled copy could lose a subsequent setq.
         for name in crate::codegen::forms::binding_uses::free_variables(body, &[]) {
-            if scope.has_local_binding(&name) {
+            if scope.has_local_binding(&name)
+                || (standalone
+                    && jit_code.is_none()
+                    && !matches!(scope.get(&name), Some(Value::NativeFunc(_))))
+            {
                 return None;
             }
         }

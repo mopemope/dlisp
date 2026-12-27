@@ -75,6 +75,9 @@ impl SpecialForm for DefunForm {
         args: &'a [Value],
         env: &'a mut Rc<RefCell<Environment>>,
     ) -> LocalBoxFuture<'a, Result<Option<Value>, EvalFailure>> {
+        if let Err(err) = interpreter.prepare_globals(args, env) {
+            return Box::pin(async move { Err(err.into()) });
+        }
         // defun is synchronous, so we execute it immediately and return the result
         let res = crate::forms::defun::defun_with_explanation(
             &mut interpreter.jit,

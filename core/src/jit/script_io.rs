@@ -14,6 +14,9 @@ struct Dependencies {
     library: bool,
     globals: HashSet<String>,
     streams_records: bool,
+    lambda_needs_scope: bool,
+    may_save_callback: bool,
+    writes_free_variable: bool,
     touches_globals: bool,
     // Effects propagate to callers, but bindings belong to the callee's scope.
     builtins: HashSet<&'static str>,
@@ -26,6 +29,7 @@ impl Dependencies {
         self.functions.insert((name.to_owned(), code));
         self.library |= nested.library;
         self.touches_globals |= nested.touches_globals;
+        self.writes_free_variable |= nested.writes_free_variable;
         // Effects and library use are transitive. Function names must be
         // resolved in the lexical environment of each direct caller.
         self.builtins.extend(&nested.builtins);
@@ -69,12 +73,34 @@ impl ScriptIoBindings {
             .is_some_and(|(ptr, used)| *ptr == code && !used.defined_in_library)
     }
 
-    pub(super) fn uses_library(&self, code: usize) -> bool {
+    // Standalone evaluator callbacks have call-local identities. Don't let
+    // a compiled copy outlive the Bridge which can recover the original.
+    pub(super) fn accepts_temporary_callbacks(&self, code: usize) -> bool {
+        self.by_address.lock().get(&code).is_some_and(|used| {
+            !used.may_save_callback
+                && !used.touches_globals
+                && used.functions.is_empty()
+                && !used.builtins.iter().any(|name| {
+                    matches!(
+                        *name,
+                        "atom"
+                            | "ref"
+                            | "reset!"
+                            | "ref-set"
+                            | "send"
+                            | "send-timeout"
+                            | "try-send"
+                    )
+                })
+        })
+    }
+
+    pub(super) fn has_stable_links(&self, code: usize) -> bool {
         let registry = self.by_address.lock();
         // A returned lambda cannot refresh a directly linked, redefined
         // user function. Keep that lookup in its lexical environment.
         registry.get(&code).is_some_and(|used| {
-            used.library
+            (used.library || (!used.touches_globals && !used.lambda_needs_scope))
                 && used
                     .functions
                     .iter()
@@ -111,6 +137,9 @@ impl ScriptIoBindings {
                     defined_in_library: self.loading_library,
                     library: self.loading_library,
                     streams_records: symbols.streams_records,
+                    lambda_needs_scope: symbols.lambda_needs_scope,
+                    may_save_callback: symbols.may_save_callback,
+                    writes_free_variable: symbols.writes_free_variable,
                     ..Dependencies::default()
                 };
                 let prefix = crate::forms::modules::INTERNAL_PREFIX;
@@ -145,6 +174,9 @@ impl ScriptIoBindings {
                     || used.globals.len() > previous.globals.len()
                     || used.library != previous.library
                     || used.streams_records != previous.streams_records
+                    || used.lambda_needs_scope != previous.lambda_needs_scope
+                    || used.may_save_callback != previous.may_save_callback
+                    || used.writes_free_variable != previous.writes_free_variable
                     || used.builtins.len() > previous.builtins.len()
                     || used.direct_builtins.len() > previous.direct_builtins.len()
                     || used.functions.len() > previous.functions.len()
@@ -176,9 +208,15 @@ impl ScriptIoBindings {
         let mut seen = HashSet::from([code]);
         let mut pending = Vec::new();
         let mut enqueue = |used: &Dependencies, env: &Environment, pending: &mut Vec<_>| {
+            // A function returning nil can still export a lambda via setq.
+            // Recheck this on every edge, including indirect callers.
+            let may_store = used.writes_free_variable && !env.has_loaded_module("clojure");
+            if may_store && (used.lambda_needs_scope || !used.functions.is_empty()) {
+                return Some(Fallback::ClosureStorage);
+            }
             for name in &used.globals {
                 if !env.published(name) {
-                    return Some(Fallback::ChangedBindings);
+                    return Some(Fallback::ChangedGlobals);
                 }
                 // A live function slot can have a new dependency graph.
                 if let Some(Value::UserFunc {
@@ -186,9 +224,15 @@ impl ScriptIoBindings {
                     env: Some(scope),
                     ..
                 }) = env.get(name)
-                    && seen.insert(code)
                 {
-                    pending.push((code, scope));
+                    // Copying an alias into another slot or collection
+                    // would lose its evaluator scope if it is later rebound.
+                    if may_store {
+                        return Some(Fallback::ClosureStorage);
+                    }
+                    if seen.insert(code) {
+                        pending.push((code, scope));
+                    }
                 }
             }
             if TRACKED_COMPILED_BUILTINS.iter().any(|(name, original)| {
@@ -356,11 +400,14 @@ impl ScriptIoBindings {
 /// Use the same lexical scopes as the compiler, including binding
 /// initializers whose target happens to be named `quote`.
 pub(super) fn dependencies(args: &[String], rest: Option<&String>, body: &[Value]) -> Symbols {
-    let mut symbols = binding_uses::symbols(body, args);
-    if let Some(rest) = rest {
-        symbols.names.retain(|name| name != rest);
-    }
-    symbols
+    // Bind &rest before collecting capture and write effects, just like
+    // fixed parameters. Filtering its name afterwards leaves stale effects.
+    let Some(rest) = rest else {
+        return binding_uses::symbols(body, args);
+    };
+    let mut locals = args.to_vec();
+    locals.push(rest.clone());
+    binding_uses::symbols(body, &locals)
 }
 
 /// Compare code identities without cloning the callee's body on every call.
