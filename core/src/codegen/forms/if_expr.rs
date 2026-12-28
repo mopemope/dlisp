@@ -9,7 +9,10 @@ pub fn compile_if<M: Module>(
     list: &[Value],
 ) -> Result<IrValue, String> {
     if list.len() < 3 {
-        return Err("if requires condition and then-branch".to_string());
+        return super::try_catch::throw_message(
+            ctx,
+            "if requires at least condition and then-branch",
+        );
     }
 
     let cond_val = ctx.compile_expr(&list[1])?;

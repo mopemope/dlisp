@@ -82,7 +82,6 @@ enum GateFailure<'a> {
     UnresolvedValue(&'a str),
     UnsupportedValue(&'a str),
     UncompiledDependency(&'a str),
-    Malformed(&'a str),
 }
 
 impl std::fmt::Display for GateFailure<'_> {
@@ -93,7 +92,6 @@ impl std::fmt::Display for GateFailure<'_> {
             Self::UnresolvedValue(name) => write!(f, "unresolved value: {name}"),
             Self::UnsupportedValue(name) => write!(f, "unsupported value: {name}"),
             Self::UncompiledDependency(name) => write!(f, "uncompiled dependency: {name}"),
-            Self::Malformed(name) => write!(f, "unsupported form: {name}"),
         }
     }
 }
@@ -111,12 +109,63 @@ pub(crate) fn collect_pattern_names(pattern: &Value, out: &mut impl Extend<Strin
     }
 }
 
-fn collect_binding_names(pattern: &Value, out: &mut Vec<String>) {
-    if let Value::Symbol(name) = pattern {
-        out.push(name.clone());
-    } else {
-        collect_pattern_names(pattern, out);
+/// Both the JIT gate and closure capture analysis must stop at syntax
+/// errors that lower to an unconditional throw. Otherwise even an unused
+/// identifier can become a linker import. Keep all earlier side effects.
+pub(crate) fn analyzed_args<'a>(op: &str, args: &'a [Value]) -> &'a [Value] {
+    match op {
+        "if" if args.len() < 2 => &[],
+        "if" => &args[..args.len().min(3)],
+        "throw" if args.len() != 1 => &[],
+        "let" | "let*" if !matches!(args.first(), Some(Value::List(_) | Value::Nil)) => &[],
+        "try"
+            if matches!(args.last(), Some(Value::List(clause))
+            if matches!(clause.first(), Some(Value::Symbol(name)) if name == "catch")
+            && !matches!(clause.get(1), Some(Value::Symbol(_)))) =>
+        {
+            &[]
+        }
+        "setq" => {
+            let (pairs, tail) = args.as_chunks::<2>();
+            if !tail.is_empty() {
+                return &[];
+            }
+            let valid = pairs
+                .iter()
+                .take_while(|[name, _]| matches!(name, Value::Symbol(_)))
+                .count();
+            &args[..2 * valid]
+        }
+        "cond" => {
+            let valid = args
+                .iter()
+                .take_while(|clause| matches!(clause, Value::List(items) if !items.is_empty()))
+                .count();
+            &args[..valid]
+        }
+        _ => args,
     }
+}
+
+/// Collect the names of a binding pattern. An invalid pattern stops the
+/// analysis *after* its initializer, just as it does at run time.
+pub(crate) fn collect_binding_names(pattern: &Value, out: &mut impl Extend<String>) -> bool {
+    match pattern {
+        Value::Symbol(name) => out.extend([name.clone()]),
+        Value::List(items) => {
+            for (index, item) in items.iter().enumerate() {
+                if matches!(item, Value::Symbol(s) if s == "&rest") {
+                    return index + 2 == items.len()
+                        && collect_binding_names(&items[index + 1], out);
+                }
+                if !collect_binding_names(item, out) {
+                    return false;
+                }
+            }
+        }
+        _ => return false,
+    }
+    true
 }
 
 struct JitGate<'a> {
@@ -149,7 +198,9 @@ fn find_uncompiled_call<'a>(
                 return None;
             }
 
+            let mut operands = items.as_slice();
             if let Value::Symbol(op) = &items[0] {
+                operands = analyzed_args(op, &items[1..]);
                 if op == "quote" {
                     return None;
                 }
@@ -167,11 +218,11 @@ fn find_uncompiled_call<'a>(
 
                 // Each cond clause is a test followed by expressions, not a call.
                 if op == "cond" {
-                    return items.iter().skip(1).find_map(|clause| match clause {
-                        Value::List(expressions) if !expressions.is_empty() => expressions
+                    return operands.iter().find_map(|clause| match clause {
+                        Value::List(items) => items
                             .iter()
-                            .find_map(|expression| find_uncompiled_call(gate, expression, locals)),
-                        _ => Some(GateFailure::Malformed(op)),
+                            .find_map(|expr| find_uncompiled_call(gate, expr, locals)),
+                        _ => None,
                     });
                 }
 
@@ -179,27 +230,27 @@ fn find_uncompiled_call<'a>(
                 // see the outer scope; `let*` sees earlier bindings too.
                 if op == "let" || op == "let*" {
                     let mut inner_locals: Vec<String> = locals.to_vec();
-                    if let Some(Value::List(bindings)) = items.get(1) {
+                    if let Some(Value::List(bindings)) = operands.first() {
                         for binding in bindings {
-                            if let Value::List(pair) = binding {
-                                if pair.is_empty() {
-                                    return Some(GateFailure::Malformed(op));
-                                }
-                                if pair.len() != 2 {
-                                    return Some(GateFailure::Malformed(op));
-                                }
-                                if let Some(target) = find_uncompiled_call(
-                                    gate,
-                                    &pair[1],
-                                    if op == "let*" { &inner_locals } else { locals },
-                                ) {
-                                    return Some(target);
-                                }
-                                collect_binding_names(&pair[0], &mut inner_locals);
+                            let Value::List(pair) = binding else {
+                                return None;
+                            };
+                            let [pattern, init] = pair.as_slice() else {
+                                return None;
+                            };
+                            if let Some(target) = find_uncompiled_call(
+                                gate,
+                                init,
+                                if op == "let*" { &inner_locals } else { locals },
+                            ) {
+                                return Some(target);
+                            }
+                            if !collect_binding_names(pattern, &mut inner_locals) {
+                                return None;
                             }
                         }
                     }
-                    for item in items.iter().skip(2) {
+                    for item in operands.iter().skip(1) {
                         if let Some(target) = find_uncompiled_call(gate, item, &inner_locals) {
                             return Some(target);
                         }
@@ -210,19 +261,12 @@ fn find_uncompiled_call<'a>(
                 // `loop`: flat name/init bindings introduce locals for the body.
                 if op == "loop" {
                     let mut inner_locals: Vec<String> = locals.to_vec();
-                    match items.get(1) {
-                        Some(Value::List(bs)) | Some(Value::Vector(bs)) => {
-                            if bs.len() % 2 != 0 {
-                                return Some(GateFailure::Malformed(op));
-                            }
-                            for pair in bs.as_chunks::<2>().0 {
-                                if let Some(target) = find_uncompiled_call(gate, &pair[1], locals) {
-                                    return Some(target);
-                                }
-                                collect_binding_names(&pair[0], &mut inner_locals);
-                            }
+                    // Invalid headers lower to a throw before any child expression.
+                    for (name, init) in crate::forms::loop_expr::loop_bindings(&items[1..]).ok()? {
+                        if let Some(target) = find_uncompiled_call(gate, init, locals) {
+                            return Some(target);
                         }
-                        _ => return Some(GateFailure::Malformed(op)),
+                        inner_locals.push(name.clone());
                     }
                     for item in items.iter().skip(2) {
                         if let Some(target) = find_uncompiled_call(gate, item, &inner_locals) {
@@ -235,17 +279,17 @@ fn find_uncompiled_call<'a>(
                 // Counted-loop binding lists contain a name and an expression,
                 // not a function call. The iteration variable is body-local.
                 if op == "dotimes" || op == "dolist" {
-                    let Some(Value::List(binding)) = items.get(1) else {
-                        return Some(GateFailure::Malformed(op));
-                    };
-                    if binding.len() != 2 {
-                        return Some(GateFailure::Malformed(op));
+                    let (name, init) = if op == "dotimes" {
+                        crate::forms::dotimes::binding(&items[1..])
+                    } else {
+                        crate::forms::dolist::binding(&items[1..])
                     }
-                    if let Some(target) = find_uncompiled_call(gate, &binding[1], locals) {
+                    .ok()?;
+                    if let Some(target) = find_uncompiled_call(gate, init, locals) {
                         return Some(target);
                     }
                     let mut inner_locals = locals.to_vec();
-                    collect_binding_names(&binding[0], &mut inner_locals);
+                    inner_locals.push(name.clone());
                     return items
                         .iter()
                         .skip(2)
@@ -254,12 +298,10 @@ fn find_uncompiled_call<'a>(
 
                 // `lambda`: parameters are locals of the lambda body.
                 if op == "lambda" {
-                    let mut inner_locals: Vec<String> = locals.to_vec();
-                    if let Some(Value::List(params)) = items.get(1) {
-                        for param in params {
-                            collect_pattern_names(param, &mut inner_locals);
-                        }
-                    }
+                    let (names, rest) = crate::forms::lambda::parameters(operands).ok()?;
+                    let mut inner_locals = locals.to_vec();
+                    inner_locals.extend(names);
+                    inner_locals.extend(rest);
                     for item in items.iter().skip(2) {
                         if let Some(target) = find_uncompiled_call(gate, item, &inner_locals) {
                             return Some(target);
@@ -273,7 +315,7 @@ fn find_uncompiled_call<'a>(
                 // the handler body; the try body and handler body are
                 // scanned as expressions.
                 if op == "try" {
-                    let mut body_items: &[Value] = &items[1..];
+                    let mut body_items = operands;
                     if let Some(Value::List(last_list)) = body_items.last()
                         && !last_list.is_empty()
                         && matches!(&last_list[0], Value::Symbol(s) if s == "catch")
@@ -345,8 +387,7 @@ fn find_uncompiled_call<'a>(
 
             // Call heads use the lowering rules above. In value position a
             // symbol needs a closure or a local binding, not a direct call.
-            let start = usize::from(matches!(items.first(), Some(Value::Symbol(_))));
-            items[start..]
+            operands
                 .iter()
                 .find_map(|item| find_uncompiled_call(gate, item, locals))
         }

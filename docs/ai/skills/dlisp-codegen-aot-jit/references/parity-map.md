@@ -31,11 +31,19 @@ Currently represented compiled builtins include:
 Compiled special forms include:
 - Binding/functions: `let`, `let*`, `setq`, `defvar`, `lambda`
 - Control: `if`, `progn`, `do`, `when`, `unless`, `and`, `or`, `cond`,
-  `while`, `dotimes`, `dolist`, `loop` / `recur`(recur は最内 loop の
-  束縛を一時変数経由で再定義し body 先頭へ jump; interpreter の
-  abort-on-recur 段階的実行に対応するため後続式は dead block へ)
+  `while`, `dotimes`, `dolist`, `loop` / `recur`. Evaluate all recur operands
+  before rebinding. The back edge ends the block, so enclosing expressions
+  must finish in unreachable code. Operand exceptions go to the active
+  handler. The loop itself reports arity errors outside its body's handlers.
+  See `cli/tests/runtime_parity_tests/control_flow.rs`.
 - Quoting/concurrency: `quote`, `spawn`
 - Errors: `try` / `throw` (sentinel propagation; see below)
+
+When lowering malformed forms to catchable errors, keep the JIT gate and
+closure capture analysis in sync. Both use `analyzed_args` for operands
+that can be skipped immediately. For bindings, analyze initializers in
+evaluation order and stop at the first invalid pattern. Test inside a
+lambda as well, since an unused name can otherwise become a linker import.
 
 Map literals retain all pairs through expansion. The evaluator and compiled
 code evaluate key then value in source order, stopping at the first throw.

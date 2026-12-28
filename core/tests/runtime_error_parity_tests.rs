@@ -633,3 +633,25 @@ async fn catchable_system_and_collection_failures_really_jit() {
         );
     }
 }
+
+#[tokio::test]
+async fn loop_control_and_reached_errors_match_without_jit_fallback() {
+    let body = r#"
+        (let ((x 0))
+          [(= 3 (loop [i 0] (if (= i 0) (setq i (recur 3)) i)))
+           (try (loop [i 1] (try (recur (setq x 1) 2) (catch inner false)))
+                (catch outer (= (error-value outer) "recur expects 1 argument(s), got 2")))
+           (= x 1)
+           (loop [i 0] (try (recur (throw true) (setq x 2)) (catch e (error-value e))))
+           (= x 1)
+           (try (loop [i (setq x 3)]) (catch e (= x 1)))
+           (try (let* ((x 4) (y)) false) (catch e (= x 1)))
+           (cond (true true) 42)
+           (try (cond (false 1) 42) (catch e (error? e)))])"#;
+    for compiled in [false, true] {
+        assert_eq!(
+            probe(body, compiled).await,
+            Value::vector(vec![Value::Bool(true); 9])
+        );
+    }
+}

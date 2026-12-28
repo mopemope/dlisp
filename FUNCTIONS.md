@@ -19,7 +19,8 @@
 - `if`, `cond`, `and`, `or`, `progn`, `do`, `when`, `unless`, `while`
 
 反復:
-- `dotimes`, `dolist`, `loop` / `recur`(任意位置の recur で束縛を再束縛して反復)
+- `dotimes`, `dolist`, `loop` / `recur`
+- `recur` は同じ関数内の最内の `loop` で次の反復に進む。引数評価と例外の伝播、関数をまたぐ場合の制約は [制御の仕様](spec.md#制御) を参照。
 - `dotimes` の回数には非負整数を指定する。それ以外の値は `try` で捕捉できるエラーになる
 - `dolist` は List、Vector、nil を受け付ける。それ以外の値は `try` で捕捉できるエラーになる
 

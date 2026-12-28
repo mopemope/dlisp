@@ -1,3 +1,4 @@
+use super::try_catch::throw_message;
 use crate::ast::Value;
 use crate::codegen::context::{FunctionTranslationContext, LoopFrame};
 use crate::forms::dolist::INVALID_COLLECTION_ERROR;
@@ -92,15 +93,19 @@ pub(crate) fn ensure_open_block<M: Module>(ctx: &mut FunctionTranslationContext<
     }
 }
 
-fn compile_body<M: Module>(
+pub(super) fn compile_body<M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
     body: &[Value],
 ) -> Result<IrValue, String> {
-    let mut result = ctx.make_nil()?;
-    for expr in body {
-        result = ctx.compile_expr(expr)?;
+    let Some((last, prefix)) = body.split_last() else {
+        return ctx.make_nil();
+    };
+    for expr in prefix {
+        ctx.compile_expr(expr)?;
         ensure_open_block(ctx);
     }
+    let result = ctx.compile_expr(last)?;
+    ensure_open_block(ctx);
     Ok(result)
 }
 
@@ -117,11 +122,8 @@ pub fn compile_when<M: Module>(
     unless: bool,
 ) -> Result<IrValue, String> {
     if list.len() < 2 {
-        return Err(if unless {
-            "unless requires at least a condition".to_string()
-        } else {
-            "when requires at least a condition".to_string()
-        });
+        let op = if unless { "unless" } else { "when" };
+        return throw_message(ctx, &format!("{op} requires at least a condition"));
     }
 
     let cond_val = ctx.compile_expr(&list[1])?;
@@ -246,10 +248,12 @@ pub fn compile_cond<M: Module>(
 
     for clause in clauses {
         let Value::List(items) = clause else {
-            return Err("cond clause must be a list".to_string());
+            throw_message(ctx, "cond clause must be a list")?;
+            break;
         };
         if items.is_empty() {
-            return Err("cond clause must be a non-empty list".to_string());
+            throw_message(ctx, "cond clause must be a non-empty list")?;
+            break;
         }
 
         let test_val = ctx.compile_expr(&items[0])?;
@@ -298,7 +302,7 @@ pub fn compile_while<M: Module>(
     list: &[Value],
 ) -> Result<IrValue, String> {
     if list.len() < 2 {
-        return Err("while requires at least a condition".to_string());
+        return throw_message(ctx, "while requires at least 1 argument (condition)");
     }
 
     let header_block = ctx.builder.create_block();
@@ -340,21 +344,13 @@ pub fn compile_dotimes<M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
     list: &[Value],
 ) -> Result<IrValue, String> {
-    if list.len() < 2 {
-        return Err("dotimes requires at least a binding form (var count)".to_string());
-    }
-    let Value::List(binding) = &list[1] else {
-        return Err("dotimes first argument must be (var count)".to_string());
-    };
-    if binding.len() != 2 {
-        return Err("dotimes binding must be (var count)".to_string());
-    }
-    let Value::Symbol(var_name) = &binding[0] else {
-        return Err("dotimes variable must be a symbol".to_string());
+    let (var_name, init) = match crate::forms::dotimes::binding(&list[1..]) {
+        Ok(pair) => pair,
+        Err(message) => return throw_message(ctx, message),
     };
 
     // The count is evaluated once, before the loop starts.
-    let count_val = ctx.compile_expr(&binding[1])?;
+    let count_val = ctx.compile_expr(init)?;
     ensure_open_block(ctx);
     let checked = call_unary(
         ctx,
@@ -410,22 +406,14 @@ pub fn compile_dolist<M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
     list: &[Value],
 ) -> Result<IrValue, String> {
-    if list.len() < 2 {
-        return Err("dolist requires at least a binding form (var coll)".to_string());
-    }
-    let Value::List(binding) = &list[1] else {
-        return Err("dolist first argument must be (var coll)".to_string());
-    };
-    if binding.len() != 2 {
-        return Err("dolist binding must be (var coll)".to_string());
-    }
-    let Value::Symbol(var_name) = &binding[0] else {
-        return Err("dolist variable must be a symbol".to_string());
+    let (var_name, init) = match crate::forms::dolist::binding(&list[1..]) {
+        Ok(pair) => pair,
+        Err(message) => return throw_message(ctx, message),
     };
 
     // The collection is evaluated once; vectors are normalized to lists
     // so a single cons walk handles lists, vectors, and nil.
-    let coll_val = ctx.compile_expr(&binding[1])?;
+    let coll_val = ctx.compile_expr(init)?;
     ensure_open_block(ctx);
     let vec_check = call_unary(ctx, ctx.builtins.funcs.dlisp_vector_p, coll_val)?;
     let is_vector = compile_truthy(ctx, vec_check)?;
@@ -519,76 +507,38 @@ pub fn compile_loop<M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
     list: &[Value],
 ) -> Result<IrValue, String> {
-    if list.len() < 2 {
-        return Err("loop requires bindings and a body".to_string());
-    }
-    let items: &[Value] = match &list[1] {
-        Value::List(items) => items,
-        Value::Vector(items) => items,
-        _ => return Err("loop bindings must be a list or vector of name/init pairs".to_string()),
+    let bindings = match crate::forms::loop_expr::loop_bindings(&list[1..]) {
+        Ok(bindings) => bindings,
+        Err(message) => return throw_message(ctx, message),
     };
-    if !items.len().is_multiple_of(2) {
-        return Err("loop bindings must contain an even number of name/init forms".to_string());
-    }
-    let mut names = Vec::with_capacity(items.len() / 2);
-    let mut inits = Vec::with_capacity(items.len() / 2);
-    for pair in items.chunks(2) {
-        let Value::Symbol(name) = &pair[0] else {
-            return Err("loop binding name must be a symbol".to_string());
-        };
-        names.push(name.clone());
-        inits.push(&pair[1]);
-    }
-
-    let mut evaluated = Vec::with_capacity(inits.len());
-    for init in inits {
-        evaluated.push(ctx.compile_expr(init)?);
+    let mut evaluated = Vec::with_capacity(bindings.len());
+    for (name, init) in bindings {
+        evaluated.push((name, ctx.compile_expr(init)?));
         ensure_open_block(ctx);
     }
     ctx.push_scope(HashMap::new());
-    let mut vars = Vec::with_capacity(names.len());
+    let mut vars = Vec::with_capacity(evaluated.len());
     let captured = super::binding_uses::loop_captures(&list[2..]);
-    for (name, val) in names.iter().zip(evaluated) {
+    for (name, val) in evaluated {
         vars.push(ctx.bind_local(name, val, captured.contains(name)));
     }
 
     // The body block doubles as the loop header; `recur` jumps straight to it.
     let body_block = ctx.builder.create_block();
-    let end_block = ctx.builder.create_block();
     ctx.builder.ins().jump(body_block, &[]);
     ctx.builder.switch_to_block(body_block);
-
-    let slot = result_slot(ctx);
-    let nil_val = ctx.make_nil()?;
-    ctx.store_stack_ptr(slot, nil_val);
-
+    // The checkpoint belongs to the loop, outside try forms in its body.
+    checkpoint(ctx)?;
     ctx.loop_frames.push(LoopFrame {
         vars,
         header_block: body_block,
+        try_depth: ctx.try_frames.len(),
     });
-    for expr in &list[2..] {
-        if block_terminated(ctx) {
-            // A previous expression ended this iteration (unconditional
-            // recur); the rest of the body is unreachable by construction,
-            // matching the interpreter's abort-on-recur semantics.
-            break;
-        }
-        let val = ctx.compile_expr(expr)?;
-        if !block_terminated(ctx) {
-            ctx.store_stack_ptr(slot, val);
-        }
-    }
+    let result = compile_body(ctx, &list[2..]);
     ctx.loop_frames.pop();
     ctx.pop_scope();
-
-    if !block_terminated(ctx) {
-        ctx.builder.ins().jump(end_block, &[]);
-    }
-
-    ctx.builder.switch_to_block(end_block);
     ctx.builder.seal_block(body_block);
-    ctx.builder.seal_block(end_block);
-    Ok(ctx.load_stack_ptr(slot))
+    result
 }
 
 /// `(recur expr ...)`: rebind the innermost loop's variables and iterate.
@@ -599,34 +549,27 @@ pub fn compile_recur<M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
     list: &[Value],
 ) -> Result<IrValue, String> {
-    let Some(frame) = ctx.loop_frames.last().map(|f| LoopFrame {
-        vars: f.vars.clone(),
-        header_block: f.header_block,
-    }) else {
+    let Some(frame) = ctx.loop_frames.last().cloned() else {
         return Err("recur outside loop".to_string());
     };
-    let args = &list[1..];
-    if args.len() != frame.vars.len() {
-        return Err(format!(
-            "recur expects {} argument(s), got {}",
-            frame.vars.len(),
-            args.len()
-        ));
+    let mut values = Vec::with_capacity(list.len() - 1);
+    for arg in &list[1..] {
+        values.push(ctx.compile_expr(arg)?);
     }
-
-    let mut tmps = Vec::with_capacity(args.len());
-    for arg in args {
-        let val = ctx.compile_expr(arg)?;
-        let tmp = ctx.builder.declare_var(ctx.ptr_type);
-        ctx.builder.def_var(tmp, val);
-        tmps.push(tmp);
+    if values.len() != frame.vars.len() {
+        // Operand errors belong to the current try. The arity error is
+        // raised by the target loop after recur has left its inner tries.
+        let message = crate::forms::loop_expr::recur_arity_error(frame.vars.len(), values.len());
+        let inner = ctx.try_frames.split_off(frame.try_depth);
+        let result = throw_message(ctx, &message);
+        ctx.try_frames.extend(inner);
+        return result;
     }
-    let nil_val = ctx.make_nil()?;
-    for (var, tmp) in frame.vars.iter().zip(tmps.iter()) {
-        let val = ctx.builder.use_var(*tmp);
-        ctx.assign_local(*var, val);
+    for (var, val) in frame.vars.into_iter().zip(values) {
+        ctx.assign_local(var, val);
     }
-    checkpoint(ctx)?;
     ctx.builder.ins().jump(frame.header_block, &[]);
-    Ok(nil_val)
+    // Keep enclosing expressions (including setq) off the back edge.
+    ensure_open_block(ctx);
+    ctx.make_nil()
 }

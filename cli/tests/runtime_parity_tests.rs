@@ -4781,3 +4781,6 @@ mod catchable;
 
 #[path = "runtime_parity_tests/compiled_calls.rs"]
 mod compiled_calls;
+
+#[path = "runtime_parity_tests/control_flow.rs"]
+mod control_flow;

@@ -12,41 +12,11 @@ pub fn compile_lambda<M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
     list: &[Value],
 ) -> Result<IrValue, String> {
-    if list.len() < 3 {
-        return Err("lambda requires args and body".to_string());
-    }
-
-    let args_val = &list[1];
-    let body = &list[2..];
-
-    let params = match args_val {
-        Value::List(l) => l,
-        _ => return Err("lambda args must be a list".to_string()),
+    let (arg_names, rest_param) = match crate::forms::lambda::parameters(&list[1..]) {
+        Ok(params) => params,
+        Err(message) => return super::try_catch::throw_message(ctx, message),
     };
-
-    let mut arg_names = Vec::new();
-    let mut rest_param = None;
-    let mut i = 0;
-    while i < params.len() {
-        match &params[i] {
-            Value::Symbol(s) if s == "&rest" => {
-                if i + 1 >= params.len() {
-                    return Err("&rest requires a parameter name".to_string());
-                }
-                match &params[i + 1] {
-                    Value::Symbol(rest_name) => rest_param = Some(rest_name.clone()),
-                    _ => return Err("&rest parameter must be a symbol".to_string()),
-                }
-                if i + 2 < params.len() {
-                    return Err("&rest parameter must be last in the parameter list".to_string());
-                }
-                break;
-            }
-            Value::Symbol(s) => arg_names.push(s.clone()),
-            _ => return Err("lambda param must be a symbol".to_string()),
-        }
-        i += 1;
-    }
+    let body = &list[2..];
 
     // 1. Analyze Free Variables
     let mut bound = arg_names.clone();
@@ -124,7 +94,7 @@ pub fn compile_lambda<M: Module>(
 
         let env_param = builder.block_params(entry_block)[0];
 
-        let mut result_val = builder.ins().iconst(int, 0);
+        let result_val;
 
         {
             let mut trans_ctx = FunctionTranslationContext {
@@ -147,9 +117,7 @@ pub fn compile_lambda<M: Module>(
             };
 
             trans_ctx.bind_parameters(entry_block, &arg_names, rest_param.as_ref(), body);
-            for expr in body {
-                result_val = trans_ctx.compile_expr(expr)?;
-            }
+            result_val = super::control::compile_body(&mut trans_ctx, body)?;
             nested = trans_ctx.closure_forms;
         }
 
