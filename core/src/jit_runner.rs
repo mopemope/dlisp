@@ -42,6 +42,9 @@ struct Bridge<'a, 'j> {
     roots: *mut DlispValue,
 }
 
+#[cfg(test)]
+thread_local! { static VECTOR_ITEMS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 unsafe fn encode<'a>(value: &'a Value, syntax: &mut Bridge<'a, '_>) -> Option<*mut DlispValue> {
     if matches!(value, Value::NativeFunc(_) | Value::Compiled(_)) {
         if syntax.temporary.is_some() {
@@ -76,6 +79,8 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut Bridge<'a, '_>) -> Option<*m
             Some(list)
         }
         Value::Vector(items) => {
+            #[cfg(test)]
+            VECTOR_ITEMS.set(VECTOR_ITEMS.get() + items.len());
             let vec = dlisp_runtime::vectors::dlisp_make_vector(items.len());
             for item in items {
                 let item_ptr = unsafe { encode(item, syntax) }?;
@@ -587,6 +592,77 @@ pub(crate) unsafe fn invoke_jit_function(
 
 pub(crate) const DIRECT_SLOTS: usize = 8;
 
+// Sequence is Rc-backed and never changes threads. Bound all live
+// snapshots together, including persistent histories of growing vectors.
+// Charge one unit per element and another per 16 bytes of text.
+const SNAPSHOT_LIMIT: usize = 65_536;
+thread_local! {
+    static SNAPSHOT_UNITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) struct VectorSnapshot {
+    root: dlisp_runtime::gc::Root,
+    units: usize,
+}
+
+impl Drop for VectorSnapshot {
+    fn drop(&mut self) {
+        SNAPSHOT_UNITS.set(SNAPSHOT_UNITS.get() - self.units);
+    }
+}
+
+fn snapshot_cost(items: &crate::sequence::Sequence) -> Option<usize> {
+    let budget = SNAPSHOT_LIMIT - SNAPSHOT_UNITS.get();
+    let mut units = items.len();
+    if units > budget {
+        return None;
+    }
+    for item in items {
+        match item {
+            Value::Integer(_) | Value::Float(_) | Value::Bool(_) | Value::Nil => {}
+            Value::String(s) | Value::Keyword(s) | Value::Symbol(s) => {
+                units += s.len().div_ceil(16);
+                if units > budget {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(units)
+}
+
+/// Only ordinary, flat scalar vectors are independent of the call's
+/// closure adapters, lexical environment and original syntax mapping.
+unsafe fn encode_argument<'a>(
+    arg: &'a Value,
+    bridge: &mut Bridge<'a, '_>,
+) -> Option<*mut DlispValue> {
+    let Value::Vector(items) = arg else {
+        return unsafe { encode(arg, bridge) };
+    };
+    // Avoid an extra GC root and header for small arguments.
+    if items.len() < 32 {
+        return unsafe { encode(arg, bridge) };
+    }
+    let snapshot = items.vector_snapshot();
+    if let Some(cached) = snapshot.get() {
+        // A fresh header keeps vector pushes private. The immutable pages
+        // stay reachable through the traced root, even across GC cycles.
+        return Some(unsafe { dlisp_runtime::dlisp_vector_copy(cached.root.ptr()) });
+    }
+    let result = unsafe { encode(arg, bridge) }?;
+    if let Some(units) = snapshot_cost(items) {
+        snapshot.get_or_init(|| {
+            let root =
+                unsafe { dlisp_runtime::gc::Root::new(dlisp_runtime::dlisp_vector_copy(result)) };
+            SNAPSHOT_UNITS.set(SNAPSHOT_UNITS.get() + units);
+            Box::new(VectorSnapshot { root, units })
+        });
+    }
+    Some(result)
+}
+
 pub(crate) unsafe fn invoke_with_adapters(
     code_ptr: *const u8,
     fixed_arity: usize,
@@ -616,7 +692,7 @@ pub(crate) unsafe fn invoke_with_adapters(
     let rest_value;
     let runtime_args = &mut slots[..fixed_arity + usize::from(has_rest)];
     for (slot, arg) in runtime_args.iter_mut().zip(&args[..fixed_arity]) {
-        let Some(arg) = (unsafe { encode(arg, &mut syntax) }) else {
+        let Some(arg) = (unsafe { encode_argument(arg, &mut syntax) }) else {
             return JitCall::NotExecuted;
         };
         *slot = arg;
@@ -655,6 +731,106 @@ mod tests {
 
     unsafe extern "C" {
         fn GC_base(ptr: *mut c_void) -> *mut c_void;
+    }
+
+    #[tokio::test]
+    async fn scalar_vector_arguments_are_encoded_once_per_version() {
+        use crate::interpreter::{Interpreter, default_env};
+        use crate::parser::parse;
+        let mut interpreter = Interpreter::new();
+        let mut env = default_env();
+        let mut v = crate::sequence::Sequence::from(vec![Value::Integer(12345); 128]);
+        let mut eval = parse("(defun first-item (v) (nth v 0)) (first-item xs)").unwrap();
+        let call = eval.pop().unwrap();
+        interpreter
+            .eval(eval.pop().unwrap(), &mut env)
+            .await
+            .unwrap();
+        let Some(Value::UserFunc { jit_code, .. }) = env.borrow().get("first-item") else {
+            panic!()
+        };
+        assert!(jit_code.is_some());
+        dlisp_runtime::dlisp_gc_init();
+        VECTOR_ITEMS.set(0);
+        let original = v.clone();
+        for (index, expected) in [12345, 12345, 99, 100, 12345].into_iter().enumerate() {
+            if index == 2 || index == 3 {
+                env.borrow_mut().set("xs".into(), Value::Nil);
+                *v.get_mut(0).unwrap() = Value::Integer(expected);
+            }
+            let arg = if index == 4 { &original } else { &v };
+            env.borrow_mut()
+                .set("xs".into(), Value::Vector(arg.clone()));
+            unsafe {
+                unsafe extern "C" {
+                    fn GC_gcollect();
+                }
+                GC_gcollect();
+            }
+            let result = interpreter.eval(call.clone(), &mut env).await.unwrap();
+            assert_eq!(result, Value::Integer(expected));
+        }
+        assert_eq!(VECTOR_ITEMS.get(), 3 * 128);
+    }
+
+    #[test]
+    fn vector_snapshots_skip_nested_values_and_preserve_private_headers() {
+        dlisp_runtime::dlisp_gc_init();
+        let scalar = Value::Vector(vec![Value::Integer(1); 64].into());
+        let nested = Value::Vector(vec![scalar.clone(); 32].into());
+        let mut bridge = Bridge::default();
+        unsafe {
+            let first = encode_argument(&scalar, &mut bridge).unwrap();
+            dlisp_runtime::dlisp_vector_push(first, dlisp_runtime::dlisp_make_int(2));
+            let next = encode_argument(&scalar, &mut bridge).unwrap();
+            assert_ne!(first, next);
+            assert!(dlisp_runtime::vectors::vector_element(next, 64).is_none());
+            encode_argument(&nested, &mut bridge).unwrap();
+        }
+        let Value::Vector(items) = &nested else {
+            unreachable!()
+        };
+        assert!(items.vector_snapshot().get().is_none());
+    }
+
+    #[test]
+    fn vector_snapshots_bound_retained_versions_and_text() {
+        dlisp_runtime::dlisp_gc_init();
+        let mut bridge = Bridge::default();
+        let versions: Vec<_> = (0..40)
+            .map(|i| {
+                let v = Value::Vector(vec![Value::Integer(i); 2048].into());
+                unsafe {
+                    encode_argument(&v, &mut Bridge::default()).unwrap();
+                }
+                v
+            })
+            .collect();
+        let cached =
+            |v: &Value| matches!(v, Value::Vector(xs) if xs.vector_snapshot().get().is_some());
+        assert!(versions.iter().filter(|v| cached(v)).count() <= 32);
+        drop(versions);
+        let text = |s: &str| Value::Vector(vec![Value::String(s.into()); 32].into());
+        let huge = text(&"x".repeat(65536));
+        let nul = text("a\0b");
+        let utf8 = text("日本語");
+        unsafe {
+            encode_argument(&huge, &mut bridge).unwrap();
+            assert!(!cached(&huge));
+            assert!(encode_argument(&nul, &mut bridge).is_none());
+            assert!(!cached(&nul));
+            encode_argument(&utf8, &mut bridge).unwrap();
+            assert!(cached(&utf8));
+            unsafe extern "C" {
+                fn GC_gcollect();
+            }
+            GC_gcollect();
+            let copy = encode_argument(&utf8, &mut bridge).unwrap();
+            assert_traced_text(
+                dlisp_runtime::vectors::vector_element(copy, 0).unwrap(),
+                "日本語",
+            );
+        }
     }
 
     fn assert_traced_text(value: *mut DlispValue, expected: &str) {

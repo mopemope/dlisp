@@ -6,10 +6,12 @@ use std::{cell::OnceCell, ops::Deref, rc::Rc};
 #[derive(Clone, Default)]
 pub struct Sequence(Rc<Storage>);
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Storage {
     tree: imbl::Vector<Value>,
     flat: OnceCell<Vec<Value>>,
+    // A traced snapshot is shared only by clones of this exact version.
+    vector: OnceCell<Box<crate::jit_runner::VectorSnapshot>>,
 }
 
 impl Sequence {
@@ -19,12 +21,18 @@ impl Sequence {
             self.0 = Rc::new(Storage {
                 tree: self.0.tree.clone(),
                 flat: OnceCell::new(),
+                vector: OnceCell::new(),
             });
         }
         let storage = Rc::get_mut(&mut self.0).unwrap();
         storage.flat.take();
+        storage.vector.take();
         &mut storage.tree
     }
+    pub(crate) fn vector_snapshot(&self) -> &OnceCell<Box<crate::jit_runner::VectorSnapshot>> {
+        &self.0.vector
+    }
+
     pub fn push(&mut self, value: Value) {
         self.edit().push_back(value);
     }
@@ -62,6 +70,7 @@ impl FromIterator<Value> for Sequence {
         Self(Rc::new(Storage {
             tree: items.into_iter().collect(),
             flat: OnceCell::new(),
+            vector: OnceCell::new(),
         }))
     }
 }
