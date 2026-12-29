@@ -315,13 +315,13 @@
           (hash-map)
           xs))
 
-;; Map of (f x) -> list of x's sharing that key.
+;; Prepend, then restore input order unless every key was unique.
 (defun group-by (f xs)
-  (reduce (lambda (acc x)
-            (let ((k (f x)))
-              (assoc acc k (append (get acc k nil) (list x)))))
-          (hash-map)
-          xs))
+  (let ((groups (reduce (lambda (acc x)
+                          (let ((k (f x)))
+                            (assoc acc k (conj (get acc k nil) x))))
+                        (hash-map) xs)))
+    (if (= (count groups) (count xs)) groups (map-vals reverse groups))))
 
 ;; Merge two maps; conflicting keys are combined with (f a-val b-val).
 (defun merge-with (f a b)

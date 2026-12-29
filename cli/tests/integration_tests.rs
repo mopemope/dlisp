@@ -1121,7 +1121,8 @@ fn test_compile_supports_require_core() {
 
 (defun main ()
   (print (inc 4))
-  (print (when-let (x 6) (inc x))))
+  (print (when-let (x 6) (inc x)))
+  (print (get (group-by (lambda (x) (% x 2)) [5 2 3 4 1]) 1)))
 "#,
     );
 
@@ -1137,8 +1138,7 @@ fn test_compile_supports_require_core() {
     Command::new(&output)
         .assert()
         .success()
-        .stdout(predicate::str::contains("5"))
-        .stdout(predicate::str::contains("7"));
+        .stdout("5\n7\n(5 3 1)\n");
 }
 
 #[test]
