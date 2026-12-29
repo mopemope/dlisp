@@ -9,10 +9,12 @@ use crate::constructors::{
 use crate::errors::raise_message;
 use crate::gc::dlisp_gc_malloc;
 use crate::lists::{list_cell, list_to_vec, vector_to_vec};
+use crate::pages::PageBuilder;
 use crate::value::{DlispValue, MapData, ValuePayload, ValueType};
 use crate::vectors::vector_element;
 
 type Entry = (*mut DlispValue, *mut DlispValue);
+const INITIAL_CAPACITY: usize = 8;
 
 /// # Safety
 /// The runtime allocator must be initialized on a registered thread.
@@ -23,7 +25,7 @@ pub unsafe extern "C" fn dlisp_make_map() -> *mut DlispValue {
         let map_data = dlisp_gc_malloc(std::mem::size_of::<MapData>()) as *mut MapData;
         *map_data = MapData {
             len: 0,
-            cap: 8,
+            cap: INITIAL_CAPACITY,
             elements: crate::pages::Pages::new(),
         };
         *map_val = DlispValue {
@@ -98,21 +100,29 @@ unsafe fn key_hash(val: *mut DlispValue, depth: usize) -> u64 {
 /// # Safety
 /// Keep the map alive for the lifetime of the iterator.
 pub unsafe fn map_entries(data: *const MapData) -> impl Iterator<Item = Entry> {
+    unsafe { map_slots(data) }.map(|(_, pair)| pair)
+}
+
+unsafe fn map_slots(data: *const MapData) -> impl Iterator<Item = (usize, Entry)> {
     let cap = if data.is_null() {
         0
     } else {
         unsafe { (*data).cap }
     };
-    (0..cap).filter_map(move |index| unsafe { (*data).elements.get(index) })
+    (0..cap)
+        .filter_map(move |index| unsafe { (*data).elements.get(index).map(|pair| (index, pair)) })
 }
 
 // Maps keep at least half their slots empty, so a probe always finds a slot.
 unsafe fn entry_slot(data: *const MapData, key: *mut DlispValue) -> usize {
+    unsafe { probe((*data).cap, key, |i| (*data).elements.get(i)) }
+}
+
+unsafe fn probe(cap: usize, key: *mut DlispValue, get: impl Fn(usize) -> Option<Entry>) -> usize {
     unsafe {
-        let cap = (*data).cap;
         let mut index = key_hash(key, KEY_HASH_DEPTH) as usize % cap;
         loop {
-            match (*data).elements.get(index) {
+            match get(index) {
                 Some((existing, _)) if !values_eq(existing, key, true) => {
                     index = (index + 1) % cap;
                 }
@@ -143,14 +153,14 @@ pub(crate) unsafe fn insert(data: *mut MapData, key: *mut DlispValue, value: *mu
         let mut slot = entry_slot(data, key);
         if (*data).elements.get(slot).is_none() {
             if (*data).len == (*data).cap / 2 {
-                let old = *data;
-                let cap = old.cap * 2;
-                (*data).elements = crate::pages::Pages::new();
-                (*data).cap = cap;
-                for (old_key, old_value) in map_entries(&old) {
-                    let index = entry_slot(data, old_key);
-                    (*data).elements.set(index, Some((old_key, old_value)));
+                let cap = (*data).cap * 2;
+                let mut pages = PageBuilder::new();
+                for (old_key, old_value) in map_entries(data) {
+                    let index = probe(cap, old_key, |i| pages.get(i));
+                    pages.set(index, Some((old_key, old_value)));
                 }
+                (*data).elements = pages.finish();
+                (*data).cap = cap;
                 slot = entry_slot(data, key);
             }
             (*data).len += 1;
@@ -425,15 +435,32 @@ unsafe fn transform_map(
         };
         let result = dlisp_make_map();
         let mut ticks = NativeLoop::default();
-        for (key, val) in map_entries(data) {
+        // Value transforms preserve every key and its probe position. Rebuild
+        // sparse maps after deletions so the result can still shrink.
+        let mut slots = data
+            .as_ref()
+            .filter(|m| !keys && (m.cap == INITIAL_CAPACITY || m.len > m.cap / 4))
+            .map(|_| PageBuilder::new());
+        for (slot, (key, val)) in map_slots(data) {
             native_try!(ticks.step());
             let arg = if keys { key } else { val };
             let out = crate::higher_order::call_callback(func, &[arg]);
             if out == crate::dlisp_throw_sentinel() {
                 return out;
             }
-            let (k, v) = if keys { (out, val) } else { (key, out) };
-            insert((*result).payload.map_val, k, v);
+            if let Some(pages) = &mut slots {
+                pages.set(slot, Some((key, out)));
+            } else {
+                let (k, v) = if keys { (out, val) } else { (key, out) };
+                insert((*result).payload.map_val, k, v);
+            }
+        }
+        if let Some(pages) = slots {
+            *(*result).payload.map_val = MapData {
+                elements: pages.finish(),
+                len: (*data).len,
+                cap: (*data).cap,
+            };
         }
         // Keep the original keys and values traced across allocating callbacks.
         std::hint::black_box(map);
@@ -461,5 +488,86 @@ pub(crate) unsafe fn update_set(
             }
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{dlisp_make_closure, dlisp_make_int};
+
+    unsafe extern "C" fn increment(_: *mut DlispValue, v: *mut DlispValue) -> *mut DlispValue {
+        dlisp_make_int(unsafe { (*v).payload.int_val } + 1)
+    }
+
+    #[test]
+    fn map_vals_roots_callback_results_and_compacts_sparse_inputs() {
+        unsafe extern "C" fn collect_then_increment(
+            env: *mut DlispValue,
+            v: *mut DlispValue,
+        ) -> *mut DlispValue {
+            unsafe extern "C" {
+                fn GC_gcollect();
+            }
+            unsafe {
+                if (*v).payload.int_val % 100 == 0 {
+                    GC_gcollect();
+                }
+                increment(env, v)
+            }
+        }
+
+        crate::task::with_gc_registered(|| unsafe {
+            let input = dlisp_make_map();
+            let data = (*input).payload.map_val;
+            for i in 0..512 {
+                let key = dlisp_make_int(i);
+                insert(data, key, key);
+            }
+            let f = dlisp_make_closure(dlisp_make_nil(), collect_then_increment as *const _);
+            let out = dlisp_map_vals(f, input);
+            let extra = dlisp_make_int(512);
+            let larger = dlisp_map_assoc(out, extra, extra);
+            let larger_data = (*larger).payload.map_val;
+            assert_eq!((*larger_data).cap, 2 * (*data).cap);
+            remove(larger_data, extra);
+            let compact = dlisp_map_vals(f, larger);
+            assert_eq!((*(*compact).payload.map_val).cap, (*data).cap);
+            for i in 0..512 {
+                let key = dlisp_make_int(i);
+                for (map, expected) in [(input, i), (out, i + 1), (compact, i + 2)] {
+                    let value = map_lookup((*map).payload.map_val, key).unwrap();
+                    assert_eq!((*value).payload.int_val, expected);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn map_vals_keeps_slots_even_when_the_probe_cluster_wraps() {
+        crate::task::with_gc_registered(|| unsafe {
+            let map = dlisp_make_map();
+            let data = (*map).payload.map_val;
+            // Reinserting in iteration order would rotate this cluster.
+            for i in 0.. {
+                let key = dlisp_make_int(i);
+                if key_hash(key, KEY_HASH_DEPTH) % 8 == 7 {
+                    insert(data, key, key);
+                    if (*data).len == 3 {
+                        break;
+                    }
+                }
+            }
+            let f = dlisp_make_closure(dlisp_make_nil(), increment as *const _);
+            let out = dlisp_map_vals(f, map);
+            let updated = (*out).payload.map_val;
+            for slot in [7, 0, 1] {
+                let (key, old) = (*data).elements.get(slot).unwrap();
+                let (same_key, new) = (*updated).elements.get(slot).unwrap();
+                assert_eq!(key, same_key);
+                assert_eq!(old, key);
+                assert_eq!((*new).payload.int_val, (*old).payload.int_val + 1);
+            }
+        });
     }
 }

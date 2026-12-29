@@ -462,15 +462,16 @@ pub fn map_vals_form<'a>(
             .into_map_view();
 
         match map_val {
-            Value::Map(m) => {
-                let mut new_m = std::collections::HashMap::new();
+            Value::Map(mut m) => {
+                // imbl copies shared nodes on write. Keep the existing keys
+                // and avoid hashing them into two successive maps.
                 let mut ticks = 0;
-                for (k, v) in m {
+                for (_, value) in m.iter_mut() {
                     dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
-                    let new_v = interpreter.apply(func.clone(), vec![v], env).await?;
-                    new_m.insert(k, new_v);
+                    let old = std::mem::replace(value, Value::Nil);
+                    *value = interpreter.apply(func.clone(), vec![old], env).await?;
                 }
-                Ok(Some(Value::Map(new_m.into())))
+                Ok(Some(Value::Map(m)))
             }
             Value::Nil => Ok(Some(Value::Nil)),
             val => Err(format!(

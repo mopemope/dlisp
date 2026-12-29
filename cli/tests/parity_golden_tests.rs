@@ -384,6 +384,36 @@ fn examples_match_interpreter_and_aot_output() {
 }
 
 #[test]
+fn group_by_many_keys_preserves_singletons_duplicates_and_shared_maps() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("groups.lisp");
+    fs::write(
+        &source,
+        r#"(require "core")
+           (defun main ()
+             (let* ((xs (range 1024))
+                    (many (group-by (lambda (x) (% x 1023)) xs))
+                    (pairs (group-by (lambda (x) (% x 512)) xs))
+                    (changed (map-vals reverse pairs)))
+               (print [(count many) (get many 0) (get many 1022)
+                       (count pairs) (get pairs 511) (get changed 511)])))"#,
+    )
+    .unwrap();
+    let expected = "[1023 (0 1023) (1022) 512 (511 1023) (1023 511)]\n";
+    cargo_bin_cmd!("dlisp")
+        .arg("--explain-jit")
+        .arg(&source)
+        .assert()
+        .success()
+        .stdout(expected)
+        .stderr(predicates::str::contains("JIT main: compiled\n"))
+        .stderr(predicates::str::contains("JIT group-by: compiled\n"));
+    let compiled = run_compiled(&source, &dir, "many-keys.lisp");
+    assert_eq!(compiled.code, 0);
+    assert_eq!(compiled.stdout, expected);
+}
+
+#[test]
 fn collection_pipeline_skips_missing_and_null_scores_but_keeps_zero() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("rows.json");
