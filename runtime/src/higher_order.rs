@@ -281,6 +281,9 @@ unsafe fn search(
             // Copy the persistent root, not the elements. A callback may append
             // to this same vector or trigger collection during the search.
             let data = (*coll).payload.vector_val.as_ref().copied();
+            native_try!(crate::http_cancel::check_input(
+                data.as_ref().map_or(0, |v| v.len)
+            ));
             let items = data.iter().flat_map(|v| (0..v.len).map(|i| v.data.get(i)));
             let result = search_items(func, items, predicate);
             std::hint::black_box(data);
