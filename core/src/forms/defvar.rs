@@ -48,22 +48,7 @@ pub fn defvar<'a>(
                 }
             }
             let standalone = Rc::ptr_eq(env, &root) && !interpreter.jit.is_loading_library();
-            let waiting = standalone
-                && root.borrow().pending_jit.iter().any(|name| {
-                    let borrowed = root.borrow();
-                    let Some(Value::UserFunc {
-                        body,
-                        args,
-                        rest_param,
-                        ..
-                    }) = borrowed.values.get(name)
-                    else {
-                        return false;
-                    };
-                    rest_param.as_ref() != Some(&symbol_name)
-                        && crate::codegen::forms::binding_uses::free_variables(body, args)
-                            .contains(&symbol_name)
-                });
+            let waiting = standalone && root.borrow().pending_jit.waiting_for(&symbol_name);
             if (waiting
                 || root.borrow().has_loaded_module("clojure")
                 || (interpreter.jit.is_loading_library()
@@ -88,6 +73,8 @@ pub fn defvar<'a>(
                         .get()
                         .map(|e| (e, &interpreter.forms)),
                     &mut root,
+                    &symbol_name,
+                    true,
                 );
             }
         }

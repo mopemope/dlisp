@@ -5,6 +5,84 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+/// Per-environment links for unresolved definitions. Rebinding removes
+/// outgoing edges only: callers still need to observe the new binding.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PendingJit {
+    dependencies: HashMap<String, Vec<String>>,
+    callers: HashMap<String, HashSet<String>>,
+    changed_slots: HashSet<String>,
+}
+
+impl PendingJit {
+    pub fn insert(&mut self, name: String, dependencies: Vec<String>) {
+        for dep in &dependencies {
+            self.callers
+                .entry(dep.clone())
+                .or_default()
+                .insert(name.clone());
+        }
+        self.dependencies.insert(name, dependencies);
+    }
+
+    pub fn remove(&mut self, name: &str) {
+        if let Some(dependencies) = self.dependencies.remove(name) {
+            for dep in dependencies {
+                if let Some(callers) = self.callers.get_mut(&dep) {
+                    callers.remove(name);
+                    if callers.is_empty() {
+                        self.callers.remove(&dep);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn waiting_for(&self, name: &str) -> bool {
+        self.callers.contains_key(name)
+    }
+
+    // prepare_globals and setq can publish or reactivate a binding
+    // before the next defun, even under an unrelated name.
+    pub fn slot_changed(&mut self, name: &str) {
+        if self.waiting_for(name) {
+            self.changed_slots.insert(name.to_owned());
+        }
+    }
+
+    pub fn take_affected(
+        &mut self,
+        changed: &str,
+        transitive: bool,
+        explain: bool,
+    ) -> HashSet<String> {
+        let mut affected = HashSet::new();
+        let slots = std::mem::take(&mut self.changed_slots);
+        let mut work: Vec<_> = slots.iter().map(String::as_str).collect();
+        if transitive {
+            work.push(changed);
+        }
+        while let Some(name) = work.pop() {
+            if let Some(callers) = self.callers.get(name) {
+                for caller in callers {
+                    if affected.insert(caller.clone()) {
+                        work.push(caller);
+                    }
+                }
+            }
+        }
+        // Only direct callers change from unresolved to uncompiled
+        // when a new definition is itself waiting for a missing name.
+        if !transitive
+            && explain
+            && let Some(callers) = self.callers.get(changed)
+        {
+            affected.extend(callers.iter().cloned());
+        }
+        affected
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Environment {
     pub parent: Option<Rc<RefCell<Environment>>>,
@@ -17,7 +95,7 @@ pub struct Environment {
     pub source_dirs: Vec<PathBuf>,
     pub(crate) compilation_sources: Option<Rc<RefCell<BTreeSet<PathBuf>>>>,
     // Only unresolved defun bindings may join a forward compilation batch.
-    pub(crate) pending_jit: HashSet<String>,
+    pub(crate) pending_jit: PendingJit,
     // Allocate a permanent JIT slot only if compiled code needs this variable.
     pub(crate) jit_variables: HashSet<String>,
     // Only literal defun bindings have reliable body locations.
@@ -36,7 +114,7 @@ impl Environment {
             loading_files: Default::default(),
             source_dirs: Vec::new(),
             compilation_sources: None,
-            pending_jit: HashSet::new(),
+            pending_jit: PendingJit::default(),
             jit_variables: HashSet::new(),
             function_sources: HashMap::new(),
         }
@@ -152,6 +230,7 @@ impl Environment {
             if let Some(slot) = self.globals.get_mut(name) {
                 if let Some(root) = root {
                     slot.store(root);
+                    self.pending_jit.slot_changed(name);
                 } else {
                     // Keep the slot so a later representable assignment can
                     // reactivate already-compiled readers.

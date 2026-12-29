@@ -274,7 +274,13 @@ fn find_uncompiled_call<'a>(
                     return Some(GateFailure::Unsupported(op));
                 }
                 if op == "defvar" {
-                    // The name is a declaration. Only the initializer is evaluated.
+                    // Match capture analysis and lowering: a visible local
+                    // suppresses the initializer and all of its dependencies.
+                    if let Some(Value::Symbol(name)) = items.get(1)
+                        && locals.contains(name)
+                    {
+                        return None;
+                    }
                     return items
                         .get(2)
                         .and_then(|v| find_uncompiled_call(gate, v, locals));
@@ -536,15 +542,26 @@ fn compilation_body<'a>(
     Cow::Owned(vec![Value::List(form.into())])
 }
 
+#[cfg(test)]
+thread_local! { static RETRY_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 pub(super) fn retry_pending_jit_functions(
     jit: &mut JIT,
     explanation: Option<(&JitExplanation, &FormRegistry)>,
     env: &mut Rc<RefCell<Environment>>,
+    changed: &str,
+    transitive: bool,
 ) {
+    let affected =
+        env.borrow_mut()
+            .pending_jit
+            .take_affected(changed, transitive, explanation.is_some());
+    if affected.is_empty() {
+        return;
+    }
     let candidates: Vec<crate::ast::FuncDef> = {
         let borrowed = env.borrow();
-        borrowed
-            .pending_jit
+        affected
             .iter()
             .filter_map(|name| match borrowed.values.get(name)? {
                 Value::UserFunc {
@@ -587,6 +604,8 @@ pub(super) fn retry_pending_jit_functions(
                 if !selected.contains(name) {
                     return false;
                 }
+                #[cfg(test)]
+                RETRY_CHECKS.set(RETRY_CHECKS.get() + 1);
                 let mut locals = args.clone();
                 locals.extend(rest_param.iter().cloned());
                 let gate = JitGate {
@@ -827,6 +846,12 @@ pub(crate) fn defun_with_explanation(
                 | GateFailure::UncompiledDependency(_)
         )
     );
+    // A missing name cannot close a cycle. Avoid walking back up the
+    // entire waiting chain as each next unresolved function is added.
+    let missing = matches!(
+        failure,
+        Some(GateFailure::Unresolved(_) | GateFailure::UnresolvedValue(_))
+    );
     let mut layout = Vec::new();
     let (jit_code, compilation) = if let Some(failure) = failure {
         (
@@ -850,6 +875,8 @@ pub(crate) fn defun_with_explanation(
         }
     };
 
+    let dependencies =
+        retry.then(|| crate::codegen::forms::binding_uses::free_variables(&body, &locals));
     let func = Value::UserFunc {
         args: arg_names,
         rest_param,
@@ -858,8 +885,10 @@ pub(crate) fn defun_with_explanation(
         env: Some(env.clone()),
     };
     env.borrow_mut().set(func_name.clone(), func);
-    if retry {
-        env.borrow_mut().pending_jit.insert(func_name.clone());
+    if let Some(dependencies) = dependencies {
+        env.borrow_mut()
+            .pending_jit
+            .insert(func_name.clone(), dependencies);
     }
     if let Some(code) = jit_code {
         jit.bind_definition(&func_name, code, env, layout);
@@ -878,7 +907,7 @@ pub(crate) fn defun_with_explanation(
     if let (Some((explanation, _)), Some(compilation)) = (explanation, compilation) {
         explanation.record(env, &func_name, compilation);
     }
-    retry_pending_jit_functions(jit, explanation, env);
+    retry_pending_jit_functions(jit, explanation, env, &func_name, !missing);
     Ok(Some(Value::Symbol(func_name)))
 }
 
@@ -888,6 +917,135 @@ mod tests {
     use crate::interpreter::Interpreter;
     use crate::jit_runner::{JitCall, invoke_jit_function};
     use crate::{interpreter::default_env, parser::parse};
+
+    #[tokio::test]
+    async fn retry_follows_implicit_publication_and_reactivated_slots() {
+        for source in [
+            "(defun f () n) (defvar n (lambda () (eval '(+ 2 3))))
+             (setq n 42) (defun use-n () n)",
+            "(defun init () n) (defvar n 1) (setq n (lambda () (undef)))
+             (defun f () n) (setq n 42) (defun unrelated () 1)",
+        ] {
+            let mut env = default_env();
+            let mut interpreter = Interpreter::new();
+            for form in parse(source).unwrap() {
+                interpreter.eval(form, &mut env).await.unwrap();
+            }
+            assert!(
+                matches!(
+                    env.borrow().get("f"),
+                    Some(Value::UserFunc {
+                        jit_code: Some(_),
+                        ..
+                    })
+                ),
+                "{source}"
+            );
+            assert_eq!(
+                interpreter
+                    .eval(parse("(f)").unwrap().remove(0), &mut env)
+                    .await
+                    .unwrap(),
+                Value::Integer(42)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn shadowed_defvar_does_not_wait_for_its_initializer() {
+        let mut env = default_env();
+        let mut interpreter = Interpreter::new();
+        let source = "(defun f (x) (defvar x (later)) x) (f 9)";
+        let mut forms = parse(source).unwrap();
+        interpreter.eval(forms.remove(0), &mut env).await.unwrap();
+        assert!(matches!(
+            env.borrow().get("f"),
+            Some(Value::UserFunc {
+                jit_code: Some(_),
+                ..
+            })
+        ));
+        assert_eq!(
+            interpreter.eval(forms.remove(0), &mut env).await.unwrap(),
+            Value::Integer(9)
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_chain_only_rechecks_affected_functions() {
+        let mut env = default_env();
+        let mut interpreter = Interpreter::new();
+        RETRY_CHECKS.set(0);
+        for i in 0..48 {
+            let source = format!("(defun f{i} () (f{}))", i + 1);
+            interpreter
+                .eval(parse(&source).unwrap().remove(0), &mut env)
+                .await
+                .unwrap();
+        }
+        let checks = RETRY_CHECKS.get();
+        for form in parse("(defun unrelated () 1) (defvar unrelated-value 2)").unwrap() {
+            interpreter.eval(form, &mut env).await.unwrap();
+        }
+        assert_eq!(RETRY_CHECKS.get(), checks, "unrelated names woke the chain");
+        for form in parse("(defun f48 () answer) (defvar answer 42)").unwrap() {
+            interpreter.eval(form, &mut env).await.unwrap();
+        }
+        assert!(RETRY_CHECKS.get() <= 2 * 49);
+        for i in 0..=48 {
+            assert!(matches!(
+                env.borrow().get(&format!("f{i}")),
+                Some(Value::UserFunc {
+                    jit_code: Some(_),
+                    ..
+                })
+            ));
+        }
+        assert_eq!(
+            interpreter
+                .eval(parse("(f0)").unwrap().remove(0), &mut env)
+                .await
+                .unwrap(),
+            Value::Integer(42)
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_cycle_waits_for_all_dependencies_and_discards_old_edges() {
+        let mut env = default_env();
+        let mut interpreter = Interpreter::new();
+        let source = "(defun a (x) (stale)) (defun a (x) (if x (b) 42))
+                      (defun b () (a false) answer) (defvar stale 10)";
+        for form in parse(source).unwrap() {
+            interpreter.eval(form, &mut env).await.unwrap();
+        }
+        assert!(!env.borrow().published("stale"));
+        for name in ["a", "b"] {
+            assert!(matches!(
+                env.borrow().get(name),
+                Some(Value::UserFunc { jit_code: None, .. })
+            ));
+        }
+        for form in parse("(defvar answer 42)").unwrap() {
+            interpreter.eval(form, &mut env).await.unwrap();
+        }
+        for name in ["a", "b"] {
+            assert!(matches!(
+                env.borrow().get(name),
+                Some(Value::UserFunc {
+                    jit_code: Some(_),
+                    ..
+                })
+            ));
+        }
+        assert_eq!(
+            interpreter
+                .eval(parse("(a true)").unwrap().remove(0), &mut env)
+                .await
+                .unwrap(),
+            Value::Integer(42)
+        );
+    }
 
     #[tokio::test]
     async fn forward_function_values_compile_after_the_definition() {
