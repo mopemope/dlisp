@@ -587,6 +587,37 @@ fn compile_preserves_transitive_module_sources_and_aliases() {
     }
 }
 
+// The test needs a filesystem that accepts non-UTF-8 names.
+#[cfg(target_os = "linux")]
+#[test]
+fn require_distinguishes_paths_with_the_same_lossy_display() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+
+    let (dir, script, _) = write_temp_script(
+        "entry",
+        "(require \"./alias.lisp\") (require \"./\u{fffd}.lisp\")",
+    );
+    let first = dir.path().join(OsStr::from_bytes(b"\xff.lisp"));
+    let second = dir.path().join("\u{fffd}.lisp");
+    fs::write(&first, "(defun base () 40)").unwrap();
+    symlink(&first, dir.path().join("alias.lisp")).unwrap();
+    let source = "(print (+ (base) 2))";
+    fs::write(&second, source).unwrap();
+
+    dlisp_cmd().arg(&script).assert().success().stdout("42\n");
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&second)
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("same file"));
+    assert_eq!(fs::read_to_string(&second).unwrap(), source);
+}
+
 #[test]
 fn compile_preserves_sources_read_during_macro_expansion() {
     for op in ["require", "load"] {
@@ -1049,6 +1080,36 @@ fn test_script_supports_relative_file_require() {
         .assert()
         .success()
         .stdout(predicate::str::contains("12"));
+}
+
+#[test]
+fn require_skips_reparsing_a_loaded_file_in_script_and_compiler() {
+    let (dir, script, output) = write_temp_script(
+        "cached",
+        r#"(require "./dep.lisp")
+           (defmacro change-source () (write-file "dep.lisp" "(") nil)
+           (change-source)
+           (require "././dep.lisp")
+           (print (answer))"#,
+    );
+    let dep = dir.path().join("dep.lisp");
+    for compile in [false, true] {
+        fs::write(&dep, "(defun answer () 42)").unwrap();
+        let mut cmd = dlisp_cmd();
+        cmd.current_dir(dir.path());
+        if compile {
+            cmd.arg("compile")
+                .arg(&script)
+                .arg("-o")
+                .arg(&output)
+                .assert()
+                .success();
+            Command::new(&output).assert().success().stdout("42\n");
+        } else {
+            cmd.arg(&script).assert().success().stdout("42\n");
+        }
+        assert_eq!(fs::read_to_string(&dep).unwrap(), "(");
+    }
 }
 
 #[test]
