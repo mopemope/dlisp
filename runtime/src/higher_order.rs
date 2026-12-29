@@ -233,11 +233,27 @@ pub unsafe extern "C" fn dlisp_reduce(
             return invalid_collection("reduce", coll);
         };
 
+        if elems.is_empty() {
+            return init;
+        }
+        let builtin_add = func.as_ref().is_some_and(|f| {
+            f.type_ == ValueType::Closure
+                && f.payload
+                    .closure_val
+                    .as_ref()
+                    .is_some_and(crate::builtin_values::is_builtin_add)
+        });
         let mut acc = init;
         let mut ticks = NativeLoop::default();
         for item in elems {
             native_try!(ticks.step());
-            acc = call_callback(func, &[acc, item]);
+            // First-class + folds from integer zero. Only an integer
+            // accumulator can skip that step without changing signed zero.
+            acc = if builtin_add && acc.as_ref().is_some_and(|a| a.type_ == ValueType::Int) {
+                crate::dlisp_add(acc, item)
+            } else {
+                call_callback(func, &[acc, item])
+            };
             if is_throw_sentinel(acc) {
                 return acc; // propagate; stop feeding the sentinel onward
             }

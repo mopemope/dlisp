@@ -640,3 +640,31 @@ fn distinct_respects_conditional_assignment_before_require() {
     assert_eq!(compiled.code, 0);
     assert_eq!(compiled.stdout, "(1)\n");
 }
+
+#[test]
+fn vector_search_mapping_and_reduction_match_in_jit_and_aot() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("sequences.lisp");
+    fs::write(
+        &source,
+        concat!(
+            include_str!("../../core/tests/fixtures/sequence_paths.lisp"),
+            "\n(print (probe))\n",
+            "(setq + (lambda (x y) (- x y)))\n",
+            "(print (reduce + 0 [2 4]))\n"
+        ),
+    )
+    .unwrap();
+    let expected =
+        "[nil nil [nil] [3] :hit 4 5 false 6 [4 5] (3 5) 0 6 4.5 8 :overflow :type]\n-6\n";
+    cargo_bin_cmd!("dlisp")
+        .arg("--explain-jit")
+        .arg(&source)
+        .assert()
+        .success()
+        .stdout(expected)
+        .stderr(predicates::str::contains("JIT probe: compiled\n"));
+    let compiled = run_compiled(&source, &dir, "compiled-sequences.lisp");
+    assert_eq!(compiled.code, 0);
+    assert_eq!(compiled.stdout, expected);
+}

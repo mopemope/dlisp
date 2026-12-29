@@ -245,6 +245,43 @@ mod tests {
     }
 
     #[test]
+    fn reduce_checks_the_actual_builtin_and_preserves_float_zero() {
+        unsafe extern "C" fn alternate(
+            _env: *mut DlispValue,
+            _args: *mut DlispValue,
+        ) -> *mut DlispValue {
+            dlisp_make_int(42)
+        }
+
+        crate::task::with_gc_registered(|| unsafe {
+            use crate::builtin_values::{dlisp_builtin_function, id, is_builtin_add};
+            let plus = dlisp_builtin_function(id("+").unwrap());
+            let entry = &*(*plus).payload.closure_val;
+            assert!(is_builtin_add(entry));
+            let other = crate::dlisp_make_compiled_closure(
+                std::ptr::null_mut(),
+                entry.func_ptr,
+                0,
+                std::ptr::null(),
+                alternate as *const _,
+                0,
+                true,
+            );
+            let xs = dlisp_make_vector(0);
+            let minus_zero = crate::dlisp_make_float(-0.0);
+            assert_eq!(crate::dlisp_reduce(plus, minus_zero, xs), minus_zero);
+            dlisp_vector_push(xs, minus_zero);
+            assert_eq!(
+                unbox_int(crate::dlisp_reduce(other, dlisp_make_int(1), xs)),
+                42
+            );
+            let result = crate::dlisp_reduce(plus, minus_zero, xs);
+            assert_eq!((*result).type_, ValueType::Float);
+            assert_eq!((*result).payload.float_val.to_bits(), 0.0f64.to_bits());
+        });
+    }
+
+    #[test]
     fn test_higher_order_supports_vectors() {
         dlisp_gc_init();
 

@@ -478,6 +478,15 @@ unsafe fn fold(mut args: Ptr, mut acc: Ptr, op: unsafe extern "C" fn(Ptr, Ptr) -
     }
 }
 
+/// Only the original rest-list adapter may bypass callback dispatch.
+pub(crate) fn is_builtin_add(closure: &ClosureData) -> bool {
+    closure.func_ptr == add as *const _
+        && closure.apply_ptr == closure.func_ptr
+        && closure.env.is_null()
+        && closure.fixed_arity == 0
+        && closure.has_rest
+}
+
 unsafe extern "C" fn add(_: Ptr, args: Ptr) -> Ptr {
     unsafe { fold(args, crate::dlisp_make_int(0), crate::dlisp_add) }
 }
