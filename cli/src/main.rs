@@ -88,6 +88,9 @@ enum Commands {
         /// Release mode (speed_and_size optimization, verifier disabled)
         #[arg(long = "release")]
         release: bool,
+        /// Ask cc to use this linker (default: system linker)
+        #[arg(long, value_parser = ["bfd", "gold", "lld", "mold"])]
+        linker: Option<String>,
     },
 }
 
@@ -172,8 +175,9 @@ async fn run() -> anyhow::Result<()> {
                 output,
                 optimize,
                 release,
+                linker,
             } => {
-                compile::compile_file(file.clone(), output, optimize, release)
+                compile::compile_file(file.clone(), output, optimize, release, linker.as_deref())
                     .await
                     .inspect_err(|error| {
                         if diagnostics::enabled() {

@@ -464,7 +464,13 @@ Compile options:
 -o, --output <OUTPUT>
 -O, --optimize
     --release
+    --linker <bfd|gold|lld|mold>
 ```
+
+By default, `dlisp compile` uses the system linker selected by `cc`.
+For example, `dlisp compile --release --linker lld app.lisp -o app`
+passes `-fuse-ld=lld` to `cc`. The driver must support the option and
+the requested linker must be installed. A failed link is reported as an error.
 
 ### Running Lisp tests
 

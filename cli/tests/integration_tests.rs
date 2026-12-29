@@ -3417,3 +3417,49 @@ fn repl_keeps_tasks_live_and_redefinitions_visible_between_submissions() {
         "{text}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn compile_only_selects_a_linker_on_request() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, script, output) = write_temp_script("linker", "(print 42)");
+    let driver = dir.path().join("cc");
+    let args = dir.path().join("args");
+    fs::write(
+        &driver,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGS_FILE\"\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+    for linker in [None, Some("lld"), Some("mold"), Some("bfd"), Some("gold")] {
+        let mut cmd = dlisp_cmd();
+        cmd.env("PATH", dir.path())
+            .env("ARGS_FILE", &args)
+            .arg("compile")
+            .arg(&script)
+            .arg("-o")
+            .arg(&output);
+        if let Some(linker) = linker {
+            cmd.args(["--linker", linker]);
+        }
+        cmd.assert()
+            .code(1)
+            .stderr(predicate::str::contains("Linking failed"));
+        let actual = fs::read_to_string(&args).unwrap();
+        assert_eq!(
+            actual
+                .lines()
+                .filter_map(|s| s.strip_prefix("-fuse-ld="))
+                .collect::<Vec<_>>(),
+            linker.into_iter().collect::<Vec<_>>()
+        );
+        assert!(!output.exists());
+    }
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .args(["--linker", "unknown"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("invalid value"));
+}
