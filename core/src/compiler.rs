@@ -16,6 +16,49 @@ use std::rc::Rc;
 
 type Input = (Value, Option<(SourceId, SyntaxSpan)>);
 
+fn can_interpret_libraries(form: &Value) -> bool {
+    // Library macros may run recursive helpers (e.g. match-rest-index).
+    // Derive their names from the bundled sources once per process.
+    static MACROS: std::sync::LazyLock<Option<std::collections::HashSet<String>>> =
+        std::sync::LazyLock::new(|| {
+            let mut names = std::collections::HashSet::new();
+            for module in dlisp_stdlib::module_names() {
+                for form in crate::parser::parse(dlisp_stdlib::get_module(module)?).ok()? {
+                    if let Value::List(xs) = form
+                        && let [Value::Symbol(op), Value::Symbol(name), ..] = xs.as_slice()
+                        && op == "defmacro"
+                    {
+                        names.insert(name.clone());
+                    }
+                }
+            }
+            Some(names)
+        });
+
+    if let Ok(Some(module)) = require::required_module_from_expr(form) {
+        return !require::is_file_module_name(&module);
+    }
+    // A threading macro can introduce a top-level declaration. Check
+    // nested syntax too, without recursing on a potentially deep input.
+    let mut pending = vec![form];
+    while let Some(expr) = pending.pop() {
+        match expr {
+            Value::Symbol(name)
+                if matches!(name.as_str(), "defmacro" | "import" | "require")
+                    || MACROS.as_ref().is_none_or(|names| names.contains(name)) =>
+            {
+                return false;
+            }
+            Value::List(xs) | Value::Vector(xs) => pending.extend(xs.iter()),
+            Value::MapLiteral(_) | Value::Map(_) => {
+                pending.extend(expr.map_entries().flat_map(|(k, v)| [k, v]))
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
 fn has_builtin_binding(name: &str) -> bool {
     dlisp_runtime::builtin_values::id(name).is_some()
         || matches!(name, "json-parse" | "json-stringify")
@@ -174,12 +217,7 @@ impl AOTCompiler {
         let mut user_main = None;
         let mut emitted = std::collections::HashSet::new();
         let mut callbacks = Vec::new();
-        let mut expanded_ast = Vec::new();
-
-        for expr in ast {
-            self.collect_expanded_expr(expr, &mut expanded_ast, CompileTimeMode::None)
-                .await?;
-        }
+        let expanded_ast = self.expand_program(ast.collect()).await?;
 
         let mut init_exprs = Vec::new();
         let mut functions = Vec::new();
@@ -463,6 +501,23 @@ impl AOTCompiler {
         Ok(())
     }
 
+    async fn expand_program(&mut self, ast: Vec<Input>) -> Result<Vec<Value>, String> {
+        // User macros can execute arbitrary recursive helpers, including
+        // library functions. Keep their JIT path and evaluation depth
+        // semantics, even when the macro is defined after a require.
+        self.env.borrow_mut().interpret_library_definitions =
+            ast.iter().any(|(form, _)| {
+                matches!(form, Value::List(xs)
+                if matches!(xs.first(), Some(Value::Symbol(op)) if op == "require"))
+            }) && ast.iter().all(|(form, _)| can_interpret_libraries(form));
+        let mut expanded = Vec::new();
+        for expr in ast {
+            self.collect_expanded_expr(expr, &mut expanded, CompileTimeMode::None)
+                .await?;
+        }
+        Ok(expanded)
+    }
+
     #[async_recursion(?Send)]
     async fn collect_required_module(
         &mut self,
@@ -618,5 +673,68 @@ impl AOTCompiler {
 impl Default for AOTCompiler {
     fn default() -> Self {
         Self::with_options(CompilerOptions::default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::parse;
+
+    #[tokio::test]
+    async fn ordinary_requires_avoid_compile_time_jit() {
+        for module in ["core", "clojure"] {
+            let mut compiler = AOTCompiler::new();
+            compiler.env.borrow_mut().compilation_sources = Some(Default::default());
+            let source = format!(r#"(require "{module}") (print (inc 41))"#);
+            let ast = parse(&source).unwrap().into_iter().map(unlocated).collect();
+            let expanded = compiler.expand_program(ast).await.unwrap();
+            assert_eq!(expanded.last(), parse("(print (inc 41))").unwrap().last());
+            assert!(matches!(
+                compiler.env.borrow().get("inc"),
+                Some(Value::UserFunc { jit_code: None, .. })
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn library_macros_keep_recursive_helpers_compiled() {
+        let mut map = imbl::HashMap::new();
+        map.insert(
+            Value::Integer(1),
+            parse("(match x (_ 42))").unwrap().remove(0),
+        );
+        assert!(!can_interpret_libraries(&Value::Map(map)));
+        let mut compiler = AOTCompiler::new();
+        compiler.env.borrow_mut().compilation_sources = Some(Default::default());
+        let source = format!(
+            r#"(require "core") (match (range 150) ([{}] 42) (_ 0))"#,
+            "_ ".repeat(150)
+        );
+        let ast = parse(&source).unwrap().into_iter().map(unlocated).collect();
+        compiler.expand_program(ast).await.unwrap();
+        assert!(matches!(
+            compiler.env.borrow().get("match-rest-index"),
+            Some(Value::UserFunc {
+                jit_code: Some(_),
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn user_macros_retain_compiled_recursive_helpers() {
+        for source in [
+            "(defmacro answer () (defun down (n) (if (= n 0) 42 (down (- n 1)))) (down 200))",
+            r#"(require "core") (-> answer (defmacro () (get-in (assoc-in {} (range 100) 42) (range 100))))"#,
+            r#"(require "core") (defmacro answer () (get-in (assoc-in {} (range 100) 42) (range 100)))"#,
+        ] {
+            let mut compiler = AOTCompiler::new();
+            compiler.env.borrow_mut().compilation_sources = Some(Default::default());
+            let source = format!("{source} (answer)");
+            let ast = parse(&source).unwrap().into_iter().map(unlocated).collect();
+            let expanded = compiler.expand_program(ast).await.unwrap();
+            assert_eq!(expanded.last(), Some(&Value::Integer(42)));
+        }
     }
 }

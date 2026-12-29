@@ -803,6 +803,19 @@ pub(crate) fn defun_with_explanation(
     }
     let body = args[2..].to_vec();
 
+    // The AOT compiler emits its own code for these library functions.
+    if env.borrow().interpret_library_definitions {
+        let function = Value::UserFunc {
+            args: arg_names,
+            rest_param,
+            body,
+            jit_code: None,
+            env: Some(env.clone()),
+        };
+        env.borrow_mut().set(func_name.clone(), function);
+        return Ok(Some(Value::Symbol(func_name)));
+    }
+
     // On first redefinition, preserve the original entry and its ABI.
     // Future callers (including recursion) can load the new target from
     // the slot, while direct callers compiled earlier recheck their links.
