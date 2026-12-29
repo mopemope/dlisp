@@ -234,21 +234,16 @@ async fn run() -> anyhow::Result<()> {
                                 report();
                             }
                         };
-                        for val in vals {
-                            if let Err(e) = interpreter.eval_located(val, &mut env).await {
-                                diagnostics::runtime(
-                                    &file,
-                                    &e,
-                                    interpreter.last_error.as_ref(),
-                                    "eval",
-                                );
-                                eprintln!(
-                                    "{}",
-                                    e.diagnostic("Error", interpreter.last_error.as_ref())
-                                );
-                                explain();
-                                dlisp_runtime::sys::exit_failure();
-                            }
+                        if let Err(e) = interpreter.eval_script(vals, &mut env).await {
+                            diagnostics::runtime(
+                                &file,
+                                &e,
+                                interpreter.last_error.as_ref(),
+                                "eval",
+                            );
+                            eprintln!("{}", e.diagnostic("Error", interpreter.last_error.as_ref()));
+                            explain();
+                            dlisp_runtime::sys::exit_failure();
                         }
 
                         if let Err(e) = interpreter.run_main(&mut env).await {

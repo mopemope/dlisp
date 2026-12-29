@@ -30,12 +30,14 @@ pub trait SpecialForm {
 #[derive(Clone)]
 pub struct FormRegistry {
     map: HashMap<String, Rc<dyn SpecialForm>>,
+    pub(crate) standard_defun: bool,
 }
 
 impl FormRegistry {
     pub fn new() -> Self {
         Self {
             map: HashMap::new(),
+            standard_defun: false,
         }
     }
 
@@ -44,6 +46,10 @@ impl FormRegistry {
     where
         F: SpecialForm + 'static,
     {
+        if name == "defun" {
+            self.standard_defun =
+                std::any::TypeId::of::<F>() == std::any::TypeId::of::<DefunForm>();
+        }
         self.map.insert(name.to_string(), Rc::new(form));
     }
 
@@ -82,6 +88,7 @@ impl SpecialForm for DefunForm {
         // defun is synchronous, so we execute it immediately and return the result
         let res = crate::forms::defun::defun_with_explanation(
             &mut interpreter.jit,
+            interpreter.script_batch.as_mut(),
             interpreter
                 .local_session
                 .jit_explanation

@@ -45,6 +45,7 @@ pub(crate) struct LocalSession {
 /// applied as a function (builtin `NativeFunc` or closure).
 pub struct Interpreter {
     pub jit: JIT,
+    pub(crate) script_batch: Option<Vec<crate::ast::FuncDef>>,
     pub(crate) relinks: std::collections::HashMap<(bool, Value), crate::jit::Factory>,
     pub(crate) factories: std::collections::HashMap<Value, (String, usize)>,
     pub forms: FormRegistry,
@@ -101,6 +102,7 @@ impl Interpreter {
                 local_session.script_io.clone(),
                 local_session.closure_returns.clone(),
             ),
+            script_batch: None,
             relinks: Default::default(),
             factories: Default::default(),
             forms: standard_registry(),
@@ -201,6 +203,50 @@ impl Interpreter {
             .jit
             .loading_library(matches!(name, "core" | "clojure"));
         frame.interpreter.eval_module(forms, env).await
+    }
+
+    /// Evaluate a complete script. Only adjacent, independent definitions
+    /// may share finalization. REPL inputs still use eval_located directly.
+    pub async fn eval_script(
+        &mut self,
+        forms: Vec<LocatedForm>,
+        env: &mut Rc<RefCell<Environment>>,
+    ) -> Result<Value, EvalFailure> {
+        let mut result = Value::Nil;
+        for form in forms {
+            if self.forms.standard_defun && self.jit.can_batch_leaf(&form.value, &env.borrow()) {
+                self.script_batch.get_or_insert_with(Vec::new);
+            } else {
+                self.finish_script_batch(env);
+            }
+            // Keep regular expansion, validation, source spans and errors.
+            match self.eval_located(form, env).await {
+                Ok(value) => result = value,
+                Err(error) => {
+                    self.finish_script_batch(env);
+                    return Err(error);
+                }
+            }
+        }
+        self.finish_script_batch(env);
+        Ok(result)
+    }
+
+    fn finish_script_batch(&mut self, env: &mut Rc<RefCell<Environment>>) {
+        if let Some(defs) = self.script_batch.take()
+            && !defs.is_empty()
+        {
+            crate::forms::defun::compile_group(
+                &mut self.jit,
+                self.local_session
+                    .jit_explanation
+                    .get()
+                    .map(|e| (e, &self.forms)),
+                env,
+                defs,
+                false,
+            );
+        }
     }
 
     pub(crate) async fn eval_module(
@@ -845,4 +891,77 @@ pub fn default_env() -> Rc<RefCell<Environment>> {
 /// Fresh interpreter with the standard special form registry.
 pub fn default_interpreter() -> Interpreter {
     Interpreter::new()
+}
+
+#[cfg(test)]
+mod script_tests {
+    use super::*;
+    use crate::parser::parse_with_source;
+
+    #[tokio::test]
+    async fn a_conflicting_definition_does_not_disable_neighboring_functions() {
+        for conflict in ["printf", "printf_fmt"] {
+            let mut interpreter = Interpreter::new();
+            let mut env = default_env();
+            let source = format!(
+                "(defun a () 1) (defun {conflict} () 2)
+                (defun c () 3) (defun f () (a)) (+ (a) ({conflict}) (c) (f))"
+            );
+            let forms = parse_with_source("conflict", &source).unwrap();
+            assert_eq!(
+                interpreter.eval_script(forms, &mut env).await.unwrap(),
+                Value::Integer(7)
+            );
+            for name in ["a", "c", "f"] {
+                let Some(Value::UserFunc { jit_code, .. }) = env.borrow().get(name) else {
+                    panic!("{name}")
+                };
+                assert!(
+                    jit_code.is_some(),
+                    "{conflict} prevented {name} from compiling"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn adjacent_leaf_definitions_share_finalization_and_preserve_observation() {
+        let mut interpreter = Interpreter::new();
+        let mut env = default_env();
+        let forms = parse_with_source(
+            "batch",
+            "
+            (defun a () 42) (defun b (x) x) (defun c (x) (+ x 1))
+            (defvar saved a)
+            (defun a () 9)
+            (defun f () (later))
+            (defun later () 11)
+            (defmacro old () (saved))
+            (defun d () (old))
+            (defun e () 8)
+            (+ (d) (a) (f) (b (c 0)) (e))",
+        )
+        .unwrap();
+        let result = interpreter.eval_script(forms, &mut env).await.unwrap();
+        assert_eq!(result, Value::Integer(71));
+        for name in ["a", "b", "c", "f", "later", "d", "e"] {
+            let Some(Value::UserFunc { jit_code, .. }) = env.borrow().get(name) else {
+                panic!("{name}")
+            };
+            assert!(jit_code.is_some(), "{name} should compile");
+            assert!(
+                env.borrow().function_source(name).is_some(),
+                "{name} lost its body location"
+            );
+        }
+        let mut interpreter = Interpreter::new();
+        let mut env = default_env();
+        let forms = parse_with_source(
+            "batch",
+            "(defun a () 42) (defun b (x) x) (defun c (x) (+ x 1))",
+        )
+        .unwrap();
+        interpreter.eval_script(forms, &mut env).await.unwrap();
+        assert_eq!(interpreter.jit.finalizations, 1);
+    }
 }

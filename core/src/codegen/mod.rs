@@ -254,7 +254,7 @@ pub const COMPILED_BUILTINS: &[&str] = &[
 
 /// Keep user definitions distinct from runtime imports. Dots cannot occur
 /// in a source identifier. Keep the original name for Lisp-level lookups.
-fn function_symbol(name: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn function_symbol(name: &str) -> std::borrow::Cow<'_, str> {
     if name == "main" || name.starts_with("dlisp_") {
         format!("dlisp.user.{name}").into()
     } else {
@@ -320,7 +320,7 @@ impl CodeGen {
         args: &[String],
         body: &[Value],
     ) -> Result<cranelift_module::FuncId, String> {
-        self.module_compile_func(module, name, args, None, body)
+        self.module_compile_func(module, None, name, args, None, body)
             .map(|(id, _)| id)
     }
 
@@ -332,7 +332,7 @@ impl CodeGen {
         rest_param: Option<String>,
         body: &[Value],
     ) -> Result<cranelift_module::FuncId, String> {
-        self.module_compile_func(module, name, args, rest_param, body)
+        self.module_compile_func(module, None, name, args, rest_param, body)
             .map(|(id, _)| id)
     }
 
@@ -392,6 +392,7 @@ impl CodeGen {
     pub(crate) fn module_compile_func<M: Module>(
         &mut self,
         module: &mut M,
+        cache: Option<&mut Option<builtins::BuiltinDefinitions>>,
         name: &str,
         args: &[String],
         rest_param: Option<String>,
@@ -414,7 +415,12 @@ impl CodeGen {
         }
         self.data_ctx.clear();
 
-        let builtin_defs = builtins::declare_builtins(module)?;
+        // FuncIds are module-local. Only the owning JIT may retain them.
+        let builtin_defs = match cache {
+            Some(Some(defs)) => *defs,
+            Some(slot) => *slot.insert(builtins::declare_builtins(module)?),
+            None => builtins::declare_builtins(module)?,
+        };
 
         // Function Signature: (env, args...)
         self.ctx.func.signature.params.push(AbiParam::new(int)); // env
