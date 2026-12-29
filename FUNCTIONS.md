@@ -159,7 +159,7 @@ channel は FIFO で、容量を省略すると無制限。満杯のとき send 
 
 `(require "core")` で同梱標準ライブラリを一度だけ読み込む。
 
-`(require "./lib/foo.lisp")` のように file module も一度だけ読み込める。評価器で読み込みを中断した場合は再試行できる。相対 path は呼び出し元ファイルのディレクトリ、REPL では current working directory を基準に解決する。
+`(require "./lib/foo.lisp")` は正規化後のパスが同じファイルを一度だけ読み込む。読み込みに失敗した場合や中断した場合は再試行できる。相対 path は呼び出し元ファイルのディレクトリ、REPL では current working directory を基準に解決する。
 
 `(require "db")` で [SQLite と永続キュー](spec.md#sqlite-と永続キュー) を読み込む。
 

@@ -149,6 +149,13 @@ pub unsafe extern "C" fn dlisp_reverse(val: *mut DlispValue) -> *mut DlispValue 
         }
         let result = match (*val).type_ {
             ValueType::List => {
+                // A singleton group is already in order. Share the immutable
+                // list, but leave malformed tails to normal sequence handling.
+                if let Some((_, tail)) = list_cell(val)
+                    && tail.as_ref().is_some_and(|v| v.type_ == ValueType::Nil)
+                {
+                    return val;
+                }
                 let mut elems = native_try!(collect_sequence(val)).unwrap_or_default();
                 elems.reverse();
                 build_list(&elems)

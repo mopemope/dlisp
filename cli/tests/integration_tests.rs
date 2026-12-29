@@ -26,6 +26,25 @@ fn write_temp_script(name: &str, content: &str) -> (TempDir, PathBuf, PathBuf) {
 }
 
 #[test]
+fn file_logging_is_quiet_by_default_and_respects_rust_log() {
+    let (dir, script, _) = write_temp_script("logging", "(defun main () (print 42))");
+    let log = dir.path().join("dlisp/debug.log");
+    for filter in [None, Some("debug")] {
+        let mut command = dlisp_cmd();
+        command
+            .env("XDG_STATE_HOME", dir.path())
+            .env_remove("RUST_LOG");
+        if let Some(value) = filter {
+            command.env("RUST_LOG", value);
+        }
+        command.arg(&script).assert().success().stdout("42\n");
+        let text = fs::read_to_string(&log).unwrap();
+        assert_eq!(text.contains("DEBUG"), filter.is_some());
+        assert_eq!(text.contains("INFO"), filter.is_some());
+    }
+}
+
+#[test]
 fn test_hello_lisp() {
     let mut cmd = dlisp_cmd();
     let path = get_example_path("hello.lisp");
@@ -568,6 +587,37 @@ fn compile_preserves_transitive_module_sources_and_aliases() {
     }
 }
 
+// The test needs a filesystem that accepts non-UTF-8 names.
+#[cfg(target_os = "linux")]
+#[test]
+fn require_distinguishes_paths_with_the_same_lossy_display() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+
+    let (dir, script, _) = write_temp_script(
+        "entry",
+        "(require \"./alias.lisp\") (require \"./\u{fffd}.lisp\")",
+    );
+    let first = dir.path().join(OsStr::from_bytes(b"\xff.lisp"));
+    let second = dir.path().join("\u{fffd}.lisp");
+    fs::write(&first, "(defun base () 40)").unwrap();
+    symlink(&first, dir.path().join("alias.lisp")).unwrap();
+    let source = "(print (+ (base) 2))";
+    fs::write(&second, source).unwrap();
+
+    dlisp_cmd().arg(&script).assert().success().stdout("42\n");
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&second)
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("same file"));
+    assert_eq!(fs::read_to_string(&second).unwrap(), source);
+}
+
 #[test]
 fn compile_preserves_sources_read_during_macro_expansion() {
     for op in ["require", "load"] {
@@ -1033,6 +1083,36 @@ fn test_script_supports_relative_file_require() {
 }
 
 #[test]
+fn require_skips_reparsing_a_loaded_file_in_script_and_compiler() {
+    let (dir, script, output) = write_temp_script(
+        "cached",
+        r#"(require "./dep.lisp")
+           (defmacro change-source () (write-file "dep.lisp" "(") nil)
+           (change-source)
+           (require "././dep.lisp")
+           (print (answer))"#,
+    );
+    let dep = dir.path().join("dep.lisp");
+    for compile in [false, true] {
+        fs::write(&dep, "(defun answer () 42)").unwrap();
+        let mut cmd = dlisp_cmd();
+        cmd.current_dir(dir.path());
+        if compile {
+            cmd.arg("compile")
+                .arg(&script)
+                .arg("-o")
+                .arg(&output)
+                .assert()
+                .success();
+            Command::new(&output).assert().success().stdout("42\n");
+        } else {
+            cmd.arg(&script).assert().success().stdout("42\n");
+        }
+        assert_eq!(fs::read_to_string(&dep).unwrap(), "(");
+    }
+}
+
+#[test]
 fn test_compile_supports_require_core() {
     let (_dir, script, output) = write_temp_script(
         "require_core_compiled",
@@ -1041,7 +1121,8 @@ fn test_compile_supports_require_core() {
 
 (defun main ()
   (print (inc 4))
-  (print (when-let (x 6) (inc x))))
+  (print (when-let (x 6) (inc x)))
+  (print (get (group-by (lambda (x) (% x 2)) [5 2 3 4 1]) 1)))
 "#,
     );
 
@@ -1057,8 +1138,7 @@ fn test_compile_supports_require_core() {
     Command::new(&output)
         .assert()
         .success()
-        .stdout(predicate::str::contains("5"))
-        .stdout(predicate::str::contains("7"));
+        .stdout("5\n7\n(5 3 1)\n");
 }
 
 #[test]

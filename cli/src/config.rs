@@ -42,14 +42,18 @@ fn open_log_appender(log_dir: &Path) -> Option<RollingFileAppender> {
         .ok()
 }
 
+fn log_filter(directives: Option<&str>) -> EnvFilter {
+    directives
+        .and_then(|value| EnvFilter::try_new(value).ok())
+        .unwrap_or_else(|| EnvFilter::new("warn"))
+}
+
 /// Initializes file logging; returns `None` when logging is unavailable.
 fn setup_logging_in(log_dir: PathBuf) -> Option<WorkerGuard> {
     let file_appender = open_log_appender(&log_dir)?;
     let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
 
-    let filter = EnvFilter::try_from_default_env()
-        .or_else(|_| EnvFilter::try_new("debug"))
-        .unwrap();
+    let filter = log_filter(std::env::var(EnvFilter::DEFAULT_ENV).ok().as_deref());
 
     tracing_subscriber::registry()
         .with(filter)
@@ -66,6 +70,17 @@ fn setup_logging_in(log_dir: PathBuf) -> Option<WorkerGuard> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_log_filter_includes_warnings() {
+        use tracing_subscriber::filter::LevelFilter;
+        for directives in [None, Some("dlisp=invalid-level")] {
+            assert_eq!(
+                log_filter(directives).max_level_hint(),
+                Some(LevelFilter::WARN)
+            );
+        }
+    }
 
     /// Documents WHY `open_log_appender` uses the Result-returning builder:
     /// the legacy `rolling::never()` appender panics on an unopenable log

@@ -130,14 +130,20 @@ pub fn resolve_source_path(path: &str, env: &Environment) -> PathBuf {
 }
 
 pub fn file_module_key(path: &Path) -> String {
-    format!("file:{}", path.display())
+    // A symlink may resolve to a non-UTF-8 path. Lossy display would alias
+    // distinct inputs and omit one from the compiler's overwrite checks.
+    match path.to_str() {
+        Some(name) => format!("file:{name}"),
+        None => format!("file-bytes:{:x?}", path.as_os_str().as_encoded_bytes()),
+    }
 }
 
 pub fn file_module_forms(
     module: &str,
     env: &Environment,
 ) -> Result<(PathBuf, String, Vec<Value>), String> {
-    let (path, key, forms) = located_file_module_forms(module, env)?;
+    let (path, key) = resolve_file_module(module, env)?;
+    let forms = read_file_module(&path, env)?;
     Ok((
         path,
         key,
@@ -145,10 +151,11 @@ pub fn file_module_forms(
     ))
 }
 
-pub(crate) fn located_file_module_forms(
+// Resolve aliases before consulting the cache, but only read and parse on a miss.
+pub(crate) fn resolve_file_module(
     module: &str,
     env: &Environment,
-) -> Result<(PathBuf, String, Vec<LocatedForm>), String> {
+) -> Result<(PathBuf, String), String> {
     let resolved = resolve_source_path(module, env);
     let canonical = fs::canonicalize(&resolved).map_err(|e| {
         format!(
@@ -157,18 +164,24 @@ pub(crate) fn located_file_module_forms(
             e
         )
     })?;
-    let content = fs::read_to_string(&canonical).map_err(|e| {
+    let key = file_module_key(&canonical);
+    Ok((canonical, key))
+}
+
+pub(crate) fn read_file_module(
+    canonical: &Path,
+    env: &Environment,
+) -> Result<Vec<LocatedForm>, String> {
+    let content = fs::read_to_string(canonical).map_err(|e| {
         format!(
             "Failed to read required file '{}': {}",
             canonical.display(),
             e
         )
     })?;
-    env.record_source(&canonical);
-    let forms = parse_located_with_diagnostics(canonical.display(), &content)
-        .map_err(|diagnostic| format!("Parse error in required file\n{diagnostic}"))?;
-    let key = file_module_key(&canonical);
-    Ok((canonical, key, forms))
+    env.record_source(canonical);
+    parse_located_with_diagnostics(canonical.display(), &content)
+        .map_err(|diagnostic| format!("Parse error in required file\n{diagnostic}"))
 }
 
 pub fn literal_module_name(args: &[Value]) -> Result<String, String> {
@@ -210,15 +223,12 @@ pub async fn require_form(
     };
 
     if is_file_module_name(&module) {
-        let (canonical, key, forms) = {
-            let borrowed = env.borrow();
-            located_file_module_forms(&module, &borrowed)?
-        };
-
+        let (canonical, key) = resolve_file_module(&module, &env.borrow())?;
         if env.borrow().has_loaded_module(&key) {
             return Ok(Some(Value::String(module)));
         }
 
+        let forms = read_file_module(&canonical, &env.borrow())?;
         let loading = LoadingFile {
             files: env.borrow().loading_files.clone(),
             key,

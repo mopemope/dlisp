@@ -703,6 +703,28 @@ async fn test_map_vals_basic() {
 }
 
 #[tokio::test]
+async fn map_vals_keeps_shared_input_intact_on_success_and_throw() {
+    let (mut i, mut e) = setup();
+    let result = eval_str(
+        r#"(let* ((m {:a 1 :b 2 :c 3})
+                  (alias m)
+                  (updated (map-vals (lambda (x) (+ x (get m :a))) m))
+                  (calls 0)
+                  (failed (try (map-vals (lambda (x)
+                                           (setq calls (+ calls 1))
+                                           (if (= calls 2) (throw :stop) 0))
+                                         m)
+                               (catch ex (error-value ex)))))
+             [(get alias :a) (get m :b) (get m :c)
+              (get updated :a) (get updated :b) (get updated :c) failed calls])"#,
+        &mut i,
+        &mut e,
+    )
+    .await;
+    assert_eq!(result, parse("[1 2 3 2 3 4 :stop 2]").unwrap().remove(0));
+}
+
+#[tokio::test]
 async fn test_map_vals_nil() {
     let (mut i, mut e) = setup();
     let res = eval_str("(map-vals (lambda (x) x) nil)", &mut i, &mut e).await;

@@ -377,15 +377,12 @@ impl AOTCompiler {
         expanded_ast: &mut Vec<Value>,
     ) -> Result<(), String> {
         if require::is_file_module_name(module) {
-            let (canonical, key, forms) = {
-                let borrowed = self.env.borrow();
-                require::located_file_module_forms(module, &borrowed)?
-            };
-
+            let (canonical, key) = require::resolve_file_module(module, &self.env.borrow())?;
             if self.env.borrow().has_loaded_module(&key) {
                 return Ok(());
             }
 
+            let forms = require::read_file_module(&canonical, &self.env.borrow())?;
             self.env.borrow_mut().mark_loaded_module(&key);
             if let Some(parent) = canonical.parent() {
                 self.env

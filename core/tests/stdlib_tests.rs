@@ -130,19 +130,41 @@ stdlib_test!(test_frequencies, async {
     );
 });
 
-stdlib_test!(test_group_by, async {
-    let (mut i, mut e) = setup();
-    // Even/odd partition sizes avoid printing map key order.
-    assert_eq!(
-        eval_str(
-            "(map count (list (get (group-by (lambda (x) (% x 2)) '(1 2 3 4 5 6)) 0) \
-                              (get (group-by (lambda (x) (% x 2)) '(1 2 3 4 5 6)) 1)))",
-            &mut i,
-            &mut e
-        )
-        .await,
-        list_of(&[3, 3])
-    );
+stdlib_test!(group_by_preserves_order_and_calls_once_per_item, async {
+    let source = r#"
+      (defun grouped ()
+        (let* ((seen [])
+               (groups (group-by (lambda (x)
+                                   (setq seen (conj seen x))
+                                   (if (= (% x 2) 0) nil :odd))
+                                 [5 2 3 4 1 3])))
+          [(get groups :odd) (get groups nil) seen
+           (get (group-by (lambda (x) :all) '(nil false 0)) :all)
+           (get (group-by identity [2 1 3]) 1)
+           (count (group-by (lambda (x) (throw :unexpected)) nil))
+           (try (group-by (lambda (x) (throw x)) [7 8])
+                (catch e (error-value e)))]))"#;
+    let expected = parse("[(5 3 1 3) (2 4) [5 2 3 4 1 3] (nil false 0) (1) 0 7]")
+        .unwrap()
+        .remove(0);
+    for compiled in [false, true] {
+        let (mut i, mut e) = setup();
+        eval_str(source, &mut i, &mut e).await;
+        for name in ["group-by", "grouped"] {
+            let mut f = e.borrow().get(name).unwrap();
+            let Value::UserFunc { jit_code, body, .. } = &mut f else {
+                panic!("{name} must be a function");
+            };
+            assert!(jit_code.is_some(), "{name} must compile");
+            if compiled {
+                body.clear();
+            } else {
+                *jit_code = None;
+            }
+            e.borrow_mut().set(name.into(), f);
+        }
+        assert_eq!(eval_str("(grouped)", &mut i, &mut e).await, expected);
+    }
 });
 
 stdlib_test!(test_merge_with, async {
