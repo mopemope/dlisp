@@ -32,7 +32,8 @@ pub fn compile_lambda<M: Module>(
         // it distinct from a captured local for conditional defvar checks.
         !ctx.resolves_to_global(name)
             && (ctx.is_variable_bound(name)
-                || (!crate::codegen::COMPILED_BUILTINS.contains(&name.as_str())
+                || ((ctx.jit || ctx.global_functions.contains_key(name))
+                    && !crate::codegen::COMPILED_BUILTINS.contains(&name.as_str())
                     && dlisp_runtime::builtin_values::id(name).is_none()))
     });
 

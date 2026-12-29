@@ -492,6 +492,12 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             if let Some(value) = self.builtin_function(name) {
                 return Ok(value);
             }
+            if !self.jit {
+                return crate::codegen::forms::try_catch::throw_message(
+                    self,
+                    &format!("Undefined symbol: {name}"),
+                );
+            }
             let mut sig = self.module.make_signature();
             sig.params.push(AbiParam::new(self.ptr_type));
             sig.returns.push(AbiParam::new(self.ptr_type));
@@ -646,6 +652,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 "let*" => crate::codegen::forms::let_expr::compile_let(self, list, true),
                 "setq" => self.compile_setq(list),
                 "defvar" => self.compile_defvar(list),
+                "defun" if !self.jit => Err("AOT supports defun only at top level".into()),
                 "if" => crate::codegen::forms::if_expr::compile_if(self, list),
                 "eval" if self.jit || self.callback_eval => self.compile_callback_eval(&list[1..]),
                 "eval" => Err("AOT supports eval only in callbacks".into()),
@@ -917,8 +924,21 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         let mut args = vec![self.builder.ins().iconst(self.ptr_type, 0)];
 
         let (sig, linkage) = if let Some(meta) = self.global_functions.get(op) {
+            let supplied = list.len() - 1;
+            if supplied < meta.fixed_args.len()
+                || (meta.rest_param.is_none() && supplied != meta.fixed_args.len())
+            {
+                // Use the normal closure ABI so argument effects and throws
+                // happen once, before the runtime arity check.
+                return self.compile_indirect_call(op, list);
+            }
             args.extend(self.compile_call_args(&list[1..], meta)?);
             (meta.signature.clone(), Linkage::Export)
+        } else if !self.jit {
+            return crate::codegen::forms::try_catch::throw_message(
+                self,
+                &format!("Undefined symbol: {op}"),
+            );
         } else {
             for arg in &list[1..] {
                 args.push(self.compile_expr(arg)?);
@@ -948,15 +968,24 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             && let Some(Value::Symbol(op)) = list.first()
         {
             return match op.as_str() {
-                "defun" if let Some(Value::Symbol(name)) = list.get(1) => {
-                    let compiled_name = if name == "main" {
-                        "dlisp_user_main"
-                    } else {
-                        name
-                    };
+                "defun"
+                    if let [_, Value::Symbol(name), Value::Symbol(compiled_name)] =
+                        list.as_slice() =>
+                {
                     let function = self.resolve_global_function(compiled_name)?;
                     self.assign_symbol(name, function)?;
                     Ok(function)
+                }
+                // Retain the CLI's compile-time diagnostic for an unknown
+                // top-level call. Nested expressions can be skipped or caught.
+                op if !self.is_variable_bound(op)
+                    && !self.global_functions.contains_key(op)
+                    && !crate::forms::defun::is_codegen_special_form(op)
+                    && !crate::forms::defun::is_interpreter_only_special_form(op)
+                    && !crate::codegen::COMPILED_BUILTINS.contains(&op)
+                    && dlisp_runtime::builtin_values::id(op).is_none() =>
+                {
+                    Err(format!("Undefined symbol: {op}"))
                 }
                 _ => self.compile_expr(expr),
             };
@@ -969,22 +998,6 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         args: &[Value],
         meta: &crate::codegen::FunctionMetadata,
     ) -> Result<Vec<IrValue>, String> {
-        if meta.rest_param.is_none() && args.len() != meta.fixed_args.len() {
-            return Err(format!(
-                "Function expects {} arguments, got {}",
-                meta.fixed_args.len(),
-                args.len()
-            ));
-        }
-
-        if meta.rest_param.is_some() && args.len() < meta.fixed_args.len() {
-            return Err(format!(
-                "Function expects at least {} arguments, got {}",
-                meta.fixed_args.len(),
-                args.len()
-            ));
-        }
-
         let mut compiled =
             Vec::with_capacity(meta.fixed_args.len() + usize::from(meta.rest_param.is_some()));
         for arg in &args[..meta.fixed_args.len()] {
@@ -1094,6 +1107,12 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 }
             };
             let val = self.compile_expr(&args[i + 1])?;
+            if !self.jit && !self.is_variable_bound(symbol) {
+                return crate::codegen::forms::try_catch::throw_message(
+                    self,
+                    &format!("Undefined variable '{symbol}'"),
+                );
+            }
             if self.conditional_globals.contains(symbol) && self.resolves_to_global(symbol) {
                 // Preserve the assignment diagnostic even for a skipped defvar.
                 let (slot, _) = self.capture_variable(symbol)?;

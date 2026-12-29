@@ -109,6 +109,148 @@ fn main_receives_an_empty_rest_list_even_with_script_arguments() {
         .stderr("");
 }
 
+fn assert_aot_entry(source: &str, expected: &str) {
+    let (_dir, script, output) = write_temp_script("entry", source);
+    dlisp_cmd()
+        .arg(&script)
+        .assert()
+        .success()
+        .stdout(expected.to_owned());
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+    Command::new(output)
+        .assert()
+        .success()
+        .stdout(expected.to_owned());
+}
+
+#[test]
+fn aot_entry_preserves_main_as_a_lisp_binding() {
+    for (source, expected) in [
+        ("(defun dlisp_user_main () 42) (defun main () (print (dlisp_user_main))) (defvar saved main) (saved) (main)", "42\n42\n42\n"),
+        ("(defvar main (lambda () (print 17)))", "17\n"),
+        ("(defun double (x) (+ x x))", ""),
+        ("(when false (defvar main (lambda () (print :bad))))", ""),
+        ("(defun main () (print 1)) (defvar old main) (defun main () (print 2)) (old)", "1\n2\n"),
+    ] {
+        assert_aot_entry(source, expected);
+    }
+}
+
+#[test]
+fn aot_entry_keeps_saved_functions_across_arity_changes() {
+    assert_aot_entry(
+        "(defun f () 1) (defvar old f) (defun g () (f 5))
+         (defun f (n) (+ n 1)) (defvar second f)
+         (print (old) (g) (second 6))
+         (defun f (&rest xs) (count xs)) (print (f 1 2 3) (second 8) (old))",
+        "1 6 7\n3 9 1\n",
+    );
+}
+
+#[test]
+fn aot_entry_respects_conditional_function_assignment() {
+    assert_aot_entry(
+        "(defun f () 1) (if false (setq f (lambda () 9)) nil)
+         (print (f)) (when true (setq f (lambda () 2))) (print (f))",
+        "1\n2\n",
+    );
+}
+
+#[test]
+fn aot_entry_tracks_function_assignments_inside_nested_forms() {
+    assert_aot_entry(
+        "(defun f () 1)
+         (defun change () (if true (setq f (lambda () 9)) nil))
+         (change) (print (f))
+         (defun g () 2)
+         (try (setq g (lambda () 3)) (catch e nil)) (print (g))
+         (defun h () 4)
+         (cond (true (setq h (lambda () 5)))) (print (h))
+         (let ((h 1)) (setq h 7) (print h)) (print (h))",
+        "9\n3\n5\n7\n5\n",
+    );
+}
+
+#[test]
+fn aot_entry_initializes_builtins_before_conditional_writes() {
+    assert_aot_entry(
+        "(print (+ 1 2) (abs -2))
+         (try (setq + (lambda (x y) 99)) (catch e (print (error-value e))))
+         (when true (setq abs (lambda (x) 10)))
+         (print (+ 1 2) (abs -2))",
+        "3 2\n99 10\n",
+    );
+}
+
+#[test]
+fn aot_entry_checks_direct_arity_at_runtime_in_argument_order() {
+    assert_aot_entry(
+        "(defun f (x) x) (defun g (x &rest xs) x)
+         (defun probe ()
+           (print (try (f (print :a) (print :b)) (catch e (error-value e))))
+           (print (try (g) (catch e (error-value e))))
+           (print (try (f (throw :first) (print :bad)) (catch e (error-value e))))
+           (print (if false (f) 42))) (probe)",
+        ":a\n:b\nFunction expects 1 arguments, got 2\nFunction expects at least 1 arguments, got 0\n:first\n42\n");
+}
+
+#[test]
+fn aot_entry_resolves_unknown_names_at_the_point_of_use() {
+    assert_aot_entry(
+        "(defun probe () (absent (print :bad))) (defvar later (lambda () missing))
+         (print (try (probe) (catch e (error-value e))))
+         (print (try (later) (catch e (error-value e))))
+         (print (try (other) (catch e :caught)))
+         (print (try (setq unbound 1) (catch e (error-value e))))",
+        "Undefined symbol: absent\nUndefined symbol: missing\n:caught\nUndefined variable 'unbound'\n",
+    );
+}
+
+#[test]
+fn aot_entry_diagnoses_unsupported_nested_definitions() {
+    let (_dir, script, output) = write_temp_script(
+        "nested_defun",
+        "(print (try (defun f () 1) (f) (catch e (error-value e))))",
+    );
+    dlisp_cmd().arg(&script).assert().success().stdout("1\n");
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "AOT supports defun only at top level",
+        ));
+    assert!(!output.exists());
+}
+
+#[test]
+fn aot_entry_rejects_an_empty_defun_body() {
+    let (_dir, script, output) = write_temp_script("empty_body", "(defun f ()) (print :bad)");
+    for compile in [false, true] {
+        let mut cmd = dlisp_cmd();
+        if compile {
+            cmd.arg("compile").arg("-o").arg(&output);
+        }
+        cmd.arg(&script)
+            .assert()
+            .failure()
+            .stdout("")
+            .stderr(predicate::str::contains(
+                "defun requires at least 3 arguments",
+            ));
+        assert!(!output.exists());
+    }
+}
+
 #[test]
 fn aot_rejects_required_main_parameters() {
     for source in [

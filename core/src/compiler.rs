@@ -16,6 +16,11 @@ use std::rc::Rc;
 
 type Input = (Value, Option<(SourceId, SyntaxSpan)>);
 
+fn has_builtin_binding(name: &str) -> bool {
+    dlisp_runtime::builtin_values::id(name).is_some()
+        || matches!(name, "json-parse" | "json-stringify")
+}
+
 fn located(form: LocatedForm) -> Input {
     (form.value, Some((form.span.source_id, form.syntax)))
 }
@@ -166,7 +171,9 @@ impl AOTCompiler {
                 .push_source_dir(require::normalize_source_dir(&base_dir));
         }
 
-        let mut has_main = false;
+        let mut user_main = None;
+        let mut emitted = std::collections::HashSet::new();
+        let mut callbacks = Vec::new();
         let mut expanded_ast = Vec::new();
 
         for expr in ast {
@@ -184,7 +191,7 @@ impl AOTCompiler {
                 && s == "defun"
             {
                 // (defun name (args) body...)
-                if l.len() < 3 {
+                if l.len() < 4 {
                     return Err("defun requires at least 3 arguments".to_string());
                 }
                 let mut name = match &l[1] {
@@ -234,21 +241,27 @@ impl AOTCompiler {
                         .declare_global_variable(&mut self.module, &name)?;
                 }
 
-                // Only source expressions count as value references. A
-                // generated defun stub merely initializes a global slot.
-                if self.codegen.global_variables.contains_key(&name) {
-                    self.codegen.conditional_globals.insert(name.clone());
-                    init_exprs.push(Value::List(l[..3].to_vec().into()));
+                // Keep each definition's signature and code alive for saved
+                // function values. Calls through a redefined name use its slot.
+                let public = name.clone();
+                if !emitted.insert(public.clone()) {
+                    name = format!("dlisp.redef.{}", functions.len());
                 }
+                // Keep the publication point until all writes (including
+                // those inside later helpers) are known.
+                init_exprs.push(Value::list(vec![
+                    l[0].clone(),
+                    l[1].clone(),
+                    Value::Symbol(name.clone()),
+                ]));
                 let locals = arg_names.iter().chain(rest_param.iter()).cloned().collect();
                 if uses.record(&l[3..], locals)
-                    && !name.starts_with(crate::forms::modules::INTERNAL_PREFIX)
+                    && !public.starts_with(crate::forms::modules::INTERNAL_PREFIX)
                 {
-                    self.codegen.aot_callbacks.insert(name.clone());
+                    callbacks.push((public.clone(), name.clone()));
                 }
-                if name == "main" {
-                    name = "dlisp_user_main".to_string();
-                    has_main = true;
+                if public == "main" {
+                    user_main = Some(name.clone());
                 }
 
                 // Forward calls and function values need the callee's exact
@@ -281,11 +294,35 @@ impl AOTCompiler {
             init_exprs.push(expr);
         }
 
+        for name in uses
+            .writes
+            .iter()
+            .filter(|name| self.defined_functions.contains(*name) || has_builtin_binding(name))
+        {
+            self.codegen
+                .declare_global_variable(&mut self.module, name)?;
+        }
+        // Only functions with an observable binding need a runtime store.
+        init_exprs.retain(|expr| {
+            if let Value::List(list) = expr
+                && let [Value::Symbol(op), Value::Symbol(name), _] = list.as_slice()
+                && op == "defun"
+            {
+                if !self.codegen.global_variables.contains_key(name) {
+                    return false;
+                }
+                self.codegen.conditional_globals.insert(name.clone());
+            }
+            true
+        });
+
         // All signatures and global slots are now known, including forward
         // references. Only callbacks get the bounded runtime eval lowering.
-        self.codegen
-            .aot_callbacks
-            .retain(|name| uses.values.contains(name));
+        self.codegen.aot_callbacks.extend(
+            callbacks
+                .into_iter()
+                .filter_map(|(public, symbol)| uses.values.contains(&public).then_some(symbol)),
+        );
         self.validate_callback_eval(uses)?;
 
         for (name, arg_names, rest_param, definition) in &functions {
@@ -311,19 +348,16 @@ impl AOTCompiler {
             )?;
         }
 
-        if has_main || has_init {
-            self.codegen.compile_program_entry(
-                &mut self.module,
-                "dlisp_user_entry",
-                has_init.then_some("dlisp_user_init"),
-                has_main.then_some("dlisp_user_main"),
-            )?;
-            self.codegen.compile_entry_point(
-                &mut self.module,
-                has_main.then_some("dlisp_user_main"),
-                has_init.then_some("dlisp_user_init"),
-            )?;
-        }
+        // A file containing only definitions still needs an executable entry.
+        let init = has_init.then_some("dlisp_user_init");
+        self.codegen.compile_program_entry(
+            &mut self.module,
+            "dlisp_user_entry",
+            init,
+            user_main.as_deref(),
+        )?;
+        self.codegen
+            .compile_entry_point(&mut self.module, user_main.as_deref(), init)?;
 
         let product = self.module.finish();
         let bytes = product.emit().map_err(|e| e.to_string())?;
@@ -353,8 +387,7 @@ impl AOTCompiler {
             if name.starts_with(private)
                 || !(self.codegen.global_variables.contains_key(&name)
                     || self.codegen.global_functions.contains_key(&name)
-                    || matches!(name.as_str(), "json-parse" | "json-stringify")
-                    || dlisp_runtime::builtin_values::id(&name).is_some())
+                    || has_builtin_binding(&name))
             {
                 return Err(format!("Unknown name in callback eval: {name}"));
             }
@@ -399,11 +432,9 @@ impl AOTCompiler {
                     .declare_global_variable(&mut self.module, name)?;
             }
             ("defun", [Value::Symbol(name), ..]) => {
-                self.defined_functions.insert(name.clone());
+                let redefined = !self.defined_functions.insert(name.clone());
                 // Keep calls before a redefinition bound to the original builtin.
-                if dlisp_runtime::builtin_values::id(name).is_some()
-                    || matches!(name.as_str(), "json-parse" | "json-stringify")
-                {
+                if redefined || has_builtin_binding(name) {
                     self.codegen
                         .declare_global_variable(&mut self.module, name)?;
                 }
