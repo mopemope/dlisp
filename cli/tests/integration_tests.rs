@@ -787,6 +787,47 @@ fn reassignable_main_keeps_its_lisp_name() {
 }
 
 #[test]
+fn aot_respects_definition_order_before_arguments_and_side_effects() {
+    let (_dir, script, output) = write_temp_script(
+        "definition_order",
+        r#"
+        (defun helper () (later (print :unexpected-arg)))
+        (defvar saved (lambda () (later 8)))
+        (print (try (later (print :unexpected-arg)) (catch e (error-value e))))
+        (print (try later (catch e :missing-value)))
+        (print (try (helper) (catch e :missing-helper)))
+        (print (try (saved) (catch e :missing-closure)))
+        (defun later (x) (print :ran) (+ x 1))
+        (print (later 41) (saved))
+        (when false (defvar x 0))
+        (defun shadow (x) (defvar x (print :unexpected-init)) x)
+        (print (shadow 5))
+        (defun capture (x) ((lambda () (defvar x (print :unexpected-capture)))))
+        (capture 6)
+        (print (try x (catch e :unbound)))
+        (defun before () (only-helper))
+        (print (try (before) (catch e :early)))
+        (defun only-helper () 33)
+        (defun dlisp_global_later () 9)
+        (print (before) (dlisp_global_later))
+        (let ((x 1)) ((lambda () (defvar x (never-defined)))))
+        (let ((x 2)) ((lambda () (defvar x (eval 'never-defined)))))
+        (print :ok)
+    "#,
+    );
+    let expected = "Undefined symbol: later\n:missing-value\n:missing-helper\n:missing-closure\n:ran\n:ran\n42 9\n5\n:unbound\n:early\n33 9\n:ok\n";
+    dlisp_cmd().arg(&script).assert().success().stdout(expected);
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+    Command::new(output).assert().success().stdout(expected);
+}
+
+#[test]
 fn top_level_setq_preserves_the_existing_function_until_assignment() {
     let (_dir, script, output) = write_temp_script(
         "rebind",

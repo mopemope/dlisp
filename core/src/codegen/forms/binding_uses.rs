@@ -16,6 +16,8 @@ struct VariableUse {
 // can turn an unresolved free name into an external linker symbol.
 #[derive(Default)]
 pub(crate) struct AotUses {
+    /// Free reads, calls and writes since the last initializer.
+    pub references: HashSet<String>,
     pub values: HashSet<String>,
     pub eval_names: BTreeSet<String>,
     pub eval_writes: BTreeSet<String>,
@@ -31,7 +33,13 @@ impl AotUses {
             ..Default::default()
         };
         visit_body(body, &bound, false, &mut uses);
-        uses.direct_eval
+        let Uses {
+            variables,
+            direct_eval,
+            ..
+        } = uses;
+        self.references.extend(variables.into_keys());
+        direct_eval
     }
 }
 
@@ -41,6 +49,7 @@ struct Uses<'a> {
     quoted: bool,
     direct_eval: bool,
     variables: HashMap<String, VariableUse>,
+    outer_lexical: Option<&'a dyn Fn(&str) -> bool>,
     writes_unrestricted_global: bool,
     stores_in_registry: bool,
     streams_records: bool,
@@ -75,7 +84,18 @@ pub(crate) fn writes_free_name(body: &[Value], name: &str) -> bool {
 }
 
 pub(crate) fn symbols(body: &[Value], args: &[String]) -> Symbols {
-    let mut uses = Uses::default();
+    lambda_symbols(body, args, None)
+}
+
+pub(super) fn lambda_symbols(
+    body: &[Value],
+    args: &[String],
+    outer_lexical: Option<&dyn Fn(&str) -> bool>,
+) -> Symbols {
+    let mut uses = Uses {
+        outer_lexical,
+        ..Default::default()
+    };
     visit_body(body, &args.iter().cloned().collect(), false, &mut uses);
     // An escaped closure cannot re-check a free name after a later setq.
     uses.lambda_needs_scope |= uses.variables.values().any(|v| v.captured);
@@ -254,6 +274,17 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
             visit_body(args, bound, in_lambda, uses);
         }
         ("defvar", args) => {
+            // Capture a visible outer binding even if only defvar tests it.
+            // Its skipped initializer must not introduce any imports.
+            if let Some(Value::Symbol(name)) = args.first() {
+                if bound.contains(name) {
+                    return;
+                }
+                if uses.outer_lexical.is_some_and(|outer| outer(name)) {
+                    uses.variables.entry(name.clone()).or_default().captured |= in_lambda;
+                    return;
+                }
+            }
             if let Some(init) = args.get(1) {
                 visit_expr(init, bound, in_lambda, uses);
             }
