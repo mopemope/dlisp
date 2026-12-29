@@ -140,13 +140,14 @@ impl Guard {
         })
     }
 
-    pub(crate) fn valid(&self, f: &CompiledClosure, jit: &JIT) -> bool {
+    pub(crate) fn valid(&self, f: &CompiledClosure, jit: &JIT, retained: bool) -> bool {
         jit.live(self.owner)
+            && (!retained || jit.stable_registry_callback(self.owner))
             && self.scalar_captures(f)
-            && self
-                .scope
-                .upgrade()
-                .is_some_and(|scope| jit.binding_fallback(self.owner, &scope.borrow()).is_none())
+            && self.scope.upgrade().is_some_and(|scope| {
+                jit.check_bindings(self.owner, &scope.borrow(), retained)
+                    .is_none()
+            })
     }
 
     // Called only before entering the closure. Recover captures
@@ -315,6 +316,13 @@ impl Environment {
 }
 
 impl JIT {
+    pub(super) fn is_imported_function(&self, scope: &Environment, name: &str) -> bool {
+        !scope.has_local_binding(name)
+            && scope.with_imports(|imports| imports.published.contains(name))
+            && matches!(scope.get(name), Some(Value::UserFunc { jit_code: Some(code), .. })
+                if self.has_compiled_binding(name, code) && !self.stores_in_registry(code))
+    }
+
     // Finalization must precede address lookup. The initializer and AOT
     // paths never install evaluator metadata.
     pub(crate) fn bind_definition(
@@ -344,11 +352,14 @@ impl JIT {
             entry,
             form,
             captures,
+            lexical,
             nested,
             ..
         }) = forms.pop()
         {
-            let Some(captures) = captures else { return };
+            if !lexical {
+                return;
+            }
             forms.extend(nested);
             let entry = self.module.get_finalized_function(entry) as usize;
             guards.push((
@@ -367,7 +378,7 @@ impl JIT {
     }
 }
 
-fn scalar(v: &Value) -> bool {
+pub(super) fn scalar(v: &Value) -> bool {
     matches!(
         v,
         Value::Integer(_)
@@ -635,7 +646,10 @@ impl crate::interpreter::Interpreter {
             ..
         } = function
             && self.jit.stable_registry_callback(*code)
-            && self.jit.binding_fallback(*code, &scope.borrow()).is_none()
+            && self
+                .jit
+                .check_bindings(*code, &scope.borrow(), true)
+                .is_none()
         {
             return self.jit.wide_adapter(*code);
         }
@@ -696,7 +710,13 @@ impl crate::interpreter::Interpreter {
                 return None;
             }
         }
-        if uses.may_save_callback || uses.streams_records || body.is_empty() {
+        // A throw can escape a temporary bridge. A retained callback has
+        // no temporary captures, but still cannot create nested closures.
+        if uses.creates_closure
+            || (!persistent && uses.may_save_callback)
+            || uses.streams_records
+            || body.is_empty()
+        {
             return None;
         }
         let mut params: Vec<_> = args.iter().cloned().map(Value::Symbol).collect();
@@ -713,6 +733,11 @@ impl crate::interpreter::Interpreter {
                 // A retained callback may never capture the current value of
                 // a replaceable name. Globals use their actual JIT slots.
                 if self.jit.has_global(&name, &scope) {
+                    continue;
+                }
+                // Unlike ordinary globals, imported functions are immutable.
+                // Keep the direct edge visible to the effect checker.
+                if self.jit.is_imported_function(&scope, &name) {
                     continue;
                 }
                 if !scope.has_local_binding(&name) || !scalar(&value) {
@@ -780,8 +805,18 @@ impl crate::interpreter::Interpreter {
             let form = forms.pop()?;
             let entry = self.jit.module.get_finalized_function(form.entry) as usize;
             let mut shared = Vec::new();
-            for (index, (name, is_shared)) in form.captures?.into_iter().enumerate() {
-                if is_shared != (persistent || scope.shared_binding(&name).is_some()) {
+            if !persistent && !form.lexical {
+                return None;
+            }
+            for (index, (name, is_shared)) in form.captures.into_iter().enumerate() {
+                // Only factory parameters need mutable cells. An immutable
+                // imported function is captured directly by the lambda.
+                let needs_slot = if persistent {
+                    captures.contains(&name)
+                } else {
+                    scope.shared_binding(&name).is_some()
+                };
+                if is_shared != needs_slot {
                     return None;
                 }
                 if is_shared {
@@ -802,7 +837,10 @@ impl crate::interpreter::Interpreter {
         }
         let factory = self.relinks.get(&key)?;
         if self.jit.requires_cooperation(factory.code, &[])
-            || self.jit.binding_fallback(factory.code, &scope).is_some()
+            || self
+                .jit
+                .check_bindings(factory.code, &scope, persistent)
+                .is_some()
         {
             return None;
         }

@@ -21,6 +21,7 @@ struct Dependencies {
     writes_unrestricted_global: bool,
     stores_in_registry: bool,
     module: bool,
+    exported: bool,
     touches_globals: bool,
     // Effects propagate to callers, but bindings belong to the callee's scope.
     builtins: HashSet<&'static str>,
@@ -38,9 +39,13 @@ pub(crate) fn retains_callback(name: &str) -> bool {
 impl Dependencies {
     // Persistent callbacks do not get another evaluator preflight. They
     // must read mutable names through live slots, not direct links.
-    fn stable_callback(&self) -> bool {
+    fn stable_callback(&self, registry: &FunctionBindings) -> bool {
         self.direct_builtins.is_empty()
-            && self.functions.is_empty()
+            // A successful import permanently binds the wrapper to this
+            // exact entry. Ordinary direct links could become stale.
+            && self.functions.iter().all(|(_, code)| {
+                registry.get(code).is_some_and(|callee| callee.exported)
+            })
             && !self.stores_in_registry
             && !self.retains_in_runtime()
             && !self.streams_records
@@ -245,7 +250,12 @@ impl ScriptIoBindings {
         }
     }
 
-    pub(super) fn binding_fallback(&self, code: usize, env: &Environment) -> Option<Fallback> {
+    pub(super) fn binding_fallback(
+        &self,
+        code: usize,
+        env: &Environment,
+        retained: bool,
+    ) -> Option<Fallback> {
         let registry = self.by_address.lock();
         let used = registry.get(&code)?;
 
@@ -254,7 +264,7 @@ impl ScriptIoBindings {
         let standalone = !env.has_loaded_module("clojure");
         // A local alias or apply can use a builtin in value position to
         // retain a function read from a global, even through a helper.
-        let registry_write = used.stores_in_registry;
+        let registry_write = retained || used.stores_in_registry;
         let may_retain_global = used.retains_in_runtime() && standalone;
         let writes = used.writes_unrestricted_global && standalone;
         let mut seen = HashSet::from([code]);
@@ -301,9 +311,7 @@ impl ScriptIoBindings {
                                 ..
                             } => {
                                 let code = env
-                                    .globals
-                                    .get(name)
-                                    .and_then(super::Global::linked_code)
+                                    .linked_code(name)
                                     .or(*jit_code)
                                     .or_else(|| scope.borrow().live.anonymous_code(value));
                                 let Some(code) = code else {
@@ -317,7 +325,7 @@ impl ScriptIoBindings {
                                     || (foreign_registry
                                         && !registry
                                             .get(&code)
-                                            .is_some_and(Dependencies::stable_callback))
+                                            .is_some_and(|used| used.stable_callback(&registry)))
                                 {
                                     return Some(Fallback::ClosureStorage);
                                 }
@@ -329,7 +337,7 @@ impl ScriptIoBindings {
                                     || (foreign_registry
                                         && !registry
                                             .get(&guard.owner)
-                                            .is_some_and(Dependencies::stable_callback))
+                                            .is_some_and(|used| used.stable_callback(&registry)))
                                 {
                                     return Some(Fallback::ClosureStorage);
                                 }
@@ -528,12 +536,17 @@ impl super::JIT {
             .is_some_and(|used| used.stores_in_registry)
     }
 
+    pub(crate) fn mark_module_export(&self, code: usize) {
+        if let Some(used) = self.script_io_bindings.by_address.lock().get_mut(&code) {
+            used.exported = true;
+        }
+    }
+
     pub(crate) fn stable_registry_callback(&self, code: usize) -> bool {
-        self.script_io_bindings
-            .by_address
-            .lock()
+        let registry = self.script_io_bindings.by_address.lock();
+        registry
             .get(&code)
-            .is_some_and(Dependencies::stable_callback)
+            .is_some_and(|used| used.stable_callback(&registry))
     }
 }
 

@@ -45,7 +45,8 @@ struct Uses<'a> {
     stores_in_registry: bool,
     streams_records: bool,
     lambda_needs_scope: bool,
-    may_save_callback: bool,
+    creates_closure: bool,
+    throws: bool,
     spawns: bool,
 }
 
@@ -55,6 +56,7 @@ pub(crate) struct Symbols {
     pub streams_records: bool,
     pub lambda_needs_scope: bool,
     pub may_save_callback: bool,
+    pub creates_closure: bool,
     pub spawns: bool,
     pub writes_free_variable: bool,
     pub writes_unrestricted_global: bool,
@@ -78,7 +80,8 @@ pub(crate) fn symbols(body: &[Value], args: &[String]) -> Symbols {
         direct_eval: uses.direct_eval,
         streams_records: uses.streams_records,
         lambda_needs_scope: uses.lambda_needs_scope,
-        may_save_callback: uses.may_save_callback,
+        may_save_callback: uses.creates_closure || uses.throws,
+        creates_closure: uses.creates_closure,
         spawns: uses.spawns,
         writes_free_variable,
         writes_unrestricted_global: uses.writes_unrestricted_global,
@@ -215,7 +218,8 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
         aot.eval_calls.insert(op.clone());
     }
     uses.spawns |= op == "spawn";
-    uses.may_save_callback |= matches!(op.as_str(), "lambda" | "spawn" | "throw" | "defvar");
+    uses.creates_closure |= matches!(op.as_str(), "lambda" | "spawn" | "defvar");
+    uses.throws |= op == "throw";
     let args = analyzed_args(op, args);
     match (op.as_str(), args) {
         ("quote", _) => {}

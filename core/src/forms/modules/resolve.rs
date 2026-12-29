@@ -198,6 +198,15 @@ impl Scope<'_> {
         let [Value::Symbol(op), args @ ..] = items.as_slice() else {
             return self.body(items.iter_mut());
         };
+        // The bundled methods/defmethod macros pass the registry key as
+        // quoted data. Check its declaration without rewriting the key.
+        if op == "clojure.op.multi"
+            && let [_, Value::List(quoted), _] = args
+            && let [Value::Symbol(quote), Value::Symbol(name)] = quoted.as_slice()
+            && quote == "quote"
+        {
+            self.names.lookup(name)?;
+        }
         match op.as_str() {
             "quote" => return Ok(()),
             "backquote" if self.names.checking => return Ok(()),

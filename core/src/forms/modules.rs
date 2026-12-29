@@ -702,10 +702,16 @@ impl SpecialForm for ImportForm {
                 scope.borrow_mut().mark_loaded_module("clojure");
             }
             let mut root = env.borrow_mut();
-            root.imports.registry_writers |= public.values().any(|f| {
-                matches!(f, Value::UserFunc { jit_code: Some(code), .. }
-                    if i.jit.stores_in_registry(*code))
-            });
+            for value in public.values() {
+                if let Value::UserFunc {
+                    jit_code: Some(code),
+                    ..
+                } = value
+                {
+                    i.jit.mark_module_export(*code);
+                    root.imports.registry_writers |= i.jit.stores_in_registry(*code);
+                }
+            }
             root.imports.aliases.insert(plan.alias);
             root.imports.published.extend(public.keys().cloned());
             root.values.extend(public);

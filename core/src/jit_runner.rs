@@ -166,13 +166,7 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut Bridge<'a, '_>) -> Option<*m
         }
         Value::Compiled(f) => {
             if let Some(guard) = &f.1
-                && (!guard.valid(f, &syntax.jit.as_deref()?.jit)
-                    || (syntax.registry
-                        && !syntax
-                            .jit
-                            .as_deref()?
-                            .jit
-                            .stable_registry_callback(guard.owner)))
+                && !guard.valid(f, &syntax.jit.as_deref()?.jit, syntax.registry)
             {
                 return None;
             }

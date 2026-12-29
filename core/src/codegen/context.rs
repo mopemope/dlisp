@@ -17,7 +17,8 @@ pub struct ClosureForm {
     pub(crate) form: Vec<Value>,
     pub(crate) key: usize,
     pub(crate) entry: FuncId,
-    pub(crate) captures: Option<Vec<(String, bool)>>,
+    pub(crate) captures: Vec<(String, bool)>,
+    pub(crate) lexical: bool,
     pub(crate) nested: Vec<ClosureForm>,
 }
 

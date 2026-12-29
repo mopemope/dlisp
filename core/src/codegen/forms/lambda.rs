@@ -147,7 +147,8 @@ pub fn compile_lambda<M: Module>(
             form: list.to_vec(),
             key: key_form,
             entry: id,
-            captures: lexical.then_some(layout),
+            captures: layout,
+            lexical,
             nested,
         });
     let key_form = ctx.builder.ins().iconst(types::I64, key_form as i64);

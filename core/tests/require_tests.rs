@@ -453,7 +453,8 @@ async fn registry_slots_reject_unavailable_values_and_recover() {
         (defmulti read-value identity)
         (defun install (f) (defmethod read-value :x [x] (f)))
         (defun read-it () (read-value :x))
-        (export install read-it)"#,
+        (defun twice (x) (* 2 x))
+        (export install read-it twice)"#,
     )
     .unwrap();
     let (mut i, mut env) = setup();
@@ -488,6 +489,19 @@ async fn registry_slots_reject_unavailable_values_and_recover() {
         .await
         .unwrap(),
         Value::vector(vec![Value::Integer(66), Value::Integer(66)])
+    );
+    assert_eq!(
+        eval_str(
+            "(setq h (lambda () (m/twice 3)))
+             (defvar direct (m/read-it))
+             (m/install (lambda () (h)))
+             [direct (m/read-it)]",
+            &mut i,
+            &mut env
+        )
+        .await
+        .unwrap(),
+        Value::vector(vec![Value::Integer(6), Value::Integer(6)])
     );
     for form in ["(let ((n 3))", "(do (defvar n 3)"] {
         let src = format!(
@@ -550,7 +564,9 @@ async fn registered_eval_callbacks_use_jit_and_live_scope() {
            (defmulti act (lambda (x) :v))
            (defun install (f) (defmethod act :v [x] (f x)))
            (defun report (x) (act x))
-           (export install report)"#,
+           (defvar base 3)
+           (defun twice (x) (* 2 x))
+           (export install report twice base)"#,
     )
     .unwrap();
     let (mut i, mut env) = setup();
@@ -569,7 +585,13 @@ async fn registered_eval_callbacks_use_jit_and_live_scope() {
     )
     .await
     .unwrap();
-    for name in ["register", "register-form", "m/install", "m/report"] {
+    for name in [
+        "register",
+        "register-form",
+        "m/install",
+        "m/report",
+        "m/twice",
+    ] {
         let mut root = env.borrow_mut();
         let Some(Value::UserFunc { jit_code, body, .. }) = root.values.get_mut(name) else {
             panic!("missing {name}");
@@ -578,6 +600,10 @@ async fn registered_eval_callbacks_use_jit_and_live_scope() {
         body.clear();
     }
     for (src, expected) in [
+        (
+            "(m/install (lambda (x) (eval '(m/twice m/base)))) (m/report nil)",
+            6,
+        ),
         ("(register) (m/report 3)", 13),
         ("(setq amount 21) (m/report 3)", 24),
         (

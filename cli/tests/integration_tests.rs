@@ -2326,6 +2326,91 @@ fn local_imports_eval_callbacks_match_jit_and_aot() {
 }
 
 #[test]
+fn local_imports_registry_links_existing_globals_and_public_names() {
+    let (dir, entry, binary) = write_temp_script("entry", "");
+    fs::write(
+        dir.path().join("methods.lisp"),
+        r#"(require "clojure")
+        (defmulti act (lambda (x) :v))
+        (defun install (f) (defmethod act :v [x] (f x)))
+        (defun report (x) (act x))
+        (defvar base 3)
+        (defun twice (x) (* 2 x))
+        (export install report twice base)"#,
+    )
+    .unwrap();
+    // Repeated defun is specific to regular execution. The second f
+    // already has a JIT slot by the time the registry becomes available.
+    fs::write(
+        &entry,
+        r#"(defun g () 1) (defun f () 0) (defun f () (g))
+        (import "methods.lisp" :as m)
+        (m/install (lambda (x) (f)))
+        (defun g () 2)
+        (print (f)) (print (m/report nil))"#,
+    )
+    .unwrap();
+    dlisp_cmd().arg(&entry).assert().success().stdout("2\n2\n");
+    for (source, expected) in [
+        (
+            r#"(defvar alias (lambda () (+ 3 2)))
+            (defun use-alias () (alias))
+            (import "methods.lisp" :as m)
+            (m/install (lambda (x) (alias)))
+            (setq + (lambda (a b) 88))
+            (print (use-alias)) (print (m/report nil))"#,
+            "88\n88\n",
+        ),
+        (
+            r#"(require "clojure")
+            (defun f () (+ 1 2))
+            (import "methods.lisp" :as m)
+            (m/install (lambda (x) (f)))
+            (setq + (lambda (a b) 88))
+            (print (f)) (print (m/report nil))"#,
+            "88\n88\n",
+        ),
+        (
+            r#"(import "methods.lisp" :as m)
+            (m/install (lambda (x) (m/twice m/base)))
+            (print (m/report nil))
+            (m/install (lambda (x) (eval '(m/twice m/base))))
+            (print (m/report nil))
+            (let ((m/base 4)) (m/install (lambda (x) (m/twice m/base))))
+            (print (m/report nil))"#,
+            "6\n6\n8\n",
+        ),
+        (
+            r#"(import "methods.lisp" :as m)
+            (m/install (lambda (x) (eval '(if x (throw :hello) 42))))
+            (print (try (m/report true) (catch e (error-value e))))
+            (print (m/report false))"#,
+            ":hello\n42\n",
+        ),
+    ] {
+        fs::write(&entry, source).unwrap();
+        let result = dlisp_cmd()
+            .arg("--explain-jit")
+            .arg(&entry)
+            .assert()
+            .success()
+            .stdout(expected);
+        let log = String::from_utf8_lossy(&result.get_output().stderr);
+        for name in ["m/install", "m/report"] {
+            assert!(log.contains(&format!("JIT {name}: compiled")), "{log}");
+        }
+        dlisp_cmd()
+            .arg("compile")
+            .arg(&entry)
+            .arg("-o")
+            .arg(&binary)
+            .assert()
+            .success();
+        Command::new(&binary).assert().success().stdout(expected);
+    }
+}
+
+#[test]
 fn local_imports_jit_registry_callbacks_follow_rebindings() {
     let (dir, entry, binary) = write_temp_script(
         "entry",
@@ -2583,6 +2668,31 @@ fn local_imports_clojure_guards_registry_writes_and_uninitialized_dispatch() {
                 .assert()
                 .failure()
                 .stderr(predicate::str::contains(reason));
+        }
+    }
+    // Registry macros quote the name. Resolve it after expansion, before
+    // any initializer can run, even when another macro generated the call.
+    for body in [
+        "(defun report () (methods foo))",
+        "(defmethod foo :ok [x] :yes)",
+        "(defmacro probe () '(get-method foo :ok)) (probe)",
+    ] {
+        fs::write(
+            &lib,
+            format!(
+                r#"(require "clojure") (print :before) {body}
+                (defmulti foo identity) (defvar n 1) (export n)"#
+            ),
+        )
+        .unwrap();
+        for mode in [vec![], vec!["compile", "-o", binary.to_str().unwrap()]] {
+            dlisp_cmd()
+                .args(mode)
+                .arg(&entry)
+                .assert()
+                .failure()
+                .stdout("")
+                .stderr(predicate::str::contains("before declaration"));
         }
     }
     for key in ["*hierarchy*", "*multifns*"] {

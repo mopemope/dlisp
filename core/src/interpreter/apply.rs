@@ -64,7 +64,7 @@ async fn apply_compiled(
 ) -> Result<Value, EvalFailure> {
     let concurrent = interpreter.has_other_local_tasks() || dlisp_runtime::http_cancel::in_job();
     if let Some(guard) = &f.1 {
-        if !concurrent && guard.valid(&f, &interpreter.jit) {
+        if !concurrent && guard.valid(&f, &interpreter.jit, false) {
             let call = crate::jit_runner::invoke_closure(
                 Some(interpreter),
                 &f,

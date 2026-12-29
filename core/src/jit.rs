@@ -735,10 +735,20 @@ impl JIT {
         code: usize,
         env: &Environment,
     ) -> Option<crate::interpreter::explanation::Fallback> {
+        self.check_bindings(code, env, false)
+    }
+
+    fn check_bindings(
+        &self,
+        code: usize,
+        env: &Environment,
+        retained: bool,
+    ) -> Option<crate::interpreter::explanation::Fallback> {
         if !env.has_loaded_module("clojure") && self.closure_returns.stores_closure(code) {
             return Some(crate::interpreter::explanation::Fallback::ClosureStorage);
         }
-        self.script_io_bindings.binding_fallback(code, env)
+        self.script_io_bindings
+            .binding_fallback(code, env, retained)
     }
 
     pub(crate) fn is_loading_library(&self) -> bool {
