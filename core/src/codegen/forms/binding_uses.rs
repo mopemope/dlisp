@@ -20,6 +20,7 @@ pub(crate) struct AotUses {
     pub references: HashSet<String>,
     pub values: HashSet<String>,
     pub eval_names: BTreeSet<String>,
+    pub writes: BTreeSet<String>,
     pub eval_writes: BTreeSet<String>,
     pub eval_calls: BTreeSet<String>,
 }
@@ -353,10 +354,12 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
                 if let Value::Symbol(name) = target
                     && !bound.contains(name)
                 {
-                    if let Some(aot) = &mut uses.aot
-                        && uses.quoted
-                    {
-                        aot.eval_writes.insert(name.clone());
+                    if let Some(aot) = &mut uses.aot {
+                        if uses.quoted {
+                            aot.eval_writes.insert(name.clone());
+                        } else {
+                            aot.writes.insert(name.clone());
+                        }
                     }
                     let usage = uses.variables.entry(name.clone()).or_default();
                     usage.written = true;

@@ -2177,3 +2177,28 @@ async fn compiled_recursion_can_exceed_the_evaluator_depth_limit() {
     .await;
     assert_eq!(result, Value::Integer(1000));
 }
+
+#[tokio::test]
+async fn direct_arity_errors_are_catchable_inside_compiled_callers() {
+    let mut interpreter = Interpreter::new();
+    let mut env = default_env();
+    let source = "(defun one (x) x)
+        (defun probe (bad)
+          (try (if bad (one (throw :earlier) 2) (one)) (catch e (error-value e))))
+        (probe true) (probe false)";
+    let mut results = Vec::new();
+    for form in parse(source).unwrap() {
+        results.push(interpreter.eval(form, &mut env).await.unwrap());
+    }
+    assert_eq!(results[2], Value::Keyword("earlier".into()));
+    assert_eq!(
+        results[3],
+        Value::String("Function expects 1 arguments, got 0".into())
+    );
+    for name in ["one", "probe"] {
+        let Some(Value::UserFunc { jit_code, .. }) = env.borrow().get(name) else {
+            panic!()
+        };
+        assert!(jit_code.is_some(), "{name} fell back to the interpreter");
+    }
+}

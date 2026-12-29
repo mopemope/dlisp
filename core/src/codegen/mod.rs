@@ -255,7 +255,7 @@ pub const COMPILED_BUILTINS: &[&str] = &[
 /// Keep user definitions distinct from runtime imports. Dots cannot occur
 /// in a source identifier. Keep the original name for Lisp-level lookups.
 fn function_symbol(name: &str) -> std::borrow::Cow<'_, str> {
-    if name.starts_with("dlisp_") {
+    if name == "main" || name.starts_with("dlisp_") {
         format!("dlisp.user.{name}").into()
     } else {
         name.into()
@@ -718,7 +718,7 @@ impl CodeGen {
             let call = builder.ins().call(local_func, &[env_param]);
             last_val = builder.inst_results(call)[0];
 
-            if user_main_name.is_some() {
+            if user_main_name.is_some() || self.global_variables.contains_key("main") {
                 let sentinel_id = builtins::declare_builtins(module)?.dlisp_throw_sentinel;
                 let sentinel_func = module.declare_func_in_func(sentinel_id, builder.func);
                 let sentinel_call = builder.ins().call(sentinel_func, &[]);
@@ -736,45 +736,47 @@ impl CodeGen {
             }
         }
 
-        if let Some(user_main_name) = user_main_name {
-            let meta = self
-                .global_functions
-                .get(user_main_name)
-                .ok_or_else(|| format!("Undefined entry function: {user_main_name}"))?;
-            if !meta.fixed_args.is_empty() {
-                return Err(
-                    "main must accept zero arguments. Use (script-args) for command-line arguments"
-                        .into(),
-                );
+        let entry = user_main_name
+            .map(|name| {
+                self.global_functions
+                    .get(name)
+                    .map(|meta| (name, meta))
+                    .ok_or_else(|| format!("Undefined entry function: {name}"))
+            })
+            .transpose()?;
+        if entry.is_some_and(|(_, meta)| !meta.fixed_args.is_empty()) {
+            return Err(
+                "main must accept zero arguments. Use (script-args) for command-line arguments"
+                    .into(),
+            );
+        }
+        if let Some(data_id) = self.global_variables.get("main") {
+            // The top-level initializer may have replaced the entry point.
+            let global = module.declare_data_in_func(*data_id, builder.func);
+            let addr = builder.ins().symbol_value(int, global);
+            let main = builder.ins().atomic_load(int, MemFlagsData::new(), addr);
+            let invoke = builtins::declare_builtins(module)?.dlisp_call_user_main;
+            let local = module.declare_func_in_func(invoke, builder.func);
+            let call = builder.ins().call(local, &[main]);
+            last_val = builder.inst_results(call)[0];
+        } else if let Some((user_main_name, meta)) = entry {
+            let func_id = module
+                .declare_function(
+                    &function_symbol(user_main_name),
+                    Linkage::Export,
+                    &meta.signature,
+                )
+                .map_err(|e| e.to_string())?;
+            let local_func = module.declare_func_in_func(func_id, builder.func);
+            let mut args = vec![env_param];
+            if meta.rest_param.is_some() {
+                let nil_id = builtins::declare_builtins(module)?.dlisp_make_nil;
+                let nil_func = module.declare_func_in_func(nil_id, builder.func);
+                let nil = builder.ins().call(nil_func, &[]);
+                args.push(builder.inst_results(nil)[0]);
             }
-            if let Some(data_id) = self.global_variables.get("main") {
-                // The top-level initializer may have replaced the entry point.
-                let global = module.declare_data_in_func(*data_id, builder.func);
-                let addr = builder.ins().symbol_value(int, global);
-                let main = builder.ins().atomic_load(int, MemFlagsData::new(), addr);
-                let invoke = builtins::declare_builtins(module)?.dlisp_call_user_main;
-                let local = module.declare_func_in_func(invoke, builder.func);
-                let call = builder.ins().call(local, &[main]);
-                last_val = builder.inst_results(call)[0];
-            } else {
-                let func_id = module
-                    .declare_function(
-                        &function_symbol(user_main_name),
-                        Linkage::Export,
-                        &meta.signature,
-                    )
-                    .map_err(|e| e.to_string())?;
-                let local_func = module.declare_func_in_func(func_id, builder.func);
-                let mut args = vec![env_param];
-                if meta.rest_param.is_some() {
-                    let nil_id = builtins::declare_builtins(module)?.dlisp_make_nil;
-                    let nil_func = module.declare_func_in_func(nil_id, builder.func);
-                    let nil = builder.ins().call(nil_func, &[]);
-                    args.push(builder.inst_results(nil)[0]);
-                }
-                let call = builder.ins().call(local_func, &args);
-                last_val = builder.inst_results(call)[0];
-            }
+            let call = builder.ins().call(local_func, &args);
+            last_val = builder.inst_results(call)[0];
         }
 
         builder.ins().return_(&[last_val]);
