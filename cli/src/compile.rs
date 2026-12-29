@@ -6,65 +6,60 @@ use std::path::PathBuf;
 use std::process::Command;
 use tracing::info;
 
+fn runtime_in(dir: &Path) -> Option<PathBuf> {
+    let archive = dir.join("libdlisp_runtime.a");
+    if archive.is_file() {
+        return Some(archive);
+    }
+    // Cargo may only have emitted a hashed archive under deps.
+    fs::read_dir(dir.join("deps"))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            if !name.starts_with("libdlisp_runtime-") || !name.ends_with(".a") {
+                return None;
+            }
+            let path = entry.path();
+            let metadata = path.metadata().ok()?;
+            metadata
+                .is_file()
+                .then(|| (metadata.modified().unwrap_or(std::time::UNIX_EPOCH), path))
+        })
+        .max()
+        .map(|(_, path)| path)
+}
+
 fn find_runtime_staticlib(release: bool) -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    let profile = if release { "release" } else { "debug" };
-    candidates.push(PathBuf::from(format!(
-        "target/{}/libdlisp_runtime.a",
-        profile
-    )));
-    candidates.push(PathBuf::from(format!("target/{}/deps", profile)));
-
-    if let Ok(exe_path) = std::env::current_exe() {
-        if let Some(exe_dir) = exe_path.parent() {
-            candidates.push(exe_dir.join("libdlisp_runtime.a"));
-            candidates.push(exe_dir.join("deps"));
-            if let Some(parent) = exe_dir.parent() {
-                candidates.push(parent.join("libdlisp_runtime.a"));
-                candidates.push(parent.join("deps"));
+    let exe = std::env::current_exe().ok();
+    if let Some(dir) = exe.as_deref().and_then(Path::parent) {
+        // A debug CLI can request the corresponding release runtime.
+        if release && dir.ends_with("debug") {
+            if let Some(archive) = runtime_in(&dir.with_file_name("release")) {
+                return Some(archive);
             }
         }
-    }
-
-    for candidate in candidates {
-        if candidate.is_file()
-            && candidate
-                .file_name()
-                .is_some_and(|n| n == "libdlisp_runtime.a")
-        {
-            return Some(candidate);
-        }
-        if candidate.is_dir() {
-            if let Ok(entries) = fs::read_dir(&candidate) {
-                let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    let name = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or_default();
-                    if name.starts_with("libdlisp_runtime-") && name.ends_with(".a") {
-                        let modified = entry
-                            .metadata()
-                            .and_then(|m| m.modified())
-                            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-                        let should_replace = match &best {
-                            Some((current, _)) => modified > *current,
-                            None => true,
-                        };
-                        if should_replace {
-                            best = Some((modified, path));
-                        }
-                    }
-                }
-                if let Some((_, path)) = best {
-                    return Some(path);
-                }
-            }
+        if let Some(archive) = runtime_in(dir).or_else(|| dir.parent().and_then(runtime_in)) {
+            return Some(archive);
         }
     }
+    runtime_in(&Path::new("target").join(if release { "release" } else { "debug" }))
+}
 
-    None
+fn runtime_profile(path: &Path) -> &'static str {
+    let dir = path.parent().and_then(|dir| {
+        if dir.ends_with("deps") {
+            dir.parent()
+        } else {
+            Some(dir)
+        }
+    });
+    match dir.and_then(Path::file_name).and_then(|s| s.to_str()) {
+        Some("debug") => "debug",
+        Some("release") => "release",
+        _ => "unknown",
+    }
 }
 
 // Check identity without opening the output for reading on Unix.
@@ -85,6 +80,8 @@ pub async fn compile_file(
     optimize: bool,
     release: bool,
     linker: Option<&str>,
+    runtime: Option<PathBuf>,
+    explain_link: bool,
 ) -> anyhow::Result<()> {
     let content = diagnostics::read(&file)?;
     match diagnostics::parse(&file, &content) {
@@ -96,6 +93,14 @@ pub async fn compile_file(
             } else if optimize {
                 options.optimization_level = OptimizationLevel::Speed;
             }
+            // A macro can change the process working directory while expanding.
+            // Resolve both an explicit archive and the target/ fallback now.
+            let runtime = runtime.or_else(|| find_runtime_staticlib(release)).map(
+                |path| -> anyhow::Result<_> {
+                    anyhow::ensure!(path.is_file(), "runtime is not a file: {}", path.display());
+                    Ok(path.canonicalize()?)
+                },
+            );
             let compiler = AOTCompiler::with_options(options);
             let base_dir = file.parent().unwrap_or_else(|| Path::new("."));
             match compiler.compile_located(forms, base_dir).await {
@@ -103,8 +108,16 @@ pub async fn compile_file(
                     let output_file = output
                         .or_else(|| file.file_stem().map(PathBuf::from))
                         .unwrap_or_else(|| PathBuf::from("a.out"));
+                    let lib_path = runtime.transpose()?.ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "failed to locate libdlisp_runtime static library (use --runtime PATH)"
+                        )
+                    })?;
                     if output_file.try_exists()? {
-                        for input in std::iter::once(&file).chain(&object.dependencies) {
+                        for input in std::iter::once(&file)
+                            .chain(&object.dependencies)
+                            .chain([&lib_path])
+                        {
                             anyhow::ensure!(
                                 !same_file(input, &output_file)?,
                                 "input and output refer to the same file: {} ({})",
@@ -120,10 +133,14 @@ pub async fn compile_file(
 
                     info!("Linking object file {:?} to {:?}", object_file, output_file);
 
-                    let lib_path = find_runtime_staticlib(release).ok_or_else(|| {
-                        anyhow::anyhow!("failed to locate libdlisp_runtime static library")
-                    })?;
-
+                    if explain_link && !diagnostics::enabled() {
+                        eprintln!(
+                            "runtime={} profile={} linker={}",
+                            lib_path.display(),
+                            runtime_profile(&lib_path),
+                            linker.unwrap_or("cc-default")
+                        );
+                    }
                     let mut link_cmd = Command::new("cc");
                     if let Some(linker) = linker {
                         link_cmd.arg(format!("-fuse-ld={linker}"));

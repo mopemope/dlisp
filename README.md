@@ -465,12 +465,28 @@ Compile options:
 -O, --optimize
     --release
     --linker <bfd|gold|lld|mold>
+    --runtime <PATH>
+    --explain-link
 ```
 
 By default, `dlisp compile` uses the system linker selected by `cc`.
 For example, `dlisp compile --release --linker lld app.lisp -o app`
 passes `-fuse-ld=lld` to `cc`. The driver must support the option and
 the requested linker must be installed. A failed link is reported as an error.
+
+Use `--runtime path/to/libdlisp_runtime.a` to select a compatible runtime
+archive explicitly. An invalid path stops compilation. Without this option,
+a debug CLI with `--release` first checks the sibling release directory.
+The CLI then searches beside the executable, in its parent directory, and
+finally in the working directory's `target/debug` or `target/release`.
+Each directory's named archive takes precedence over the newest hashed
+archive under `deps`.
+
+`--explain-link` prints the resolved absolute archive path, the profile
+inferred from its directory (`debug`, `release`, or `unknown`) and the
+linker request (`cc-default` unless selected explicitly) to stderr.
+`DLISP_DIAGNOSTICS=json` suppresses this text to keep diagnostics machine-readable.
+Relative runtime paths use the working directory before macro expansion.
 
 ### Running Lisp tests
 

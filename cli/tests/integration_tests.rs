@@ -3756,3 +3756,89 @@ fn compiled_recursion_guard_does_not_reserve_a_lisp_name() {
         .success();
     Command::new(output).assert().success().stdout("42 42\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn compile_runtime_selection_is_independent_of_working_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, script, output) = write_temp_script("runtime", "(print 42)");
+    let root = dir.path().canonicalize().unwrap();
+    let bin = root.join("bin/release");
+    let debug = root.join("target/debug");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&debug).unwrap();
+    let cli = bin.join("dlisp");
+    fs::copy(env!("CARGO_BIN_EXE_dlisp"), &cli).unwrap();
+    let adjacent = bin.join("libdlisp_runtime.a");
+    let override_path = debug.join("libdlisp_runtime.a");
+    fs::write(&adjacent, "release").unwrap();
+    fs::write(&override_path, "debug").unwrap();
+
+    let driver = root.join("cc");
+    fs::write(&driver, "#!/bin/sh\nprintf '%s\\n' \"$@\" > args\n").unwrap();
+    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+    let compile = || {
+        let mut cmd = Command::new(&cli);
+        cmd.current_dir(&root)
+            .env("PATH", &root)
+            .arg("compile")
+            .arg(&script);
+        cmd
+    };
+    compile()
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success()
+        .stderr("");
+    let args = || fs::read_to_string(root.join("args")).unwrap();
+    assert!(args().lines().any(|arg| arg == adjacent.to_str().unwrap()));
+
+    compile()
+        .args([
+            "--runtime",
+            "target/debug/libdlisp_runtime.a",
+            "--explain-link",
+            "--linker",
+            "lld",
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            override_path.display().to_string(),
+        ))
+        .stderr(predicate::str::contains("profile=debug"))
+        .stderr(predicate::str::contains("linker=lld"));
+    assert!(args()
+        .lines()
+        .any(|arg| arg == override_path.to_str().unwrap()));
+    compile()
+        .args(["--runtime", "missing.a"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("missing.a"));
+    compile()
+        .arg("-o")
+        .arg(&adjacent)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("same file"));
+    assert_eq!(fs::read_to_string(adjacent).unwrap(), "release");
+
+    fs::write(
+        &script,
+        r#"(defmacro move () (set-cwd "bin") 42) (print (move))"#,
+    )
+    .unwrap();
+    compile()
+        .args([
+            "--runtime",
+            "target/debug/libdlisp_runtime.a",
+            "--explain-link",
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            override_path.display().to_string(),
+        ));
+}
