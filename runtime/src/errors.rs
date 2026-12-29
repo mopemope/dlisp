@@ -23,6 +23,22 @@ pub(crate) fn raise_message(message: &str) -> *mut DlispValue {
     dlisp_throw(gc_string(message))
 }
 
+/// Reserve room for the next frame and for reporting a catchable error.
+/// Switching stacks would hide live pointers from the conservative GC.
+pub fn low_stack_space() -> bool {
+    stacker::remaining_stack().is_some_and(|bytes| bytes < 256 * 1024)
+}
+
+/// Return null to continue or the throw sentinel to unwind to the caller.
+#[unsafe(no_mangle)]
+pub extern "C" fn dlisp_check_stack() -> *mut DlispValue {
+    if low_stack_space() {
+        raise_message("Maximum evaluation depth exceeded (low stack space)")
+    } else {
+        std::ptr::null_mut()
+    }
+}
+
 pub(crate) struct Location {
     pub file: String,
     pub line: i64,

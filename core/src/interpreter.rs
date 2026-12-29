@@ -146,8 +146,7 @@ impl Interpreter {
         // Leave room to construct and propagate an error, drop suspended
         // futures and release local bindings. Do not switch stacks: the
         // runtime collector must see the original thread stack.
-        const STACK_RESERVE: usize = 256 * 1024;
-        if stacker::remaining_stack().is_some_and(|bytes| bytes < STACK_RESERVE) {
+        if dlisp_runtime::errors::low_stack_space() {
             return Err(EvalFailure::message(
                 "Maximum evaluation depth exceeded (low stack space)",
             ));

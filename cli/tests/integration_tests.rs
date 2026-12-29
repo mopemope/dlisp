@@ -3501,3 +3501,75 @@ fn compile_only_selects_a_linker_on_request() {
         .code(2)
         .stderr(predicate::str::contains("invalid value"));
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn compiled_recursion_reports_low_stack_and_recovers() {
+    let source = r#"
+        (defun walk (n a) (if (= n 0) a (walk (- n 1) (+ a 1))))
+        (defun even-step (n) (if (= n 0) true (odd-step (- n 1))))
+        (defun odd-step (n) (if (= n 0) false (even-step (- n 1))))
+        (defun run (n)
+          (let ((f (lambda (self n) (if (= n 0) 7 (self self (- n 1))))))
+            (f f n)))
+        (print (try (walk 1000000 0) (catch e (error-value e))))
+        (print (try (even-step 1000000) (catch e (error-value e))))
+        (print (try (run 1000000) (catch e (error-value e))))
+        (print (walk 10 0) (even-step 10) (run 10))
+    "#;
+    let (_dir, script, output) = write_temp_script("stack_check", source);
+    let expected =
+        "Maximum evaluation depth exceeded (low stack space)\n".repeat(3) + "10 true 7\n";
+    // Bound the CLI main stack independently of the parent shell's limit.
+    Command::new("sh")
+        .args(["-c", r#"ulimit -S -s 4096 && exec "$@""#, "sh"])
+        .arg(env!("CARGO_BIN_EXE_dlisp"))
+        .arg("--explain-jit")
+        .arg(&script)
+        .assert()
+        .success()
+        .stdout(expected.clone())
+        .stderr(concat!(
+            "JIT even-step: compiled after retry\n",
+            "JIT odd-step: compiled after retry\n",
+            "JIT run: compiled\n",
+            "JIT walk: compiled\n",
+        ));
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+    // AOT runs its entry on a Tokio blocking worker.
+    Command::new(output)
+        .env("RUST_MIN_STACK", "2097152")
+        .assert()
+        .success()
+        .stdout(expected);
+}
+
+#[test]
+fn compiled_recursion_guard_does_not_reserve_a_lisp_name() {
+    let (_dir, script, output) = write_temp_script(
+        "stack_guard_name",
+        "(defun dlisp_check_stack () 42)
+         (print (dlisp_check_stack) (apply dlisp_check_stack []))",
+    );
+    dlisp_cmd()
+        .arg("--explain-jit")
+        .arg(&script)
+        .assert()
+        .success()
+        .stdout("42 42\n")
+        .stderr("JIT dlisp_check_stack: compiled\n");
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+    Command::new(output).assert().success().stdout("42 42\n");
+}

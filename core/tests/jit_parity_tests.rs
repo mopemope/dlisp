@@ -2166,3 +2166,14 @@ async fn cycle_checks_preserve_unrelated_persistent_storage() {
         captured.first().unwrap()
     ));
 }
+
+#[tokio::test]
+async fn compiled_recursion_can_exceed_the_evaluator_depth_limit() {
+    let result = eval_code_compiled(
+        "(defun walk (n a) (if (= n 0) a (walk (- n 1) (+ a 1))))
+         (walk 1000 0)",
+        "walk",
+    )
+    .await;
+    assert_eq!(result, Value::Integer(1000));
+}

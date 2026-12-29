@@ -139,6 +139,22 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         rest: Option<&String>,
         body: &[Value],
     ) {
+        // Both named functions and lambdas enter here. Check before allocating
+        // capture cells or running user code, outside the callee's try frames.
+        let check = self
+            .module
+            .declare_func_in_func(self.builtins.funcs.dlisp_check_stack, self.builder.func);
+        let call = self.builder.ins().call(check, &[]);
+        let failure = self.builder.inst_results(call)[0];
+        let abort = self.builder.create_block();
+        let start = self.builder.create_block();
+        self.builder.ins().brif(failure, abort, &[], start, &[]);
+        self.builder.switch_to_block(abort);
+        self.builder.seal_block(abort);
+        self.builder.ins().return_(&[failure]);
+        self.builder.switch_to_block(start);
+        self.builder.seal_block(start);
+
         self.push_scope(HashMap::new());
         let shared = crate::codegen::forms::shared_names(body);
         for (i, name) in args.iter().chain(rest).enumerate() {
@@ -483,7 +499,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         };
         let callee = self
             .module
-            .declare_function(name, linkage, &sig)
+            .declare_function(&super::function_symbol(name), linkage, &sig)
             .map_err(|e| e.to_string())?;
 
         let null = self.builder.ins().iconst(self.ptr_type, 0);
@@ -916,7 +932,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
 
         let func_id = self
             .module
-            .declare_function(op, linkage, &sig)
+            .declare_function(&super::function_symbol(op), linkage, &sig)
             .map_err(|e| e.to_string())?;
 
         let local_func = self.module.declare_func_in_func(func_id, self.builder.func);

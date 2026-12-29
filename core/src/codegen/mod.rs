@@ -252,6 +252,16 @@ pub const COMPILED_BUILTINS: &[&str] = &[
     "atom?",
 ];
 
+/// Keep user definitions distinct from runtime imports. Dots cannot occur
+/// in a source identifier. Keep the original name for Lisp-level lookups.
+fn function_symbol(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.starts_with("dlisp_") {
+        format!("dlisp.user.{name}").into()
+    } else {
+        name.into()
+    }
+}
+
 #[derive(Clone)]
 pub struct FunctionMetadata {
     pub fixed_args: Vec<String>,
@@ -517,7 +527,11 @@ impl CodeGen {
         );
 
         let id = module
-            .declare_function(name, Linkage::Export, &self.ctx.func.signature)
+            .declare_function(
+                &function_symbol(name),
+                Linkage::Export,
+                &self.ctx.func.signature,
+            )
             .map_err(|e| e.to_string())?;
 
         module
@@ -749,7 +763,11 @@ impl CodeGen {
                 last_val = builder.inst_results(call)[0];
             } else {
                 let func_id = module
-                    .declare_function(user_main_name, Linkage::Export, &meta.signature)
+                    .declare_function(
+                        &function_symbol(user_main_name),
+                        Linkage::Export,
+                        &meta.signature,
+                    )
                     .map_err(|e| e.to_string())?;
                 let local_func = module.declare_func_in_func(func_id, builder.func);
                 let mut args = vec![env_param];
