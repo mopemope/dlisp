@@ -26,6 +26,25 @@ fn write_temp_script(name: &str, content: &str) -> (TempDir, PathBuf, PathBuf) {
 }
 
 #[test]
+fn file_logging_is_quiet_by_default_and_respects_rust_log() {
+    let (dir, script, _) = write_temp_script("logging", "(defun main () (print 42))");
+    let log = dir.path().join("dlisp/debug.log");
+    for filter in [None, Some("debug")] {
+        let mut command = dlisp_cmd();
+        command
+            .env("XDG_STATE_HOME", dir.path())
+            .env_remove("RUST_LOG");
+        if let Some(value) = filter {
+            command.env("RUST_LOG", value);
+        }
+        command.arg(&script).assert().success().stdout("42\n");
+        let text = fs::read_to_string(&log).unwrap();
+        assert_eq!(text.contains("DEBUG"), filter.is_some());
+        assert_eq!(text.contains("INFO"), filter.is_some());
+    }
+}
+
+#[test]
 fn test_hello_lisp() {
     let mut cmd = dlisp_cmd();
     let path = get_example_path("hello.lisp");

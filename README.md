@@ -472,8 +472,8 @@ failures or file/setup errors, `2` for incorrect usage and `3` for no tests.
 
 ## Runtime Notes
 - REPL history: `~/.local/state/dlisp/history.txt`
-- Debug log: `~/.local/state/dlisp/debug.log`
-- `RUST_LOG=debug cargo run --bin dlisp` で tracing を有効化できる
+- tracing のログは既定で `warn` 以上を `~/.local/state/dlisp/debug.log` に記録します。
+- 詳細なログを出すには `RUST_LOG=debug cargo run --bin dlisp` を使います。
 - `runtime/build.rs` で `gc` を link する
 - interpreter 実行では `defun` の一部が JIT 化される。固定引数、`&rest`、自己再帰、相互再帰、`spawn` を含む関数が対象で、`spawn f arg...` は zero-arg thunk に lower して実行する
 - JIT/AOT のファイル操作と `sh` は同期 I/O で実行する。JIT の I/O 待機中は interpreter の協調タスクも待機する
