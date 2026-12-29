@@ -667,15 +667,16 @@ pub(super) fn retry_pending_jit_functions(
         groups.push((links, group));
     }
     for (_, group) in groups {
-        compile_pending_group(jit, explanation, env, group);
+        compile_group(jit, explanation, env, group, true);
     }
 }
 
-fn compile_pending_group(
+pub(crate) fn compile_group(
     jit: &mut JIT,
     explanation: Option<(&JitExplanation, &FormRegistry)>,
     env: &mut Rc<RefCell<Environment>>,
     mut defs: Vec<crate::ast::FuncDef>,
+    retried: bool,
 ) {
     let mut aliases = std::collections::HashMap::new();
     for (name, args, rest_param, _) in &mut defs {
@@ -742,7 +743,7 @@ fn compile_pending_group(
                 name,
                 Compilation::Compiled {
                     code: *code_ptr as usize,
-                    retried: true,
+                    retried,
                 },
             );
         }
@@ -754,11 +755,12 @@ pub fn defun(
     args: &[Value],
     env: &mut Rc<RefCell<Environment>>,
 ) -> Result<Option<Value>, EvalFailure> {
-    defun_with_explanation(jit, None, args, env)
+    defun_with_explanation(jit, None, None, args, env)
 }
 
 pub(crate) fn defun_with_explanation(
     jit: &mut JIT,
+    batch: Option<&mut Vec<crate::ast::FuncDef>>,
     explanation: Option<(&JitExplanation, &FormRegistry)>,
     args: &[Value],
     env: &mut Rc<RefCell<Environment>>,
@@ -858,6 +860,14 @@ pub(crate) fn defun_with_explanation(
             None,
             explanation.map(|_| Compilation::Blocked(failure.to_string())),
         )
+    } else if let Some(batch) = batch {
+        batch.push((
+            symbol.clone(),
+            arg_names.clone(),
+            rest_param.clone(),
+            compiled_body.into_owned(),
+        ));
+        (None, None)
     } else {
         match jit.compile_definition(&symbol, &arg_names, rest_param.clone(), &compiled_body) {
             Ok((code, forms)) => {

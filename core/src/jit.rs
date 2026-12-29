@@ -16,6 +16,9 @@ pub(crate) use values::Global;
 pub struct JIT {
     codegen: CodeGen,
     module: JITModule,
+    builtins: Option<crate::codegen::builtins::BuiltinDefinitions>,
+    #[cfg(test)]
+    pub(crate) finalizations: usize,
     globals: values::Slots,
     adapters: std::collections::HashMap<usize, dlisp_runtime::gc::Root>,
     next_adapter: usize,
@@ -671,6 +674,9 @@ impl JIT {
                 ..CodeGen::new()
             },
             module,
+            builtins: None,
+            #[cfg(test)]
+            finalizations: 0,
             globals,
             adapters: Default::default(),
             next_adapter: 0,
@@ -705,6 +711,58 @@ impl JIT {
             .map(|(code, _)| code)
     }
 
+    pub(crate) fn can_batch_leaf(&self, form: &Value, env: &Environment) -> bool {
+        let Value::List(xs) = form else { return false };
+        let [
+            Value::Symbol(op),
+            Value::Symbol(name),
+            Value::List(params),
+            body,
+        ] = xs.as_slice()
+        else {
+            return false;
+        };
+        // Keep symbol conflicts on the individual compilation path. The
+        // printf declarations appear only when compiling the first body.
+        // Dotted names can also alias mangled function symbols.
+        if op != "defun"
+            || matches!(name.as_str(), "printf" | "printf_fmt")
+            || name.contains('.')
+            || cranelift_module::Module::get_name(
+                &self.module,
+                &crate::codegen::function_symbol(name),
+            )
+            .is_some()
+            || env.parent.is_some()
+            || env.has_loaded_module("clojure")
+            || env.compilation_sources.is_some()
+            || env.imports.registry_writers
+            || env.values.contains_key(name)
+            || env.pending_jit.waiting_for(name)
+            || self.declared_slot(name)
+            || self.codegen.global_functions.contains_key(name)
+            || params.len() > 8
+            || !params
+                .iter()
+                .all(|p| matches!(p, Value::Symbol(s) if s != "&rest"))
+        {
+            return false;
+        }
+        // No calls to other definitions, expansion-time code or captures.
+        let simple = |v: &Value| {
+            matches!(
+                v,
+                Value::Integer(_) | Value::Float(_) | Value::Bool(_) | Value::Nil
+            ) || matches!(v, Value::Symbol(_) if params.iter().any(|p| p == v))
+        };
+        if let Value::List(call) = body {
+            matches!(call.as_slice(), [Value::Symbol(op), a, b] if matches!(op.as_str(), "+" | "-" | "*")
+                && matches!(env.values.get(op), Some(Value::NativeFunc(_))) && simple(a) && simple(b))
+        } else {
+            simple(body)
+        }
+    }
+
     pub(crate) fn compile_definition(
         &mut self,
         name: &str,
@@ -715,12 +773,17 @@ impl JIT {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let (id, forms) = self.codegen.module_compile_func(
                 &mut self.module,
+                Some(&mut self.builtins),
                 name,
                 args,
                 rest_param.clone(),
                 body,
             )?;
 
+            #[cfg(test)]
+            {
+                self.finalizations += 1;
+            }
             self.module
                 .finalize_definitions()
                 .map_err(|e| e.to_string())?;
@@ -823,6 +886,7 @@ impl JIT {
             for (name, args, rest_param, body) in defs {
                 let (id, forms) = self.codegen.module_compile_func(
                     &mut self.module,
+                    Some(&mut self.builtins),
                     name,
                     args,
                     rest_param.clone(),
@@ -832,6 +896,10 @@ impl JIT {
                 ids.push((name.clone(), id));
             }
 
+            #[cfg(test)]
+            {
+                self.finalizations += 1;
+            }
             self.module
                 .finalize_definitions()
                 .map_err(|e| e.to_string())?;

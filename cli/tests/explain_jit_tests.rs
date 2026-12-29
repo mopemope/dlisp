@@ -1951,3 +1951,46 @@ fn completed_local_tasks_release_recursive_environments() {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(out.stdout, b"true\n");
 }
+
+#[test]
+fn generated_symbol_collisions_stay_local_to_one_definition() {
+    let dir = TempDir::new().unwrap();
+    let output = run(
+        &dir,
+        "(defun maker () (lambda (x) x))
+        (defun a () 1) (defun lambda_0 () 2) (defun c () 3)
+        (defun caller () (a)) (print (a) (lambda_0) (c) (caller))",
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"1 2 3 1\n");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    for name in ["a", "c", "caller"] {
+        assert!(
+            stderr.contains(&format!("JIT {name}: compiled\n")),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn leaf_batch_checks_the_link_name_after_mangling() {
+    let dir = TempDir::new().unwrap();
+    let output = run(
+        &dir,
+        r#"(defmacro mk () (list 'defun (gensym "dlisp.user.dlisp_x") '() 10))
+        (mk) (defun a () 1) (defun dlisp_x0 () 2) (defun c () 3) (print (a) (c))"#,
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"1 3\n");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    for name in ["a", "c"] {
+        assert!(
+            stderr.contains(&format!("JIT {name}: compiled\n")),
+            "{stderr}"
+        );
+    }
+}
