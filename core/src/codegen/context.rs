@@ -588,10 +588,12 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         Ok(id)
     }
 
+    pub(super) fn has_lexical_binding(&self, name: &str) -> bool {
+        self.local_variable(name).is_some() || self.captured_vars.contains_key(name)
+    }
+
     pub(super) fn resolves_to_global(&self, name: &str) -> bool {
-        self.global_variables.contains_key(name)
-            && self.local_variable(name).is_none()
-            && !self.captured_vars.contains_key(name)
+        self.global_variables.contains_key(name) && !self.has_lexical_binding(name)
     }
 
     pub fn is_variable_bound(&self, name: &str) -> bool {
@@ -1104,7 +1106,9 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             _ => return Err("defvar first argument must be a symbol".to_string()),
         };
 
-        if args.len() >= 2 {
+        // Like the evaluator, skip even the initializer when a lexical
+        // binding is visible, regardless of any uninitialized global slot.
+        if args.len() >= 2 && !self.has_lexical_binding(symbol_name) {
             let data_id = *self
                 .global_variables
                 .get(symbol_name)

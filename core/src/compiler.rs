@@ -177,6 +177,7 @@ impl AOTCompiler {
         let mut init_exprs = Vec::new();
         let mut functions = Vec::new();
         let mut uses = crate::codegen::forms::binding_uses::AotUses::default();
+        let mut observable = std::collections::HashSet::new();
         for expr in expanded_ast {
             if let Value::List(ref l) = expr
                 && let Some(Value::Symbol(s)) = l.first()
@@ -224,6 +225,15 @@ impl AOTCompiler {
                     idx += 1;
                 }
 
+                // A prior initializer can observe a forward reference, even
+                // through a helper or a saved lambda. Publish such functions
+                // at their defun via the existing checked global binding.
+                // Pure declaration runs still support direct mutual calls.
+                if observable.contains(&name) {
+                    self.codegen
+                        .declare_global_variable(&mut self.module, &name)?;
+                }
+
                 // Only source expressions count as value references. A
                 // generated defun stub merely initializes a global slot.
                 if self.codegen.global_variables.contains_key(&name) {
@@ -266,6 +276,8 @@ impl AOTCompiler {
             }
 
             uses.record(std::slice::from_ref(&expr), Default::default());
+            // Only executable forms can observe a gap between definitions.
+            observable.extend(uses.references.drain());
             init_exprs.push(expr);
         }
 

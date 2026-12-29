@@ -21,7 +21,11 @@ pub fn compile_lambda<M: Module>(
     // 1. Analyze Free Variables
     let mut bound = arg_names.clone();
     bound.extend(rest_param.iter().cloned());
-    let symbols = super::binding_uses::symbols(body, &bound);
+    let symbols = super::binding_uses::lambda_symbols(
+        body,
+        &bound,
+        Some(&|name| ctx.has_lexical_binding(name)),
+    );
     let mut free_vars = symbols.names;
     free_vars.retain(|name| {
         // A global already has a stable slot available to the lambda. Keep

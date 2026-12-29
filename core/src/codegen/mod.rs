@@ -336,12 +336,7 @@ impl CodeGen {
         }
 
         let data_id = module
-            .declare_data(
-                &format!("dlisp_global_{}", name),
-                Linkage::Local,
-                true,
-                false,
-            )
+            .declare_anonymous_data(true, false)
             .map_err(|e| e.to_string())?;
 
         let ptr_size = module.target_config().pointer_bytes() as usize;
