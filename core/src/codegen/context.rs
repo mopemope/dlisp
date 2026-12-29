@@ -629,6 +629,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 "setq" => self.compile_setq(list),
                 "defvar" => self.compile_defvar(list),
                 "if" => crate::codegen::forms::if_expr::compile_if(self, list),
+                "eval" if self.jit => self.compile_callback_eval(&list[1..]),
                 "try" => crate::codegen::forms::try_catch::compile_try(self, list),
                 "throw" => crate::codegen::forms::try_catch::compile_throw(self, list),
                 "progn" | "do" => crate::codegen::forms::control::compile_progn(self, list),
@@ -696,6 +697,56 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             ensure_open_block(self);
             self.compile_closure_call(closure, &list[1..])
         }
+    }
+
+    fn compile_callback_eval(&mut self, args: &[Value]) -> Result<IrValue, String> {
+        if let Some(form) = crate::forms::defun::quoted_eval(args) {
+            return self.compile_expr(form);
+        }
+        let [arg] = args else {
+            return Err("eval requires exactly 1 argument".into());
+        };
+        let form = self.compile_expr(arg)?;
+        ensure_open_block(self);
+        // The runtime reads shared cells at the point of use. Keep a
+        // private one-word slot for SSA values, and pass only traced
+        // addresses, never a Rust environment or an evaluator frame.
+        let mut names = std::collections::BTreeSet::new();
+        names.extend(self.scopes.iter().flat_map(|scope| scope.keys()).cloned());
+        names.extend(self.captured_vars.keys().cloned());
+        names.extend(
+            dlisp_runtime::callback_eval::OPERATORS
+                .iter()
+                .map(|s| s.to_string()),
+        );
+        names.retain(|name| !name.starts_with(crate::forms::modules::INTERNAL_PREFIX));
+        let width = i64::from(self.ptr_type.bytes());
+        let count = names.len() as i64;
+        let env = self.gc_alloc(count * 2 * width);
+        for (i, name) in names.into_iter().enumerate() {
+            let (value, shared) = self.capture_variable(&name)?;
+            let slot = if shared {
+                value
+            } else {
+                let slot = self.gc_alloc(width);
+                self.store_shared(slot, value);
+                slot
+            };
+            let key = self.compile_expr(&Value::String(name))?;
+            let offset = (i as i64 * 2 * width) as i32;
+            self.builder
+                .ins()
+                .store(MemFlagsData::new(), key, env, offset);
+            self.builder
+                .ins()
+                .store(MemFlagsData::new(), slot, env, offset + width as i32);
+        }
+        let count = self.builder.ins().iconst(types::I64, count);
+        let func = self
+            .module
+            .declare_func_in_func(self.builtins.funcs.dlisp_callback_eval, self.builder.func);
+        let call = self.builder.ins().call(func, &[form, env, count]);
+        self.escape_on_thrown(self.builder.inst_results(call)[0])
     }
 
     pub(super) fn compile_indirect_call(

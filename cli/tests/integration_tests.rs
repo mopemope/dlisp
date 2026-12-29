@@ -2167,6 +2167,52 @@ fn local_imports_jit_relayed_hierarchy_updates() {
 }
 
 #[test]
+fn local_imports_jit_eval_callback_evaluates_once_and_keeps_aot_boundary() {
+    let (dir, entry, binary) = write_temp_script(
+        "entry",
+        r#"
+        (import "types.lisp" :as t)
+        (defun register ()
+          (t/install (lambda (x)
+            (eval (progn (print :eval) x)))))
+        (register)
+        (print (t/report '(+ 5 6)))
+        (print (try (t/report '(load "unused")) (catch e :rejected)))
+        (print (t/report 12))"#,
+    );
+    fs::write(
+        dir.path().join("types.lisp"),
+        r#"
+        (require "clojure")
+        (defmulti classify (lambda (x) :v))
+        (defun install (f) (defmethod classify :v [x] (f x)))
+        (defun report (x) (classify x))
+        (export install report)"#,
+    )
+    .unwrap();
+    let result = dlisp_cmd()
+        .arg("--explain-jit")
+        .arg(&entry)
+        .assert()
+        .success()
+        .stdout(":eval\n11\n:eval\n:rejected\n:eval\n12\n");
+    let log = String::from_utf8_lossy(&result.get_output().stderr);
+    for name in ["register", "t/install", "t/report"] {
+        assert!(log.contains(&format!("JIT {name}: compiled")), "{log}");
+    }
+    assert!(!log.contains("interpreter boundary"), "{log}");
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&entry)
+        .arg("-o")
+        .arg(&binary)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("eval"));
+    assert!(!binary.exists());
+}
+
+#[test]
 fn local_imports_jit_registry_callbacks_follow_rebindings() {
     let (dir, entry, binary) = write_temp_script(
         "entry",

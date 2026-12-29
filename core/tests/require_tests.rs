@@ -493,7 +493,7 @@ async fn registry_slots_reject_unavailable_values_and_recover() {
         let src = format!(
             "{form}
             (m/install (lambda () n))
-            (setq n (lambda () (eval 99)))
+            (setq n (lambda () (macroexpand 99)))
             (let ((v (try (m/read-it) (catch e :unsupported))))
               (setq n 4)
               [v (m/read-it)]))"
@@ -508,7 +508,7 @@ async fn registry_slots_reject_unavailable_values_and_recover() {
         let write = format!(
             "{form}
              (m/install (lambda () (setq n 45) n))
-             (setq n (lambda () (eval 99)))
+             (setq n (lambda () (macroexpand 99)))
              [(m/read-it) n])"
         );
         let result = eval_str(&write, &mut i, &mut env).await.unwrap();
@@ -537,6 +537,91 @@ async fn registry_slots_reject_unavailable_values_and_recover() {
         .unwrap(),
         Value::Integer(77)
     );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn registered_eval_callbacks_use_jit_and_live_scope() {
+    let dir = temp_dir("import-eval");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("methods.lisp"),
+        r#"(require "clojure")
+           (defmulti act (lambda (x) :v))
+           (defun install (f) (defmethod act :v [x] (f x)))
+           (defun report (x) (act x))
+           (export install report)"#,
+    )
+    .unwrap();
+    let (mut i, mut env) = setup();
+    env.borrow_mut().push_source_dir(dir.clone());
+    eval_str(
+        r#"(import "methods.lisp" :as m)
+           (defvar amount 10)
+           (defun register () (m/install (lambda (x) (eval '(+ x amount)))))
+           (defun run-form (x) (eval x))
+           (defun install-via (form) (m/install (progn (eval form) (lambda (x) x))))
+           (defun via-iife (form)
+             (m/install (progn ((lambda (v) (eval v)) form) (lambda (x) x))))
+           (defun register-form () (m/install (lambda (x) (eval x))))"#,
+        &mut i,
+        &mut env,
+    )
+    .await
+    .unwrap();
+    for name in ["register", "register-form", "m/install", "m/report"] {
+        let mut root = env.borrow_mut();
+        let Some(Value::UserFunc { jit_code, body, .. }) = root.values.get_mut(name) else {
+            panic!("missing {name}");
+        };
+        assert!(jit_code.is_some(), "{name}");
+        body.clear();
+    }
+    for (src, expected) in [
+        ("(register) (m/report 3)", 13),
+        ("(setq amount 21) (m/report 3)", 24),
+        (
+            "(let ((n 1)) (m/install (lambda (x) (eval '(setq n (+ n x))))) (setq n 10) (m/report 5) n)",
+            15,
+        ),
+        (
+            "(m/install (lambda (x) (eval (list '+ x 2)))) (m/report 5)",
+            7,
+        ),
+        ("(run-form '(let ((v 5)) (+ v amount)))", 26),
+        ("(install-via '(let ((v 1)) v)) (m/report 7)", 7),
+        ("(via-iife '(let ((v 1)) v)) (m/report 8)", 8),
+        ("(register-form) (m/report '(+ 4 5))", 9),
+        ("(m/install run-form) (m/report 9)", 9),
+        ("(if (nil? (m/report '())) 1 0)", 1),
+        ("(if (nil? (m/report '(if (= (+ 1 2) 3) () 42))) 1 0)", 1),
+        ("(if (nil? (m/report '(quote ()))) 1 0)", 0),
+        ("(try (m/report '(/ 1 0)) (catch e 42))", 42),
+        (
+            "(try (m/install (lambda (x) (eval '(setq m/report 0)))) (catch e (m/report 8)))",
+            8,
+        ),
+        ("(m/report '(+ 5 (* 2 3)))", 11),
+        (r#"(try (m/report '(load "bad")) (catch e 77))"#, 77),
+        ("(m/report '(+ 3 4))", 7),
+        (
+            "(setq / (lambda (a b) (macroexpand a))) (m/report '(+ 3 4))",
+            7,
+        ),
+        (
+            "(defun + (a b) (setq * -) true) (m/report '(if (+ 1 2) (* 1 2) 0))",
+            -1,
+        ),
+        ("(setq + (lambda (a b) 88)) (m/report '(+ 3 4))", 88),
+    ] {
+        assert_eq!(
+            eval_str(src, &mut i, &mut env)
+                .await
+                .unwrap_or_else(|e| panic!("{src} {e:?}")),
+            Value::Integer(expected),
+            "{src}"
+        );
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -578,8 +663,9 @@ async fn registered_callbacks_run_machine_code_and_share_live_bindings() {
         ("(register) (t/report 3)", 13),
         ("(setq amount 20) (t/report 3)", 23),
         ("(defun adjust (x) (- amount x)) (t/report 3)", 17),
+        ("(defun adjust (x) (eval '(+ x amount))) (t/report 3)", 23),
         (
-            "(defun adjust (x) (eval x)) (try (t/report 3) (catch e 99))",
+            "(defun adjust (x) (macroexpand x)) (try (t/report 3) (catch e 99))",
             99,
         ),
         ("(defun adjust (x) (+ x 30)) (t/report 3)", 33),
@@ -593,7 +679,7 @@ async fn registered_callbacks_run_machine_code_and_share_live_bindings() {
         ),
         ("(t/report 3)", 45),
         (
-            "(try (t/install (lambda (x) (eval x))) 0 (catch e (t/report 1)))",
+            "(try (t/install (lambda (x) (macroexpand x))) 0 (catch e (t/report 1)))",
             46,
         ),
         (

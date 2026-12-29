@@ -279,6 +279,7 @@ Registered into the default environment.
 - `dlisp_butlast` — runtime/src/lists.rs:198
 - `dlisp_call_closure` — runtime/src/constructors.rs:119
 - `dlisp_call_user_main` — runtime/src/task.rs:166
+- `dlisp_callback_eval` — runtime/src/callback_eval.rs:165
 - `dlisp_car` — runtime/src/lists.rs:9
 - `dlisp_cdr` — runtime/src/lists.rs:22
 - `dlisp_chan_close` — runtime/src/concurrency.rs:686

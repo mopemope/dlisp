@@ -291,6 +291,10 @@ impl JIT {
             "dlisp_update_get",
             dlisp_runtime::dlisp_update_get as *const u8,
         );
+        builder.symbol(
+            "dlisp_callback_eval",
+            dlisp_runtime::dlisp_callback_eval as *const u8,
+        );
         builder.symbol("dlisp_apply", dlisp_runtime::dlisp_apply as *const u8);
         builder.symbol(
             "dlisp_txn_apply",

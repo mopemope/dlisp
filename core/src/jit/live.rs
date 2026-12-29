@@ -765,7 +765,7 @@ impl crate::interpreter::Interpreter {
         ];
         syntax.extend_from_slice(&factory_body);
         let syntax = Value::list(syntax);
-        if !crate::forms::defun::can_compile_adapter(&self.jit, &scope, &syntax) {
+        if !crate::forms::defun::can_compile_adapter(&self.jit, &scope, &syntax, persistent) {
             return None;
         }
         // A temporary factory may have been built before the live global

@@ -27,6 +27,7 @@ pub struct BuiltinDefinitions {
     pub dlisp_merge: FuncId,
     pub dlisp_select_keys: FuncId,
     pub dlisp_get: FuncId,
+    pub dlisp_callback_eval: FuncId,
     pub dlisp_make_cons: FuncId,
     pub dlisp_cons: FuncId,
     pub dlisp_make_float: FuncId,
@@ -310,6 +311,9 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
     make_cons_sig.params.push(AbiParam::new(int));
     make_cons_sig.params.push(AbiParam::new(int));
     make_cons_sig.returns.push(AbiParam::new(int));
+    let callback_eval_id = module
+        .declare_function("dlisp_callback_eval", Linkage::Import, &call_sig)
+        .map_err(|e| e.to_string())?;
     let make_cons_id = module
         .declare_function("dlisp_make_cons", Linkage::Import, &make_cons_sig)
         .map_err(|e| e.to_string())?;
@@ -1143,6 +1147,7 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
         dlisp_merge: merge_id,
         dlisp_select_keys: select_keys_id,
         dlisp_get: get_id,
+        dlisp_callback_eval: callback_eval_id,
         dlisp_make_cons: make_cons_id,
         dlisp_cons: cons_id,
         dlisp_make_float: make_float_id,

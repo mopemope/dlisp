@@ -373,7 +373,7 @@ impl crate::interpreter::Interpreter {
         expr: &Value,
         env: &Environment,
     ) -> Option<crate::jit_runner::JitCall> {
-        if !crate::forms::defun::can_compile_adapter(&self.jit, env, expr) {
+        if !crate::forms::defun::can_compile_adapter(&self.jit, env, expr, false) {
             return None;
         }
         // Reuse the machine code, never the cells of a previous invocation.
@@ -433,7 +433,7 @@ impl crate::interpreter::Interpreter {
                 code
             } else {
                 let uses = super::script_io::dependencies(args, rest_param.as_ref(), body);
-                if !crate::forms::defun::can_compile_adapter(&self.jit, &scope, &lambda())
+                if !crate::forms::defun::can_compile_adapter(&self.jit, &scope, &lambda(), false)
                     || uses.may_save_callback
                     || uses.writes_free_variable
                     || uses.names.iter().any(|n| {

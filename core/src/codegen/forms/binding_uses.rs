@@ -177,6 +177,17 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
     let args = analyzed_args(op, args);
     match (op.as_str(), args) {
         ("quote", _) => {}
+        ("eval", [arg]) => {
+            if let Some(form) = crate::forms::defun::quoted_eval(args) {
+                visit_expr(form, bound, in_lambda, uses);
+            } else {
+                visit_expr(arg, bound, in_lambda, uses);
+                // Dynamic calls must use the same live slots as direct calls.
+                for &name in dlisp_runtime::callback_eval::OPERATORS {
+                    visit_expr(&Value::Symbol(name.into()), bound, in_lambda, uses);
+                }
+            }
+        }
         ("backquote", [template, ..]) => visit_template(template, 1, bound, in_lambda, uses),
         // These special forms can block a local task, even though the
         // operator itself is not a variable or a replaceable builtin.
