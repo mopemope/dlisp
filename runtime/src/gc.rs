@@ -98,6 +98,29 @@ pub fn gc_c_string(text: &str) -> Option<*mut std::ffi::c_char> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn shared_scalars_are_gc_bases_on_every_thread() {
+        let one = crate::dlisp_make_int(1) as usize;
+        std::thread::spawn(move || unsafe {
+            unsafe extern "C" {
+                fn GC_base(ptr: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+                fn GC_gcollect();
+            }
+            let value = crate::dlisp_make_int(1);
+            assert_eq!(GC_base(value.cast()), value.cast());
+            assert_ne!(super::GC_thread_is_registered(), 0);
+            assert_eq!(value as usize, one);
+            let pin = super::Root::new(value);
+            let weak = super::WeakLink::new(&pin);
+            drop(pin);
+            GC_gcollect();
+            assert!(weak.is_alive());
+            assert_eq!(crate::dlisp_make_int(1), value);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
     fn allocation_registers_rust_worker_with_gc() {
         super::dlisp_gc_init();
         std::thread::spawn(|| {
@@ -124,6 +147,32 @@ unsafe extern "C" {
     fn GC_move_disappearing_link(link: *mut *mut c_void, new_link: *mut *mut c_void) -> c_int;
     fn GC_unregister_disappearing_link(link: *mut *mut c_void) -> c_int;
 }
+
+/// Publish a process-lifetime, immutable scalar once per slot. Each value
+/// has its own GC base address, as required by the runtime's weak links.
+pub(crate) fn shared_scalar(
+    slot: &'static std::sync::OnceLock<usize>,
+    value: DlispValue,
+) -> *mut DlispValue {
+    // Register the calling thread even when it only sees cached values.
+    dlisp_gc_init();
+    *slot.get_or_init(|| {
+        assert!(matches!(
+            value.type_,
+            crate::value::ValueType::Int | crate::value::ValueType::Bool
+        ));
+        let layout = std::alloc::Layout::new::<DlispValue>();
+        unsafe {
+            let ptr = GC_malloc_atomic_uncollectable(layout.size()).cast::<DlispValue>();
+            if ptr.is_null() {
+                std::alloc::handle_alloc_error(layout);
+            }
+            ptr.write(value);
+            ptr as usize
+        }
+    }) as *mut DlispValue
+}
+
 /// JIT machine code can retain an absolute slot address after its module
 /// is gone. Keep the word mapped as long as the code, and let Boehm trace
 /// each value written by generated code (including writes during a call).
@@ -203,7 +252,8 @@ pub struct WeakLink {
 
 impl WeakLink {
     /// # Safety
-    /// The root must point to the beginning of a collectable GC allocation.
+    /// The root must point to the beginning of a live GC allocation.
+    /// Uncollectable targets such as shared scalars remain alive.
     pub unsafe fn new(root: &Root) -> Self {
         dlisp_gc_init();
         let layout = std::alloc::Layout::new::<*mut c_void>();

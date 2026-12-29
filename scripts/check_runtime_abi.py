@@ -2,8 +2,8 @@
 """Check runtime extern signatures against explicit Cranelift import signatures.
 
 This recognizes the declaration style in codegen/builtins.rs, not arbitrary Rust.
-Unknown linked types/declarations fail closed. It checks ABI widths and arity,
-not pointee types, ownership, struct layouts or calling-convention attributes.
+Unknown linked types/declarations fail closed. It checks ABI widths, arity and
+zero extension of bool arguments. It does not check ownership or struct layouts.
 """
 import argparse
 from pathlib import Path
@@ -32,13 +32,15 @@ def split_params(text):
     return [item for item in result if item]
 
 
-def abi_type(text):
+def abi_type(text, *, argument=False):
     text = text.strip()
     if text.startswith(("*", "&")) or 'extern "C" fn' in text:
         return "ptr"
     if text in ("usize", "isize"):
         return "ptr"
-    mapping = {"bool": "I8", "i8": "I8", "u8": "I8", "i16": "I16", "u16": "I16",
+    if text == "bool":
+        return "I8 uext" if argument else "I8"
+    mapping = {"i8": "I8", "u8": "I8", "i16": "I16", "u16": "I16",
                "i32": "I32", "u32": "I32", "i64": "I64", "u64": "I64", "f32": "F32", "f64": "F64"}
     if text not in mapping:
         raise ValueError(f"unsupported runtime ABI type: {text}")
@@ -61,7 +63,7 @@ def runtime_signatures(source):
         params = split_params(source[start:end - 1])
         returns = source[end:source.index("{", end)].strip()
         signatures[match[1]] = (
-            [abi_type(param.split(":", 1)[1]) for param in params],
+            [abi_type(param.split(":", 1)[1], argument=True) for param in params],
             [] if not returns or returns == "-> ()" else [abi_type(returns.removeprefix("->").strip())],
         )
     return signatures
@@ -74,18 +76,23 @@ def codegen_signatures(source):
     recognized_accesses = 0
     pattern = re.compile(
         r"let mut (\w+) = module\.make_signature\(\);"
-        r"|(\w+)\.(params|returns)\.push\(AbiParam::new\((int|types::\w+)\)\);"
+        r"|(\w+)\.(params|returns)\.push\(AbiParam::new\((int|types::\w+)\)(\.uext\(\))?\);"
         r'|\.declare_function\(\s*"(dlisp_\w+)"\s*,\s*Linkage::Import\s*,\s*&(\w+)\s*,?\s*\)'
     )
     for match in pattern.finditer(source):
-        name, used, side, kind, symbol, signature = match.groups()
+        name, used, side, kind, extension, symbol, signature = match.groups()
         if name:
             signatures[name] = ([], [])
         elif used:
             recognized_accesses += 1
             if used not in signatures:
                 raise ValueError(f"unknown signature variable: {used}")
-            signatures[used][0 if side == "params" else 1].append("ptr" if kind == "int" else kind.removeprefix("types::"))
+            ty = "ptr" if kind == "int" else kind.removeprefix("types::")
+            if extension:
+                if ty != "I8" or side != "params":
+                    raise ValueError(f"unsupported ABI extension: {ty} {extension}")
+                ty += " uext"
+            signatures[used][0 if side == "params" else 1].append(ty)
         else:
             if signature not in signatures:
                 raise ValueError(f"unknown declaration signature: {signature}")

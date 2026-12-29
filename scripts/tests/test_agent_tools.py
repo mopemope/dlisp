@@ -245,10 +245,22 @@ module.declare_function("dlisp_make_int", Linkage::Import, &sig);'''
         with self.assertRaises(ValueError):
             module("check_runtime_abi").codegen_signatures(source)
 
+    def test_bool_argument_requires_zero_extension(self):
+        abi = module("check_runtime_abi")
+        runtime = abi.runtime_signatures('pub extern "C" fn dlisp_bool(value: bool) -> bool { }')
+        self.assertEqual(runtime["dlisp_bool"], (["I8 uext"], ["I8"]))
+        src = """let mut sig = module.make_signature();
+sig.params.push(AbiParam::new(types::I8));
+sig.returns.push(AbiParam::new(types::I8));
+module.declare_function("dlisp_bool", Linkage::Import, &sig);"""
+        self.assertTrue(abi.compare(abi.codegen_signatures(src), runtime))
+        extended = src.replace("types::I8)", "types::I8).uext()", 1)
+        self.assertEqual(abi.compare(abi.codegen_signatures(extended), runtime), [])
+
     def test_callback_parameter_is_one_pointer(self):
         abi = module("check_runtime_abi")
         signatures = abi.runtime_signatures('pub extern "C" fn dlisp_cb(f: extern "C" fn(*mut u8, i64) -> i64, x: bool) -> *mut u8 { }')
-        self.assertEqual(signatures["dlisp_cb"], (["ptr", "I8"], ["ptr"]))
+        self.assertEqual(signatures["dlisp_cb"], (["ptr", "I8 uext"], ["ptr"]))
 
     def test_multiline_import_trailing_comma(self):
         source = """let mut sig = module.make_signature();

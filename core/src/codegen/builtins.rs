@@ -291,7 +291,8 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
     closig.params.push(AbiParam::new(int));
     closig.params.push(AbiParam::new(int));
     closig.params.push(AbiParam::new(types::I64));
-    closig.params.push(AbiParam::new(types::I8));
+    // Rust's C ABI expects boolean arguments to be zero-extended.
+    closig.params.push(AbiParam::new(types::I8).uext());
     closig.returns.push(AbiParam::new(int));
     let closure_id = module
         .declare_function("dlisp_make_compiled_closure", Linkage::Import, &closig)
@@ -331,7 +332,7 @@ pub fn declare_builtins<M: Module>(module: &mut M) -> Result<BuiltinDefinitions,
 
     // dlisp_make_bool(bool) -> DlispValue*
     let mut make_bool_sig = module.make_signature();
-    make_bool_sig.params.push(AbiParam::new(types::I8)); // bool as i8
+    make_bool_sig.params.push(AbiParam::new(types::I8).uext());
     make_bool_sig.returns.push(AbiParam::new(int));
     let make_bool_id = module
         .declare_function("dlisp_make_bool", Linkage::Import, &make_bool_sig)
