@@ -176,6 +176,7 @@ impl AOTCompiler {
 
         let mut init_exprs = Vec::new();
         let mut functions = Vec::new();
+        let mut uses = crate::codegen::forms::binding_uses::AotUses::default();
         for expr in expanded_ast {
             if let Value::List(ref l) = expr
                 && let Some(Value::Symbol(s)) = l.first()
@@ -223,8 +224,18 @@ impl AOTCompiler {
                     idx += 1;
                 }
 
-                // Check the source name before mangling the entry point.
-                let needs_binding = self.codegen.global_variables.contains_key(&name);
+                // Only source expressions count as value references. A
+                // generated defun stub merely initializes a global slot.
+                if self.codegen.global_variables.contains_key(&name) {
+                    self.codegen.conditional_globals.insert(name.clone());
+                    init_exprs.push(Value::List(l[..3].to_vec().into()));
+                }
+                let locals = arg_names.iter().chain(rest_param.iter()).cloned().collect();
+                if uses.record(&l[3..], locals)
+                    && !name.starts_with(crate::forms::modules::INTERNAL_PREFIX)
+                {
+                    self.codegen.aot_callbacks.insert(name.clone());
+                }
                 if name == "main" {
                     name = "dlisp_user_main".to_string();
                     has_main = true;
@@ -248,19 +259,22 @@ impl AOTCompiler {
                         rest_param.clone(),
                     );
                 }
-                // A later setq reserves a global slot even for calls that
-                // precede the assignment. Populate it at the definition.
-                if needs_binding {
-                    init_exprs.push(Value::List(l[..3].to_vec().into()));
-                }
                 // Keep all expanded list allocations alive while their source
                 // addresses are in use, including during initializer lowering.
                 functions.push((name, arg_names, rest_param, expr));
                 continue;
             }
 
+            uses.record(std::slice::from_ref(&expr), Default::default());
             init_exprs.push(expr);
         }
+
+        // All signatures and global slots are now known, including forward
+        // references. Only callbacks get the bounded runtime eval lowering.
+        self.codegen
+            .aot_callbacks
+            .retain(|name| uses.values.contains(name));
+        self.validate_callback_eval(uses)?;
 
         for (name, arg_names, rest_param, definition) in &functions {
             let Value::List(items) = definition else {
@@ -307,6 +321,43 @@ impl AOTCompiler {
         })
     }
 
+    fn validate_callback_eval(
+        &self,
+        uses: crate::codegen::forms::binding_uses::AotUses,
+    ) -> Result<(), String> {
+        let env = self.env.borrow();
+        let private = crate::forms::modules::INTERNAL_PREFIX;
+        for op in uses.eval_calls {
+            if matches!(
+                op.as_str(),
+                "defvar" | "defun" | "recur" | "lambda" | "spawn"
+            ) || crate::forms::defun::is_interpreter_only_special_form(&op)
+                || matches!(env.get(&op), Some(Value::Macro { .. }))
+            {
+                return Err(format!("Unsupported form in callback eval: {op}"));
+            }
+        }
+        for name in uses.eval_names {
+            if name.starts_with(private)
+                || !(self.codegen.global_variables.contains_key(&name)
+                    || self.codegen.global_functions.contains_key(&name)
+                    || matches!(name.as_str(), "json-parse" | "json-stringify")
+                    || dlisp_runtime::builtin_values::id(&name).is_some())
+            {
+                return Err(format!("Unknown name in callback eval: {name}"));
+            }
+        }
+        for name in uses.eval_writes {
+            if name.starts_with(private)
+                || env.imports.reserved(&name)
+                || !self.codegen.global_variables.contains_key(&name)
+            {
+                return Err(format!("Cannot assign '{name}' in callback eval"));
+            }
+        }
+        Ok(())
+    }
+
     // Visit expressions in source order, while the compile-time environment
     // contains only macros and imports seen before this assignment.
     fn collect_global_bindings(&mut self, expr: &Value, conditional: bool) -> Result<(), String> {
@@ -330,9 +381,8 @@ impl AOTCompiler {
             }
             ("defvar", [Value::Symbol(name), init, ..]) => {
                 self.collect_global_bindings(init, true)?;
-                if conditional {
-                    self.codegen.conditional_globals.insert(name.clone());
-                }
+                // A callback can run before even an unconditional defvar.
+                self.codegen.conditional_globals.insert(name.clone());
                 self.codegen
                     .declare_global_variable(&mut self.module, name)?;
             }

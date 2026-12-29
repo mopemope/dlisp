@@ -1,4 +1,4 @@
-//! Dynamic syntax passed to a retained JIT callback. Quoted forms known
+//! Dynamic syntax passed to a compiled callback. Quoted forms known
 //! at compile time use normal codegen. Never resolve runtime data as a
 //! linker symbol or borrow an evaluator frame from a previous invocation.
 use crate::errors::raise_message;
@@ -59,7 +59,10 @@ impl<'a> Expr<'a> {
         }
         *budget -= 1;
         unsafe {
-            match (*form).type_ {
+            let Some(input) = form.as_ref() else {
+                return Err("Missing callback eval value".into());
+            };
+            match input.type_ {
                 ValueType::Symbol => {
                     return lookup(env, CStr::from_ptr((*form).payload.str_val)).map(Self::Read);
                 }
@@ -75,19 +78,25 @@ impl<'a> Expr<'a> {
             let Some((op, mut rest)) = list_cell(form) else {
                 return Ok(Self::Nil);
             };
-            if (*op).type_ != ValueType::Symbol {
+            if !op.as_ref().is_some_and(|v| v.type_ == ValueType::Symbol) {
                 return Err("Expected a symbol in callback eval".into());
             }
             let name = CStr::from_ptr((*op).payload.str_val);
             let mut args = Vec::new();
             while let Some((arg, tail)) = list_cell(rest) {
+                if arg.is_null() {
+                    return Err("Missing callback eval argument".into());
+                }
                 if args.len() >= *budget {
                     return Err("callback eval expression too large".into());
                 }
                 args.push(arg);
                 rest = tail;
             }
-            if !matches!((*rest).type_, ValueType::Nil | ValueType::List) {
+            if !rest
+                .as_ref()
+                .is_some_and(|v| matches!(v.type_, ValueType::Nil | ValueType::List))
+            {
                 return Err("Improper list in callback eval".into());
             }
             let mut parse = |v| Self::parse(v, env, depth - 1, budget);
@@ -158,7 +167,7 @@ impl<'a> Expr<'a> {
 }
 
 /// # Safety
-/// The JIT passes a live Lisp form and a traced array of `count`
+/// Generated code passes a live Lisp form or null and a traced array of `count`
 /// bindings. Each name is a Lisp string and each slot is an aligned
 /// atomic word containing a live value, pending marker, or null.
 #[unsafe(no_mangle)]
@@ -177,4 +186,17 @@ pub unsafe extern "C" fn dlisp_callback_eval(
     };
     std::hint::black_box((form, env));
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_form_raises_a_catchable_error() {
+        let bindings: [Binding; 0] = [];
+        let result = unsafe { dlisp_callback_eval(std::ptr::null_mut(), bindings.as_ptr(), 0) };
+        assert_eq!(result, dlisp_throw_sentinel());
+        assert!(!crate::dlisp_take_thrown().is_null());
+    }
 }

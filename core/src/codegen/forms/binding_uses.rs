@@ -2,7 +2,7 @@ use crate::ast::Value;
 use crate::forms::defun::{
     analyzed_args, collect_binding_names, is_codegen_special_form, is_interpreter_only_special_form,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Default)]
 struct VariableUse {
@@ -10,8 +10,36 @@ struct VariableUse {
     captured: bool,
 }
 
+// AOT has no evaluator at the call boundary. Use the same lexical walk
+// as capture analysis to distinguish a function passed as a value from
+// a direct call or a shadowing local. Inspect quoted code before a lambda
+// can turn an unresolved free name into an external linker symbol.
 #[derive(Default)]
-struct Uses {
+pub(crate) struct AotUses {
+    pub values: HashSet<String>,
+    pub eval_names: BTreeSet<String>,
+    pub eval_writes: BTreeSet<String>,
+    pub eval_calls: BTreeSet<String>,
+}
+
+impl AotUses {
+    // Return whether this function itself evaluates code. Nested lambdas
+    // determine their own eligibility when their captures are collected.
+    pub fn record(&mut self, body: &[Value], bound: HashSet<String>) -> bool {
+        let mut uses = Uses {
+            aot: Some(self),
+            ..Default::default()
+        };
+        visit_body(body, &bound, false, &mut uses);
+        uses.direct_eval
+    }
+}
+
+#[derive(Default)]
+struct Uses<'a> {
+    aot: Option<&'a mut AotUses>,
+    quoted: bool,
+    direct_eval: bool,
     variables: HashMap<String, VariableUse>,
     writes_unrestricted_global: bool,
     stores_in_registry: bool,
@@ -23,6 +51,7 @@ struct Uses {
 
 pub(crate) struct Symbols {
     pub names: Vec<String>,
+    pub direct_eval: bool,
     pub streams_records: bool,
     pub lambda_needs_scope: bool,
     pub may_save_callback: bool,
@@ -46,6 +75,7 @@ pub(crate) fn symbols(body: &[Value], args: &[String]) -> Symbols {
     names.sort();
     Symbols {
         names,
+        direct_eval: uses.direct_eval,
         streams_records: uses.streams_records,
         lambda_needs_scope: uses.lambda_needs_scope,
         may_save_callback: uses.may_save_callback,
@@ -118,6 +148,12 @@ fn visit_body(body: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
 fn visit_expr(expr: &Value, bound: &HashSet<String>, in_lambda: bool, uses: &mut Uses) {
     match expr {
         Value::Symbol(name) if !bound.contains(name) => {
+            if let Some(aot) = &mut uses.aot {
+                aot.values.insert(name.clone());
+                if uses.quoted {
+                    aot.eval_names.insert(name.clone());
+                }
+            }
             uses.variables.entry(name.clone()).or_default().captured |= in_lambda;
         }
         Value::List(list) => visit_list(list, bound, in_lambda, uses),
@@ -172,19 +208,30 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
         visit_body(list, bound, in_lambda, uses);
         return;
     };
+    if let Some(aot) = &mut uses.aot
+        && uses.quoted
+        && op != "quote"
+    {
+        aot.eval_calls.insert(op.clone());
+    }
     uses.spawns |= op == "spawn";
     uses.may_save_callback |= matches!(op.as_str(), "lambda" | "spawn" | "throw" | "defvar");
     let args = analyzed_args(op, args);
     match (op.as_str(), args) {
         ("quote", _) => {}
         ("eval", [arg]) => {
+            uses.direct_eval |= !in_lambda;
             if let Some(form) = crate::forms::defun::quoted_eval(args) {
+                let previous = std::mem::replace(&mut uses.quoted, true);
                 visit_expr(form, bound, in_lambda, uses);
+                uses.quoted = previous;
             } else {
                 visit_expr(arg, bound, in_lambda, uses);
                 // Dynamic calls must use the same live slots as direct calls.
                 for &name in dlisp_runtime::callback_eval::OPERATORS {
-                    visit_expr(&Value::Symbol(name.into()), bound, in_lambda, uses);
+                    if !bound.contains(name) {
+                        uses.variables.entry(name.into()).or_default().captured |= in_lambda;
+                    }
                 }
             }
         }
@@ -264,6 +311,11 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
                 if let Value::Symbol(name) = target
                     && !bound.contains(name)
                 {
+                    if let Some(aot) = &mut uses.aot
+                        && uses.quoted
+                    {
+                        aot.eval_writes.insert(name.clone());
+                    }
                     let usage = uses.variables.entry(name.clone()).or_default();
                     usage.written = true;
                     usage.captured |= in_lambda;
@@ -295,8 +347,17 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
                 && (bound.contains(op)
                     || op == "pmap"
                     || crate::forms::defun::is_callback_form(op));
-            if !is_codegen_special_form(op) && !is_interpreter_only_special_form(op) {
-                visit_expr(head, bound, in_lambda, uses);
+            if !is_codegen_special_form(op)
+                && !is_interpreter_only_special_form(op)
+                && !bound.contains(op)
+            {
+                uses.variables.entry(op.clone()).or_default().captured |= in_lambda;
+                if let Some(aot) = &mut uses.aot
+                    && uses.quoted
+                    && !crate::codegen::COMPILED_BUILTINS.contains(&op.as_str())
+                {
+                    aot.eval_names.insert(op.clone());
+                }
             }
             visit_body(args, bound, in_lambda, uses);
         }

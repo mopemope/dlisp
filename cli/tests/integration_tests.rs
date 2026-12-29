@@ -2167,7 +2167,103 @@ fn local_imports_jit_relayed_hierarchy_updates() {
 }
 
 #[test]
-fn local_imports_jit_eval_callback_evaluates_once_and_keeps_aot_boundary() {
+fn aot_eval_callbacks_validate_before_running_and_preserve_bindings() {
+    let (_dir, entry, binary) = write_temp_script(
+        "entry",
+        r#"
+        (defun apply-form (form) (eval form))
+        (defvar saved [apply-form])
+        (defvar bias 2)
+        (print (map (lambda (x) (eval '(+ x bias))) [3 4]))
+        (print ((nth saved 0) '(if (= 3 3) (* 2 4) (/ 1 0))))
+        (print (map (lambda (x) (eval (list '+ x 1))) [1 3]))
+        (print (try ((nth saved 0) '(+ 1 (load "unused"))) (catch e :unsupported)))
+        (print ((nth saved 0) 7))
+        (defvar form 1)
+        (dotimes (i 63) (setq form (list '+ 1 form)))
+        (print (apply-form form))
+        (print (try (apply-form (list '+ 1 form)) (catch e :limit)))
+        (print (apply-form '(+ 1 2)))
+        (if false (defvar missing 4))
+        (print (try ((lambda () (eval 'missing))) (catch e :unbound)))"#,
+    );
+    dlisp_cmd()
+        .args(["compile", "-O"])
+        .arg(&entry)
+        .arg("-o")
+        .arg(&binary)
+        .assert()
+        .success();
+    Command::new(binary)
+        .assert()
+        .success()
+        .stdout("[5 6]\n8\n[2 4]\n:unsupported\n7\n64\n:limit\n3\n:unbound\n");
+}
+
+#[test]
+fn aot_eval_catches_missing_globals_returned_by_helpers() {
+    let (_dir, entry, binary) = write_temp_script(
+        "entry",
+        r#"
+        (if false (defvar x 4))
+        (defun g () x)
+        (print (try ((lambda () (eval (g)))) (catch e :missing)))
+        (print (try ((lambda (p) (eval p)) (g)) (catch e :argument)))
+        (print (try ((lambda () (eval (list '+ 1 (g))))) (catch e :list)))
+        (print (try ((lambda () (eval '(g)))) (catch e :quoted)))
+        (print (try ((lambda () (eval 'later))) (catch e :early)))
+        (print (try ((lambda () (eval '(setq later 4)))) (catch e :write)))
+        (defun writer () (setq later 8))
+        (print (try ((lambda () (eval '(writer)))) (catch e :indirect)))
+        (defvar later nil)
+        (print ((lambda () (eval 'later))))"#,
+    );
+    let expected = ":missing\n:argument\n:list\n:quoted\n:early\n:write\n:indirect\nnil\n";
+    dlisp_cmd().arg(&entry).assert().success().stdout(expected);
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&entry)
+        .arg("-o")
+        .arg(&binary)
+        .assert()
+        .success();
+    Command::new(binary).assert().success().stdout(expected);
+}
+
+#[test]
+fn aot_eval_rejects_noncallbacks_and_invalid_quoted_code() {
+    let (dir, entry, binary) = write_temp_script("entry", "");
+    fs::write(dir.path().join("m.lisp"), "(defvar n 1) (export n)").unwrap();
+    for source in [
+        "(eval '(+ 1 2))",
+        "(defun f (x) (eval x)) (f 1)",
+        "(defun + (x) (eval x)) (print (+ 33))",
+        "(defvar eval (lambda (z) 99)) (print (eval '(+ 2 3)))",
+        "(defun normal (eval) (eval '(+ 2 3))) (normal (lambda (z) 77))",
+        "(print ((lambda () (eval 'map))))",
+        "(print ((lambda () (eval '(+ x 1)))))",
+        "(defun f (x) (eval x)) (print 'f) (let ((f 2)) (print f))",
+        "(map (lambda (x) (eval '(load x))) [1])",
+        "(map (lambda (x) (eval '(unknown x))) [1])",
+        "(map (lambda (x) (eval '(defvar n x))) [1])",
+        "(defmacro m (x) x) (map (lambda (x) (eval '(m x))) [1])",
+        r#"(import "m.lisp" :as m) (map (lambda (x) (eval '(setq m/n x))) [1])"#,
+    ] {
+        fs::write(&entry, source).unwrap();
+        dlisp_cmd()
+            .arg("compile")
+            .arg(&entry)
+            .arg("-o")
+            .arg(&binary)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("eval"));
+        assert!(!binary.exists(), "{source}");
+    }
+}
+
+#[test]
+fn local_imports_eval_callbacks_match_jit_and_aot() {
     let (dir, entry, binary) = write_temp_script(
         "entry",
         r#"
@@ -2178,7 +2274,23 @@ fn local_imports_jit_eval_callback_evaluates_once_and_keeps_aot_boundary() {
         (register)
         (print (t/report '(+ 5 6)))
         (print (try (t/report '(load "unused")) (catch e :rejected)))
-        (print (t/report 12))"#,
+        (print (t/report 12))
+        (defvar amount 10)
+        (t/install (lambda (x) (eval '(+ amount x))))
+        (setq amount 20)
+        (print (t/report 2))
+        (let ((n 3))
+          (t/install (lambda (x) (eval '(setq n (+ n x)))))
+          (setq n 40)
+          (print (t/report 2))
+          (print n))
+        (print (t/report 1))
+        (defun run-form (x) (eval x))
+        (t/install run-form)
+        (print (try (t/report '(/ 1 0)) (catch e :caught)))
+        (print (t/report '(if (< 2 3) (* 2 3) (/ 1 0))))
+        (setq + (lambda (a b) 77))
+        (print (t/report '(+ 1 2)))"#,
     );
     fs::write(
         dir.path().join("types.lisp"),
@@ -2190,12 +2302,13 @@ fn local_imports_jit_eval_callback_evaluates_once_and_keeps_aot_boundary() {
         (export install report)"#,
     )
     .unwrap();
+    let expected = ":eval\n11\n:eval\n:rejected\n:eval\n12\n22\n42\n42\n43\n:caught\n6\n77\n";
     let result = dlisp_cmd()
         .arg("--explain-jit")
         .arg(&entry)
         .assert()
         .success()
-        .stdout(":eval\n11\n:eval\n:rejected\n:eval\n12\n");
+        .stdout(expected);
     let log = String::from_utf8_lossy(&result.get_output().stderr);
     for name in ["register", "t/install", "t/report"] {
         assert!(log.contains(&format!("JIT {name}: compiled")), "{log}");
@@ -2207,9 +2320,9 @@ fn local_imports_jit_eval_callback_evaluates_once_and_keeps_aot_boundary() {
         .arg("-o")
         .arg(&binary)
         .assert()
-        .failure()
-        .stderr(predicate::str::contains("eval"));
-    assert!(!binary.exists());
+        .success()
+        .stdout(predicate::str::contains(":eval").not());
+    Command::new(binary).assert().success().stdout(expected);
 }
 
 #[test]

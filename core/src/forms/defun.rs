@@ -61,9 +61,8 @@ pub(crate) fn is_callback_form(name: &str) -> bool {
     )
 }
 
-/// Special forms registered in the interpreter that have no codegen
-/// lowering. AOT compilation must reject them with an explicit error
-/// instead of emitting unresolvable symbols.
+/// Forms that cannot be lowered as ordinary calls. Callback eval has
+/// a dedicated, checked lowering. Other uses must never become imports.
 ///
 /// The collection higher-order forms
 /// lower through runtime builtins and are listed in

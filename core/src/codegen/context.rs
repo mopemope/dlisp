@@ -23,6 +23,7 @@ pub struct ClosureForm {
 
 pub struct FunctionTranslationContext<'a, 'func, M: Module> {
     pub jit: bool,
+    pub callback_eval: bool,
     pub builder: &'a mut FunctionBuilder<'func>,
     pub module: &'a mut M,
     pub builtins: &'a Builtins,
@@ -355,11 +356,9 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 .builder
                 .ins()
                 .atomic_load(self.ptr_type, MemFlagsData::new(), value);
-            // A module initializer can call a function that reads a protocol
-            // before its defvar runs. A null slot is not Lisp nil.
-            if self.resolves_to_global(name)
-                && (self.jit || name.starts_with(crate::forms::modules::INTERNAL_PREFIX))
-            {
+            // A skipped or later defvar leaves a null slot. Check at
+            // the read, even in helpers whose result feeds a callback.
+            if self.resolves_to_global(name) {
                 self.check_initialized(loaded, &format!("Undefined symbol: {name}"))?;
             } else if self.jit && self.captured_vars.contains_key(name) {
                 // A captured lexical cell can be changed by the evaluator
@@ -629,7 +628,8 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 "setq" => self.compile_setq(list),
                 "defvar" => self.compile_defvar(list),
                 "if" => crate::codegen::forms::if_expr::compile_if(self, list),
-                "eval" if self.jit => self.compile_callback_eval(&list[1..]),
+                "eval" if self.jit || self.callback_eval => self.compile_callback_eval(&list[1..]),
+                "eval" => Err("AOT supports eval only in callbacks".into()),
                 "try" => crate::codegen::forms::try_catch::compile_try(self, list),
                 "throw" => crate::codegen::forms::try_catch::compile_throw(self, list),
                 "progn" | "do" => crate::codegen::forms::control::compile_progn(self, list),
@@ -1076,8 +1076,12 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             };
             let val = self.compile_expr(&args[i + 1])?;
             if self.conditional_globals.contains(symbol) && self.resolves_to_global(symbol) {
-                // A skipped defvar leaves a null slot. Lisp nil is a real value.
-                let current = self.resolve_variable(symbol)?;
+                // Preserve the assignment diagnostic even for a skipped defvar.
+                let (slot, _) = self.capture_variable(symbol)?;
+                let current =
+                    self.builder
+                        .ins()
+                        .atomic_load(self.ptr_type, MemFlagsData::new(), slot);
                 self.check_initialized(current, &format!("Undefined variable '{symbol}'"))?;
             }
             self.assign_symbol(symbol, val)?;

@@ -275,6 +275,7 @@ pub struct CodeGen {
 
     pub builtins_initialized: bool,
     pub(crate) jit: bool,
+    pub(crate) aot_callbacks: std::collections::HashSet<String>,
     pub global_functions: HashMap<String, FunctionMetadata>,
     pub global_variables: HashMap<String, DataId>,
     pub conditional_globals: std::collections::HashSet<String>,
@@ -289,6 +290,7 @@ impl Default for CodeGen {
             data_ctx: DataDescription::new(),
             builtins_initialized: false,
             jit: false,
+            aot_callbacks: Default::default(),
             global_functions: HashMap::new(),
             global_variables: HashMap::new(),
             conditional_globals: Default::default(),
@@ -473,6 +475,7 @@ impl CodeGen {
         let compile_result = (|| {
             let mut trans_ctx = FunctionTranslationContext {
                 jit: self.jit,
+                callback_eval: self.aot_callbacks.contains(name),
                 builder: &mut builder,
                 module,
                 builtins: &builtins,
@@ -569,6 +572,7 @@ impl CodeGen {
         let env_param = builder.block_params(entry_block)[0];
         let mut trans_ctx = FunctionTranslationContext {
             jit: self.jit,
+            callback_eval: false,
             builder: &mut builder,
             module,
             builtins: &builtins,
