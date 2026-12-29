@@ -91,6 +91,12 @@ enum Commands {
         /// Ask cc to use this linker (default: system linker)
         #[arg(long, value_parser = ["bfd", "gold", "lld", "mold"])]
         linker: Option<String>,
+        /// Link this runtime archive instead of searching for one
+        #[arg(long, value_name = "PATH")]
+        runtime: Option<PathBuf>,
+        /// Show the runtime path, inferred profile and linker on stderr
+        #[arg(long)]
+        explain_link: bool,
     },
 }
 
@@ -176,20 +182,30 @@ async fn run() -> anyhow::Result<()> {
                 optimize,
                 release,
                 linker,
+                runtime,
+                explain_link,
             } => {
-                compile::compile_file(file.clone(), output, optimize, release, linker.as_deref())
-                    .await
-                    .inspect_err(|error| {
-                        if diagnostics::enabled() {
-                            diagnostics::fail(
-                                &file.to_string_lossy(),
-                                "compile_error",
-                                "compile",
-                                &error.to_string(),
-                                None,
-                            );
-                        }
-                    })?;
+                compile::compile_file(
+                    file.clone(),
+                    output,
+                    optimize,
+                    release,
+                    linker.as_deref(),
+                    runtime,
+                    explain_link,
+                )
+                .await
+                .inspect_err(|error| {
+                    if diagnostics::enabled() {
+                        diagnostics::fail(
+                            &file.to_string_lossy(),
+                            "compile_error",
+                            "compile",
+                            &error.to_string(),
+                            None,
+                        );
+                    }
+                })?;
             }
         }
         return Ok(());

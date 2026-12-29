@@ -93,6 +93,7 @@ fn json_link_failures_clean_up_objects() {
         .env("DLISP_DIAGNOSTICS", "json")
         .arg("compile")
         .arg(&file)
+        .arg("--explain-link")
         .arg("-o")
         .arg(dir.path().join("missing/out"))
         .output()
