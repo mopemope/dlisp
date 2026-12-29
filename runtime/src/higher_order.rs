@@ -242,6 +242,72 @@ pub unsafe extern "C" fn dlisp_reduce(
     }
 }
 
+#[derive(Clone, Copy)]
+enum Predicate {
+    Some,
+    Every,
+    Find,
+}
+
+unsafe fn search(
+    func: *mut DlispValue,
+    coll: *mut DlispValue,
+    predicate: Predicate,
+) -> *mut DlispValue {
+    unsafe {
+        let result = if coll.as_ref().is_some_and(|v| v.type_ == ValueType::Vector) {
+            // Copy the persistent root, not the elements. A callback may append
+            // to this same vector or trigger collection during the search.
+            let data = (*coll).payload.vector_val.as_ref().copied();
+            let items = data.iter().flat_map(|v| (0..v.len).map(|i| v.data.get(i)));
+            let result = search_items(func, items, predicate);
+            std::hint::black_box(data);
+            result
+        } else {
+            // Validate a whole list before invoking any callback.
+            let Some(items) = native_try!(collect_sequence(coll)) else {
+                let name = match predicate {
+                    Predicate::Some => "some",
+                    Predicate::Every => "every",
+                    Predicate::Find => "find",
+                };
+                return invalid_collection(name, coll);
+            };
+            search_items(func, items, predicate)
+        };
+        std::hint::black_box((func, coll));
+        result
+    }
+}
+
+unsafe fn search_items(
+    func: *mut DlispValue,
+    items: impl IntoIterator<Item = *mut DlispValue>,
+    predicate: Predicate,
+) -> *mut DlispValue {
+    unsafe {
+        let mut ticks = NativeLoop::default();
+        for item in items {
+            native_try!(ticks.step());
+            let val = call_callback(func, &[item]);
+            if is_throw_sentinel(val) {
+                return val;
+            }
+            let truthy = !val.is_null() && dlisp_is_truthy(val) != 0;
+            match predicate {
+                Predicate::Some if truthy => return val,
+                Predicate::Every if !truthy => return crate::dlisp_make_bool(false),
+                Predicate::Find if truthy => return item,
+                _ => {}
+            }
+        }
+        match predicate {
+            Predicate::Every => crate::dlisp_make_bool(true),
+            _ => dlisp_make_nil(),
+        }
+    }
+}
+
 /// Returns the first truthy result of applying `func` to each element,
 /// or nil when every result is falsy (matching the interpreter `some`).
 ///
@@ -252,26 +318,7 @@ pub unsafe extern "C" fn dlisp_some(
     func: *mut DlispValue,
     coll: *mut DlispValue,
 ) -> *mut DlispValue {
-    unsafe {
-        let Some(elems) = native_try!(collect_sequence(coll)) else {
-            return invalid_collection("some", coll);
-        };
-
-        let mut ticks = NativeLoop::default();
-        for item in elems {
-            native_try!(ticks.step());
-            let val = call_callback(func, &[item]);
-            if is_throw_sentinel(val) {
-                return val; // propagate before any truthiness test
-            }
-            if !val.is_null() && dlisp_is_truthy(val) != 0 {
-                return val;
-            }
-        }
-
-        std::hint::black_box(coll);
-        dlisp_make_nil()
-    }
+    unsafe { search(func, coll, Predicate::Some) }
 }
 
 /// Returns true when `func` yields a truthy result for every element
@@ -284,28 +331,7 @@ pub unsafe extern "C" fn dlisp_every(
     func: *mut DlispValue,
     coll: *mut DlispValue,
 ) -> *mut DlispValue {
-    unsafe {
-        use crate::constructors::dlisp_make_bool;
-
-        let Some(elems) = native_try!(collect_sequence(coll)) else {
-            return invalid_collection("every", coll);
-        };
-
-        let mut ticks = NativeLoop::default();
-        for item in elems {
-            native_try!(ticks.step());
-            let val = call_callback(func, &[item]);
-            if is_throw_sentinel(val) {
-                return val; // propagate before any truthiness test
-            }
-            if val.is_null() || dlisp_is_truthy(val) == 0 {
-                return dlisp_make_bool(false);
-            }
-        }
-
-        std::hint::black_box(coll);
-        dlisp_make_bool(true)
-    }
+    unsafe { search(func, coll, Predicate::Every) }
 }
 
 /// Returns the first element for which `func` produces a truthy result,
@@ -318,26 +344,7 @@ pub unsafe extern "C" fn dlisp_find(
     func: *mut DlispValue,
     coll: *mut DlispValue,
 ) -> *mut DlispValue {
-    unsafe {
-        let Some(elems) = native_try!(collect_sequence(coll)) else {
-            return invalid_collection("find", coll);
-        };
-
-        let mut ticks = NativeLoop::default();
-        for item in elems {
-            native_try!(ticks.step());
-            let val = call_callback(func, &[item]);
-            if is_throw_sentinel(val) {
-                return val; // propagate before any truthiness test
-            }
-            if !val.is_null() && dlisp_is_truthy(val) != 0 {
-                return item;
-            }
-        }
-
-        std::hint::black_box(coll);
-        dlisp_make_nil()
-    }
+    unsafe { search(func, coll, Predicate::Find) }
 }
 
 /// Applies `func` to every element for side effects and returns nil

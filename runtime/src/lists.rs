@@ -187,7 +187,16 @@ pub unsafe extern "C" fn dlisp_last(val: *mut DlispValue) -> *mut DlispValue {
             return dlisp_make_nil();
         }
         match (*val).type_ {
-            ValueType::List | ValueType::Vector => {
+            ValueType::Vector => {
+                let Some(data) = (*val).payload.vector_val.as_ref() else {
+                    return dlisp_make_nil();
+                };
+                data.len
+                    .checked_sub(1)
+                    .map(|i| data.data.get(i))
+                    .unwrap_or_else(crate::constructors::nil_value)
+            }
+            ValueType::List => {
                 let elems = native_try!(collect_sequence(val)).unwrap_or_default();
                 elems
                     .last()
@@ -373,13 +382,15 @@ pub unsafe extern "C" fn dlisp_take(
                 build_list(&elems[..take_len])
             }
             ValueType::Vector => {
-                let elems = native_try!(collect_sequence(val)).unwrap_or_default();
-                let take_len = elems.len().min(n);
+                let Some(data) = (*val).payload.vector_val.as_ref() else {
+                    return dlisp_make_vector(0);
+                };
+                let take_len = data.len.min(n);
                 let rv = dlisp_make_vector(take_len);
                 let mut ticks = NativeLoop::default();
-                for e in &elems[..take_len] {
+                for idx in 0..take_len {
                     native_try!(ticks.step());
-                    dlisp_vector_push(rv, *e);
+                    dlisp_vector_push(rv, data.data.get(idx));
                 }
                 rv
             }

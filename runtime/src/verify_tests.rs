@@ -167,6 +167,46 @@ mod tests {
     }
 
     #[test]
+    fn vector_prefix_and_search_use_the_original_pages() {
+        unsafe extern "C" fn grow(v: *mut DlispValue, x: *mut DlispValue) -> *mut DlispValue {
+            unsafe {
+                // Encountering an appended item must terminate even on a regression.
+                if (*x).payload.int_val == 99 {
+                    return x;
+                }
+                dlisp_vector_push(v, dlisp_make_int(99));
+                dlisp_make_nil()
+            }
+        }
+
+        crate::task::with_gc_registered(|| unsafe {
+            let mut empty = DlispValue::new_vector(std::ptr::null_mut());
+            let v = dlisp_make_vector(0);
+            let callback = crate::dlisp_make_closure(v, grow as *const _);
+            for xs in [&mut empty as *mut DlispValue, v] {
+                assert_eq!((*crate::dlisp_last(xs)).type_, ValueType::Nil);
+                let prefix = crate::dlisp_take(dlisp_make_int(1), xs);
+                assert_eq!(unbox_int(dlisp_vector_count(prefix)), 0);
+                assert_eq!((*crate::dlisp_some(callback, xs)).type_, ValueType::Nil);
+                assert_eq!((*crate::dlisp_find(callback, xs)).type_, ValueType::Nil);
+                assert_eq!(
+                    crate::dlisp_every(callback, xs),
+                    crate::dlisp_make_bool(true)
+                );
+            }
+            for i in 0..17 {
+                dlisp_vector_push(v, dlisp_make_int(i));
+            }
+            let prefix = crate::dlisp_take(dlisp_make_int(16), v);
+            assert_eq!(unbox_int(crate::dlisp_last(prefix)), 15);
+            assert_eq!(unbox_int(crate::dlisp_last(v)), 16);
+            assert_eq!((*crate::dlisp_some(callback, v)).type_, ValueType::Nil);
+            assert_eq!(unbox_int(dlisp_vector_count(v)), 34);
+            assert_eq!(unbox_int(crate::dlisp_last(prefix)), 15);
+        });
+    }
+
+    #[test]
     fn test_higher_order_supports_vectors() {
         dlisp_gc_init();
 
