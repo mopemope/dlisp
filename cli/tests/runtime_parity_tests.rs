@@ -4784,3 +4784,19 @@ mod compiled_calls;
 
 #[path = "runtime_parity_tests/control_flow.rs"]
 mod control_flow;
+
+#[test]
+fn dotimes_preserves_wide_counts_and_private_counter() {
+    run_case_in_modes(
+        r#"(try (dotimes (i 9223372036854775807)
+                  (let ((read-index (lambda () i)))
+                    (print (read-index))
+                    (if (= i 2) (throw "done"))
+                    (setq i "changed")
+                    (print (read-index))))
+                (catch err (print (error-value err))))"#,
+        "0\nchanged\n1\nchanged\n2\ndone\n",
+        0,
+        &["interpreter", "checked-jit", "aot", "aot-release"],
+    );
+}
