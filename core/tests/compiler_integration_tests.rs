@@ -202,3 +202,29 @@ async fn compiler_distinguishes_different_sources_with_the_same_name() {
         .await
         .unwrap();
 }
+
+#[test]
+fn dotimes_uses_native_counter_after_validation() {
+    let mut module =
+        JITModule::new(JITBuilder::new(cranelift_module::default_libcall_names()).unwrap());
+    let funcs = declare_builtins(&mut module).unwrap();
+    let mut codegen = dlisp_core::codegen::CodeGen::new();
+    let body = dlisp_core::parser::parse("(dotimes (i n) i)").unwrap();
+    codegen
+        .compile(&mut module, "count", &["n".into()], &body)
+        .unwrap();
+
+    let uses = |id: cranelift_module::FuncId| {
+        codegen
+            .ctx
+            .func
+            .params
+            .user_named_funcs()
+            .values()
+            .any(|name| name.namespace == 0 && name.index == id.as_u32())
+    };
+    assert!(uses(funcs.dlisp_require_dotimes_count));
+    assert!(uses(funcs.dlisp_loop_checkpoint));
+    assert!(!uses(funcs.dlisp_lt));
+    assert!(!uses(funcs.dlisp_add));
+}

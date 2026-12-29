@@ -22,7 +22,7 @@ fn make_bool<M: Module>(
     Ok(ctx.builder.inst_results(call)[0])
 }
 
-/// Calls a `(DlispValue*) -> DlispValue*` runtime helper.
+/// Calls a one-argument runtime helper returning a value pointer.
 fn call_unary<M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
     func_id: cranelift_module::FuncId,
@@ -31,26 +31,6 @@ fn call_unary<M: Module>(
     let func = ctx.module.declare_func_in_func(func_id, ctx.builder.func);
     let call = ctx.builder.ins().call(func, &[arg]);
     Ok(ctx.builder.inst_results(call)[0])
-}
-
-/// Calls a `(DlispValue*, DlispValue*) -> DlispValue*` runtime helper.
-fn call_binary<M: Module>(
-    ctx: &mut FunctionTranslationContext<M>,
-    func_id: cranelift_module::FuncId,
-    arg0: IrValue,
-    arg1: IrValue,
-) -> Result<IrValue, String> {
-    let func = ctx.module.declare_func_in_func(func_id, ctx.builder.func);
-    let call = ctx.builder.ins().call(func, &[arg0, arg1]);
-    Ok(ctx.builder.inst_results(call)[0])
-}
-
-fn make_int<M: Module>(
-    ctx: &mut FunctionTranslationContext<M>,
-    value: i64,
-) -> Result<IrValue, String> {
-    let raw = ctx.builder.ins().iconst(types::I64, value);
-    call_unary(ctx, ctx.builtins.funcs.dlisp_make_int, raw)
 }
 
 fn compile_truthy<M: Module>(
@@ -358,11 +338,18 @@ pub fn compile_dotimes<M: Module>(
         count_val,
     )?;
     let count_val = ctx.escape_on_thrown(checked)?;
-    let zero_val = make_int(ctx, 0)?;
-    let one_val = make_int(ctx, 1)?;
-
-    let counter = ctx.builder.declare_var(ctx.ptr_type);
-    ctx.builder.def_var(counter, zero_val);
+    // Validation guarantees a non-negative Int. Keep the limit and the
+    // private counter unboxed even when the Lisp variable is reassigned.
+    let limit = ctx.builder.ins().load(
+        types::I64,
+        MemFlagsData::new(),
+        count_val,
+        std::mem::offset_of!(dlisp_runtime::value::DlispValue, payload) as i32,
+    );
+    let zero = ctx.builder.ins().iconst(types::I64, 0);
+    let zero_val = call_unary(ctx, ctx.builtins.funcs.dlisp_make_int, zero)?;
+    let counter = ctx.builder.declare_var(types::I64);
+    ctx.builder.def_var(counter, zero);
 
     // Assigning to the Lisp binding only affects the current iteration.
     ctx.push_scope(HashMap::new());
@@ -376,20 +363,21 @@ pub fn compile_dotimes<M: Module>(
 
     ctx.builder.switch_to_block(header_block);
     let i_val = ctx.builder.use_var(counter);
-    let cmp_val = call_binary(ctx, ctx.builtins.funcs.dlisp_lt, i_val, count_val)?;
-    let truthy = compile_truthy(ctx, cmp_val)?;
+    let truthy = ctx.builder.ins().icmp(IntCC::SignedLessThan, i_val, limit);
     ctx.builder
         .ins()
         .brif(truthy, body_block, &[], end_block, &[]);
 
     ctx.builder.switch_to_block(body_block);
     ctx.builder.seal_block(body_block);
-    ctx.assign_local(binding_var, i_val);
+    let index = call_unary(ctx, ctx.builtins.funcs.dlisp_make_int, i_val)?;
+    ctx.assign_local(binding_var, index);
     for expr in &list[2..] {
         ctx.compile_expr(expr)?;
         ensure_open_block(ctx);
     }
-    let next_val = call_binary(ctx, ctx.builtins.funcs.dlisp_add, i_val, one_val)?;
+    // i_val < limit <= i64::MAX, so the increment cannot overflow.
+    let next_val = ctx.builder.ins().iadd_imm_s(i_val, 1);
     checkpoint(ctx)?;
     ctx.builder.def_var(counter, next_val);
     ctx.builder.ins().jump(header_block, &[]);
