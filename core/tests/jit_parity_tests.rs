@@ -959,6 +959,19 @@ async fn computed_call_heads_run_once_before_arguments() {
            (try ((throw :head) (setq n 99)) (catch e (error-value e)))
            (try ((lambda (x) x)) (catch e :arity))
            n]))"#;
+    assert_probe_paths(source, "[2 :head :arity 3]").await;
+}
+
+#[tokio::test]
+async fn sequence_helpers_match_in_interpreter_and_jit() {
+    assert_probe_paths(
+        include_str!("fixtures/sequence_paths.lisp"),
+        "[nil nil [nil] [3] :hit 4 5 false 6 [4 5] (3 5) 0 6 4.5 8 :overflow :type]",
+    )
+    .await;
+}
+
+async fn assert_probe_paths(source: &str, expected: &str) {
     for compiled in [false, true] {
         let mut interpreter = Interpreter::new();
         let mut env = default_env();
@@ -982,7 +995,7 @@ async fn computed_call_heads_run_once_before_arguments() {
                 .eval(parse("(probe)").unwrap().remove(0), &mut env)
                 .await
                 .unwrap(),
-            parse("[2 :head :arity 3]").unwrap().remove(0)
+            parse(expected).unwrap().remove(0)
         );
     }
 }

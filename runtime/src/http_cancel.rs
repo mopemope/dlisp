@@ -465,6 +465,15 @@ pub extern "C" fn dlisp_loop_checkpoint() -> *mut crate::value::DlispValue {
     std::ptr::null_mut()
 }
 
+/// Eager collection checks cancellation for every full batch. Preserve
+/// its first check before callbacks even when a search short-circuits.
+pub fn check_input(len: usize) -> Result<(), String> {
+    if len >= 256 {
+        check()?;
+    }
+    Ok(())
+}
+
 /// Count work locally so cancellation of a large traversal never spills
 /// into a subsequent short call (e.g. a handler's cleanup or error reply).
 #[derive(Default)]
@@ -619,6 +628,41 @@ mod tests {
             .await;
         })
         .await;
+    }
+
+    #[test]
+    fn vector_search_checks_cancellation_before_the_first_callback_at_256() {
+        use crate::value::DlispValue;
+        unsafe extern "C" fn throw_item(
+            _env: *mut DlispValue,
+            x: *mut DlispValue,
+        ) -> *mut DlispValue {
+            crate::dlisp_throw(x)
+        }
+
+        let (guard, stream) = watch::channel(Server::new());
+        let request = Request::new(Source::Stream(stream));
+        drop(guard);
+        crate::task::with_gc_registered(|| unsafe {
+            let xs = crate::dlisp_make_vector(0);
+            let item = crate::dlisp_make_int(1);
+            for _ in 0..255 {
+                crate::dlisp_vector_push(xs, item);
+            }
+            let callback = crate::dlisp_make_closure(std::ptr::null_mut(), throw_item as *const _);
+            IO.sync_scope(request, || {
+                for search in [crate::dlisp_some, crate::dlisp_every, crate::dlisp_find] {
+                    assert_eq!(search(callback, xs), crate::dlisp_throw_sentinel());
+                    assert_eq!(crate::dlisp_take_thrown(), item);
+                }
+                crate::dlisp_vector_push(xs, item);
+                for search in [crate::dlisp_some, crate::dlisp_every, crate::dlisp_find] {
+                    assert_eq!(search(callback, xs), crate::dlisp_throw_sentinel());
+                    let thrown = crate::dlisp_take_thrown();
+                    assert_eq!(crate::print::format_lisp_value(thrown), CANCELLED);
+                }
+            });
+        });
     }
 
     #[test]

@@ -269,14 +269,14 @@ Registered into the default environment.
 
 - `dlisp_add` — runtime/src/arith.rs:93
 - `dlisp_append` — runtime/src/lists.rs:123
-- `dlisp_apply` — runtime/src/higher_order.rs:375
+- `dlisp_apply` — runtime/src/higher_order.rs:407
 - `dlisp_args` — runtime/src/sys.rs:194
 - `dlisp_atom_deref` — runtime/src/concurrency.rs:730
 - `dlisp_atom_new` — runtime/src/concurrency.rs:710
 - `dlisp_atom_p` — runtime/src/concurrency.rs:780
 - `dlisp_atom_reset` — runtime/src/concurrency.rs:748
 - `dlisp_builtin_function` — runtime/src/builtin_values.rs:451
-- `dlisp_butlast` — runtime/src/lists.rs:205
+- `dlisp_butlast` — runtime/src/lists.rs:214
 - `dlisp_call_closure` — runtime/src/constructors.rs:125
 - `dlisp_call_user_main` — runtime/src/task.rs:166
 - `dlisp_callback_eval` — runtime/src/callback_eval.rs:174
@@ -298,20 +298,20 @@ Registered into the default environment.
 - `dlisp_delete_file` — runtime/src/io.rs:111
 - `dlisp_dissoc` — runtime/src/maps.rs:303
 - `dlisp_div` — runtime/src/arith.rs:114
-- `dlisp_drop` — runtime/src/lists.rs:401
+- `dlisp_drop` — runtime/src/lists.rs:412
 - `dlisp_eq` — runtime/src/cmp.rs:217
 - `dlisp_error_p` — runtime/src/errors.rs:131
 - `dlisp_error_value` — runtime/src/errors.rs:143
-- `dlisp_every` — runtime/src/higher_order.rs:283
+- `dlisp_every` — runtime/src/higher_order.rs:355
 - `dlisp_exit` — runtime/src/sys.rs:233
 - `dlisp_file_exists` — runtime/src/io.rs:27
-- `dlisp_filter` — runtime/src/higher_order.rs:182
+- `dlisp_filter` — runtime/src/higher_order.rs:188
 - `dlisp_filter_csv` — runtime/src/records.rs:214
 - `dlisp_filter_json_lines` — runtime/src/records.rs:162
 - `dlisp_filter_tsv` — runtime/src/records.rs:258
-- `dlisp_find` — runtime/src/higher_order.rs:317
-- `dlisp_flatten` — runtime/src/lists.rs:332
-- `dlisp_for_each` — runtime/src/higher_order.rs:349
+- `dlisp_find` — runtime/src/higher_order.rs:368
+- `dlisp_flatten` — runtime/src/lists.rs:341
+- `dlisp_for_each` — runtime/src/higher_order.rs:381
 - `dlisp_gc_init` — runtime/src/gc.rs:65
 - `dlisp_gc_malloc` — runtime/src/gc.rs:72
 - `dlisp_generate_csv` — runtime/src/records.rs:225
@@ -394,7 +394,7 @@ Registered into the default environment.
 - `dlisp_read_line` — runtime/src/io.rs:367
 - `dlisp_read_stdin` — runtime/src/io.rs:381
 - `dlisp_record_location` — runtime/src/errors.rs:52
-- `dlisp_reduce` — runtime/src/higher_order.rs:220
+- `dlisp_reduce` — runtime/src/higher_order.rs:226
 - `dlisp_reduce_csv` — runtime/src/records.rs:192
 - `dlisp_reduce_json_lines` — runtime/src/records.rs:140
 - `dlisp_reduce_tsv` — runtime/src/records.rs:236
@@ -409,8 +409,8 @@ Registered into the default environment.
 - `dlisp_setenv` — runtime/src/sys.rs:137
 - `dlisp_sh` — runtime/src/os.rs:99
 - `dlisp_sleep` — runtime/src/task.rs:141
-- `dlisp_some` — runtime/src/higher_order.rs:251
-- `dlisp_sort_by` — runtime/src/higher_order.rs:452
+- `dlisp_some` — runtime/src/higher_order.rs:342
+- `dlisp_sort_by` — runtime/src/higher_order.rs:484
 - `dlisp_spawn` — runtime/src/task.rs:120
 - `dlisp_str` — runtime/src/strings.rs:10
 - `dlisp_string_append` — runtime/src/strings.rs:70
@@ -432,7 +432,7 @@ Registered into the default environment.
 - `dlisp_sub` — runtime/src/arith.rs:100
 - `dlisp_substring` — runtime/src/strings.rs:32
 - `dlisp_symbol_p` — runtime/src/predicates.rs:44
-- `dlisp_take` — runtime/src/lists.rs:360
+- `dlisp_take` — runtime/src/lists.rs:369
 - `dlisp_take_thrown` — runtime/src/errors.rs:96
 - `dlisp_tcp_accept` — runtime/src/net.rs:925
 - `dlisp_tcp_close` — runtime/src/net.rs:1121
@@ -457,14 +457,14 @@ Registered into the default environment.
 - `dlisp_vector_get` — runtime/src/vectors.rs:66
 - `dlisp_vector_p` — runtime/src/predicates.rs:58
 - `dlisp_vector_push` — runtime/src/vectors.rs:26
-- `dlisp_vector_to_list` — runtime/src/lists.rs:308
+- `dlisp_vector_to_list` — runtime/src/lists.rs:317
 - `dlisp_websocket_open` — runtime/src/net.rs:956
 - `dlisp_websocket_read` — runtime/src/net.rs:962
 - `dlisp_websocket_read_part` — runtime/src/net.rs:980
 - `dlisp_websocket_write` — runtime/src/net.rs:968
 - `dlisp_websocket_write_part` — runtime/src/net.rs:986
 - `dlisp_write_file` — runtime/src/io.rs:394
-- `dlisp_zip` — runtime/src/lists.rs:444
+- `dlisp_zip` — runtime/src/lists.rs:455
 
 ## Bundled stdlib
 

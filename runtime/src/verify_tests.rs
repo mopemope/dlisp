@@ -167,6 +167,121 @@ mod tests {
     }
 
     #[test]
+    fn vector_prefix_and_search_use_the_original_pages() {
+        unsafe extern "C" fn grow(v: *mut DlispValue, x: *mut DlispValue) -> *mut DlispValue {
+            unsafe {
+                // Encountering an appended item must terminate even on a regression.
+                if (*x).payload.int_val == 99 {
+                    return x;
+                }
+                dlisp_vector_push(v, dlisp_make_int(99));
+                dlisp_make_nil()
+            }
+        }
+
+        crate::task::with_gc_registered(|| unsafe {
+            let mut empty = DlispValue::new_vector(std::ptr::null_mut());
+            let v = dlisp_make_vector(0);
+            let callback = crate::dlisp_make_closure(v, grow as *const _);
+            for xs in [&mut empty as *mut DlispValue, v] {
+                assert_eq!((*crate::dlisp_last(xs)).type_, ValueType::Nil);
+                let prefix = crate::dlisp_take(dlisp_make_int(1), xs);
+                assert_eq!(unbox_int(dlisp_vector_count(prefix)), 0);
+                assert_eq!((*crate::dlisp_some(callback, xs)).type_, ValueType::Nil);
+                assert_eq!((*crate::dlisp_find(callback, xs)).type_, ValueType::Nil);
+                assert_eq!(
+                    crate::dlisp_every(callback, xs),
+                    crate::dlisp_make_bool(true)
+                );
+            }
+            for i in 0..17 {
+                dlisp_vector_push(v, dlisp_make_int(i));
+            }
+            let prefix = crate::dlisp_take(dlisp_make_int(16), v);
+            assert_eq!(unbox_int(crate::dlisp_last(prefix)), 15);
+            assert_eq!(unbox_int(crate::dlisp_last(v)), 16);
+            assert_eq!((*crate::dlisp_some(callback, v)).type_, ValueType::Nil);
+            assert_eq!(unbox_int(dlisp_vector_count(v)), 34);
+            assert_eq!(unbox_int(crate::dlisp_last(prefix)), 15);
+        });
+    }
+
+    #[test]
+    fn mapped_pages_retain_callback_results_across_collection() {
+        unsafe extern "C" fn indexed(
+            _env: *mut DlispValue,
+            i: *mut DlispValue,
+            x: *mut DlispValue,
+        ) -> *mut DlispValue {
+            unsafe extern "C" {
+                fn GC_gcollect();
+            }
+            unsafe {
+                if (*i).payload.int_val % 1024 == 0 {
+                    GC_gcollect();
+                }
+                crate::dlisp_add(i, x)
+            }
+        }
+        crate::task::with_gc_registered(|| unsafe {
+            let xs = dlisp_make_vector(0);
+            for i in 0..=4096 {
+                dlisp_vector_push(xs, dlisp_make_int(100 + i));
+            }
+            let f = crate::dlisp_make_closure(std::ptr::null_mut(), indexed as *const _);
+            let mapped = crate::dlisp_map_indexed(f, xs);
+            assert_eq!(unbox_int(dlisp_vector_count(mapped)), 4097);
+            for i in 0..=4096 {
+                let idx = dlisp_make_int(i);
+                assert_eq!(unbox_int(dlisp_vector_get(xs, idx)), 100 + i);
+                assert_eq!(unbox_int(dlisp_vector_get(mapped, idx)), 100 + 2 * i);
+            }
+            let list = crate::dlisp_vector_to_list(xs);
+            let out = crate::dlisp_map_indexed(f, list);
+            assert_eq!((*out).type_, ValueType::List);
+            assert_eq!(unbox_int(crate::dlisp_car(out)), 100);
+            assert_eq!(unbox_int(crate::dlisp_last(out)), 8292);
+        });
+    }
+
+    #[test]
+    fn reduce_checks_the_actual_builtin_and_preserves_float_zero() {
+        unsafe extern "C" fn alternate(
+            _env: *mut DlispValue,
+            _args: *mut DlispValue,
+        ) -> *mut DlispValue {
+            dlisp_make_int(42)
+        }
+
+        crate::task::with_gc_registered(|| unsafe {
+            use crate::builtin_values::{dlisp_builtin_function, id, is_builtin_add};
+            let plus = dlisp_builtin_function(id("+").unwrap());
+            let entry = &*(*plus).payload.closure_val;
+            assert!(is_builtin_add(entry));
+            let other = crate::dlisp_make_compiled_closure(
+                std::ptr::null_mut(),
+                entry.func_ptr,
+                0,
+                std::ptr::null(),
+                alternate as *const _,
+                0,
+                true,
+            );
+            let xs = dlisp_make_vector(0);
+            let minus_zero = crate::dlisp_make_float(-0.0);
+            assert_eq!(crate::dlisp_reduce(plus, minus_zero, xs), minus_zero);
+            dlisp_vector_push(xs, minus_zero);
+            assert_eq!(
+                unbox_int(crate::dlisp_reduce(other, dlisp_make_int(1), xs)),
+                42
+            );
+            let result = crate::dlisp_reduce(plus, minus_zero, xs);
+            assert_eq!((*result).type_, ValueType::Float);
+            assert_eq!((*result).payload.float_val.to_bits(), 0.0f64.to_bits());
+        });
+    }
+
+    #[test]
     fn test_higher_order_supports_vectors() {
         dlisp_gc_init();
 

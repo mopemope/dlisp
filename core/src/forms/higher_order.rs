@@ -2,6 +2,7 @@ use crate::ast::Value;
 use crate::environment::Environment;
 use crate::eval_failure::EvalFailure;
 use crate::interpreter::Interpreter;
+use dlisp_runtime::http_cancel::check_input;
 use futures::future::LocalBoxFuture;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -15,16 +16,6 @@ pub(crate) fn arity_error(op: &str) -> String {
         "map-keys" | "map-vals" => format!("{op} requires exactly 2 arguments: ({op} func map)"),
         _ => format!("{op} requires exactly 2 arguments: ({op} func list)"),
     }
-}
-
-// Compiled callbacks run after the input was collected, which checks
-// cancellation for each full batch. Match that first check even when
-// some/every/find could short-circuit on the first element.
-fn check_input(len: usize) -> Result<(), String> {
-    if len >= 256 {
-        dlisp_runtime::http_cancel::check()?;
-    }
-    Ok(())
 }
 
 pub fn map_form<'a>(
