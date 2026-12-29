@@ -8,6 +8,7 @@ name = "dlisp_runtime"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+stacker = "0.1"
 tokio = { workspace = true, features = ["net", "sync", "signal", "io-util"] }
 h2 = "0.4.20"
 flate2 = "1"

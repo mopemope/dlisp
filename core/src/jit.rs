@@ -626,6 +626,10 @@ impl JIT {
             dlisp_runtime::concurrency::dlisp_atom_p as *const u8,
         );
         builder.symbol(
+            "dlisp_check_stack",
+            dlisp_runtime::dlisp_check_stack as *const u8,
+        );
+        builder.symbol(
             "dlisp_loop_checkpoint",
             dlisp_runtime::dlisp_loop_checkpoint as *const u8,
         );

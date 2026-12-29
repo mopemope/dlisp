@@ -791,6 +791,9 @@ SQLite はランタイムに同梱する。ローカルディスク上で、複�
   上限より前に "Maximum evaluation depth exceeded (low stack space)" で止まることがある。
   スタックの小さいスレッドに組み込む場合は `Interpreter::max_eval_depth` でも上限を下げられる。
   評価を途中でキャンセルしても、次の評価には中断時の深さや引用の処理モードを引き継がない。
+- JIT と AOT の関数・ラムダは、残りスタック量を取得できる環境で実行開始時に空き容量を検査する。
+  空きが少ない場合は呼び出し元の `try` で捕捉できる "Maximum evaluation depth exceeded (low stack space)" を送出する。
+  深い反復にはスタックを消費し続けない `loop` と `recur` を使える。
 - `dlisp file.lisp` (interpreter / JIT) と `dlisp compile` は成功で `0`、
   パースエラー / 評価エラー / コンパイルエラーで `1`、コマンドライン引数の誤り (clap) で `2`。
   AOT バイナリの未捕捉 throw は `1`。内部異常 (未移行の FFI 型エラーの abort 等) は非ゼロで死ぬが
