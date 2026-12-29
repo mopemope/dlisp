@@ -64,6 +64,22 @@ impl Libraries {
             if let Some(lib) = bundled {
                 if lib == "core" {
                     self.core.get_or_insert_with(|| form.span.source_id.clone());
+                    // Closed modules link declarations only. A nil operator
+                    // snapshot selects distinct's comparison path without
+                    // evaluating the library's runtime initializer.
+                    if let Some(("defvar", [Value::Symbol(key), Value::MapLiteral(_)])) =
+                        declaration(&form.value)
+                        && key == require::DISTINCT_OPS
+                    {
+                        self.names.insert(key.clone());
+                        form.value = Value::list(vec![
+                            Value::Symbol("defvar".into()),
+                            Value::Symbol(key.clone()),
+                            Value::Nil,
+                        ]);
+                        output.push(form);
+                        continue;
+                    }
                 }
                 if lib == "clojure" {
                     self.clojure

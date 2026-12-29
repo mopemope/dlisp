@@ -67,6 +67,13 @@ pub(crate) fn free_variables(body: &[Value], args: &[String]) -> Vec<String> {
     symbols(body, args).names
 }
 
+/// Includes conditional assignments that do not declare a global on their own.
+pub(crate) fn writes_free_name(body: &[Value], name: &str) -> bool {
+    let mut uses = Uses::default();
+    visit_body(body, &HashSet::new(), false, &mut uses);
+    uses.variables.get(name).is_some_and(|usage| usage.written)
+}
+
 pub(crate) fn symbols(body: &[Value], args: &[String]) -> Symbols {
     let mut uses = Uses::default();
     visit_body(body, &args.iter().cloned().collect(), false, &mut uses);

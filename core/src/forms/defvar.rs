@@ -64,7 +64,10 @@ pub fn defvar<'a>(
                         && crate::codegen::forms::binding_uses::free_variables(body, args)
                             .contains(&symbol_name)
                 });
-            if (waiting || root.borrow().has_loaded_module("clojure"))
+            if (waiting
+                || root.borrow().has_loaded_module("clojure")
+                || (interpreter.jit.is_loading_library()
+                    && symbol_name == super::require::DISTINCT_OPS))
                 && root.borrow().compilation_sources.is_none()
                 && let Some(value) = interpreter.global_value(&init_val)
             {

@@ -1349,3 +1349,58 @@ stdlib_test!(
         }
     }
 );
+
+stdlib_test!(
+    partition_and_distinct_keep_shapes_and_numeric_equality,
+    async {
+        let cases = [
+            ("(partition 2 [nil false 0 1 2])", "([nil false] [0 1] [2])"),
+            ("(partition 1 '(4 1 2))", "((4) (1) (2))"),
+            ("(partition 2 '(4 1 2 5))", "((4 1) (2 5))"),
+            ("(partition 9223372036854775807 [7])", "([7])"),
+            (
+                "[(partition 2 nil) (partition 2 []) (partition 2 {}) (distinct nil) (distinct [])]",
+                "[nil nil nil nil nil]",
+            ),
+            ("(distinct [3.0 1 1.0 3 -0.0 0 2 2.0])", "(3.0 1 -0.0 2)"),
+            (
+                "(distinct [9007199254740993 9007199254740992.0 9007199254740992 9007199254740993])",
+                "(9007199254740993 9007199254740992.0)",
+            ),
+            (
+                "(distinct '(nil false :a nil false :a [1] [1.0] (2.0) (2)))",
+                "(nil false :a [1] (2.0))",
+            ),
+        ];
+        for compiled in [false, true] {
+            let (mut i, mut e) = setup();
+            eval_str("nil", &mut i, &mut e).await;
+            for name in ["partition", "distinct"] {
+                let mut f = e.borrow().get(name).unwrap();
+                let Value::UserFunc { jit_code, body, .. } = &mut f else {
+                    panic!("missing {name}")
+                };
+                assert!(jit_code.is_some(), "{name} must compile");
+                if compiled {
+                    body.clear();
+                } else {
+                    *jit_code = None;
+                }
+                e.borrow_mut().set(name.into(), f);
+            }
+            assert_eq!(
+                eval_str("(contains? *distinct-ops* [= member? +])", &mut i, &mut e).await,
+                parse("true").unwrap().remove(0),
+                "default operators must use the indexed path, JIT={compiled}"
+            );
+            for (src, want) in cases {
+                let expected = parse(want).unwrap().remove(0);
+                assert_eq!(
+                    eval_str(src, &mut i, &mut e).await,
+                    expected,
+                    "{src}, JIT={compiled}"
+                );
+            }
+        }
+    }
+);

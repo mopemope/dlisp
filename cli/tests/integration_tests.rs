@@ -1843,6 +1843,44 @@ fn local_imports_link_lexical_forms_before_any_initialization() {
 }
 
 #[test]
+fn local_imports_core_collections_need_no_runtime_initializer() {
+    let (dir, entry, binary) = write_temp_script(
+        "entry",
+        r#"(import "./ops.lisp" :as ops)
+        (defun main () (print (ops/chunks [1 2.0 1.0 2 3])))"#,
+    );
+    fs::write(
+        dir.path().join("ops.lisp"),
+        r#"(require "core")
+        (defun chunks (xs) (partition 2 (distinct xs)))
+        (export chunks)"#,
+    )
+    .unwrap();
+    dlisp_cmd()
+        .arg("--check")
+        .arg(&entry)
+        .arg("--modules")
+        .assert()
+        .success();
+    let expected = "((1 2) (3))\n";
+    dlisp_cmd()
+        .arg("--explain-jit")
+        .arg(&entry)
+        .assert()
+        .success()
+        .stdout(expected)
+        .stderr(predicate::str::contains("JIT ops/chunks: compiled\n"));
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&entry)
+        .arg("-o")
+        .arg(&binary)
+        .assert()
+        .success();
+    Command::new(binary).assert().success().stdout(expected);
+}
+
+#[test]
 fn local_imports_keep_library_helpers_and_macro_expansion_private() {
     let (dir, entry, binary) = write_temp_script(
         "entry",
