@@ -437,6 +437,7 @@ fn clojure_dispatch_and_lazy_completion_match_aot() {
         &source,
         r#"
         (require "clojure")
+        (print (try (do (partition 2 (lazy-seq [1 2 3])) :accepted) (catch e :unsupported)))
         (defprotocol Show (show [x] [x y]))
         (extend-protocol Show
           :integer (show [x] x) (show [x y] (+ x y))
@@ -486,7 +487,7 @@ fn clojure_dispatch_and_lazy_completion_match_aot() {
     assert_eq!(
         compiled.stdout,
         concat!(
-            "[10 hi! false :bad 5]\n",
+            ":unsupported\n[10 hi! false :bad 5]\n",
             "[:cat :unknown true :cycle]\n:ambiguous\n:cat\n",
             "[[:kitten :cat] :pet]\n[:unknown 3]\n:missing\n",
             "[0 2 2 1 [2 3] 2]\n[:failed :failed false]\n",
@@ -538,6 +539,33 @@ fn partition_distinct_and_numeric_folds_match_in_jit_and_aot() {
 }
 
 #[test]
+fn collection_helpers_survive_rebound_map_operations() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("map-ops.lisp");
+    fs::write(
+        &source,
+        r#"(require "core")
+        (setq get (lambda (m k) nil))
+        (print (distinct [1 2 1]))
+        (setq contains? (lambda (m k) true))
+        (print (distinct [1 2 1]))
+        (print (partition 2 [1 2 3]))
+        (print (try (partition 2.0 [1]) (catch e :size)))
+        (setq contains? (lambda (m k) false))
+        (print (partition 2 [1 2 3]))"#,
+    )
+    .unwrap();
+    let interpreted = run_interpreted(&source);
+    let compiled = run_compiled(&source, &dir, "map-ops-copy.lisp");
+    assert_parity("map-ops.lisp", &interpreted, &compiled);
+    assert_eq!(compiled.code, 0);
+    assert_eq!(
+        compiled.stdout,
+        "(1 2)\n(1 2)\n([1 2] [3])\n:size\n([1 2] [3])\n"
+    );
+}
+
+#[test]
 fn partition_and_distinct_respect_rebound_functions() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("rebound.lisp");
@@ -549,6 +577,8 @@ fn partition_and_distinct_respect_rebound_functions() {
         (setq + -)
         (print (partition 2 [1 2 3]))
         (setq = (lambda (a b) true))
+        (print (try (partition 2.0 [1 2 3]) (catch e :size)))
+        (print (try (partition 2.0 []) (catch e :size)))
         (print (partition 2 [1 2 3]))
         (print (distinct [1 2 3]))
         (setq = (lambda (a b) (throw :compared)))
@@ -557,7 +587,7 @@ fn partition_and_distinct_respect_rebound_functions() {
         (print (distinct [1 1 1]))"#,
     )
     .unwrap();
-    let expected = "(1 2)\n([1 2] [3])\n([1 2] [3])\n(1)\n:compared\n(1 1 1)\n";
+    let expected = "(1 2)\n([1 2] [3])\n:size\n:size\n([1 2] [3])\n(1)\n:compared\n(1 1 1)\n";
     cargo_bin_cmd!("dlisp")
         .arg(&source)
         .assert()

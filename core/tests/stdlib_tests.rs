@@ -1389,7 +1389,12 @@ stdlib_test!(
                 e.borrow_mut().set(name.into(), f);
             }
             assert_eq!(
-                eval_str("(contains? *distinct-ops* [= member? +])", &mut i, &mut e).await,
+                eval_str(
+                    "(not (/= *distinct-ops* {[= member? + get assoc] true}))",
+                    &mut i,
+                    &mut e
+                )
+                .await,
                 parse("true").unwrap().remove(0),
                 "default operators must use the indexed path, JIT={compiled}"
             );

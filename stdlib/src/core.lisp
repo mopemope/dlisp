@@ -302,10 +302,10 @@
 
 ;; If a caller changes how membership is tested, we must still compare
 ;; against all earlier values and preserve the order of those calls.
-(defvar *distinct-ops* {[= member? +] true})
+(defvar *distinct-ops* {[= member? + get assoc] true})
 
 (defun distinct (xs)
-  (if (contains? *distinct-ops* [= member? +])
+  (if (not (/= *distinct-ops* {[= member? + get assoc] true}))
       ;; Map keys are stricter than =. Numeric conversion only selects
       ;; candidates. Check = even if two large integers round alike.
       ;; Composite values may contain mixed numbers, so share a bucket.
@@ -396,22 +396,27 @@
 
 ;; Consecutive n-element chunks of coll (last chunk may be shorter).
 (defun partition (n coll)
-  (if (and (= (type-of n) "integer") (> n 0))
+  ;; A permissive replacement for either comparison must not let a
+  ;; non-integer through now that drop no longer checks each chunk.
+  (if (and (= (type-of n) "integer")
+           (not (/= (type-of n) "integer"))
+           (> n 0))
       (cond ((empty? coll) nil)
             ((or (vector? coll) (list? coll))
              ;; The vector buffer has constant-time count. Convert each
              ;; finished chunk once for list input, including the short tail.
-             (let ((vec (vector? coll)) (full {n true}) (chunk []) (acc nil))
+             (let ((vec (vector? coll)) (chunk []) (acc nil))
                (dolist (x coll)
                  (setq chunk (conj chunk x))
-                 (when (contains? full (count chunk))
+                 (when (>= (count chunk) n)
                    (setq acc (cons (if vec chunk (append chunk)) acc))
                    (setq chunk [])))
                (unless (empty? chunk)
                  (setq acc (cons (if vec chunk (append chunk)) acc)))
                (reverse acc)))
-            ;; Preserve the existing error for unsupported nonempty collections.
-            (true (drop n coll)))
+            ;; The optional clojure library can drop from a lazy sequence,
+            ;; but that unpartitioned tail is not a valid result here.
+            (true (throw "drop second argument must be a list or vector")))
       (throw "partition requires a positive integer size")))
 
 ;; Alternating elements of two collections until either runs out.

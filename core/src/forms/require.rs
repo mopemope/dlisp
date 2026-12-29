@@ -114,7 +114,7 @@ pub(crate) fn library_forms(
         && crate::builtins::TRACKED_COMPILED_BUILTINS
             .iter()
             .any(|(name, original)| {
-                matches!(*name, "=" | "+")
+                matches!(*name, "=" | "+" | "get" | "assoc")
                     && (assigned(name) || env.get(name) != Some(Value::NativeFunc(*original)))
             })
     {
