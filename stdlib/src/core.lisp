@@ -300,13 +300,29 @@
 (defun member? (x xs)
   (some (lambda (y) (= y x)) xs))
 
-;; xs without duplicates, preserving first-seen order.
+;; If a caller changes how membership is tested, we must still compare
+;; against all earlier values and preserve the order of those calls.
+(defvar *distinct-ops* {[= member? + get assoc] true})
+
 (defun distinct (xs)
-  (reverse
-   (reduce (lambda (acc x)
-             (if (member? x acc) acc (cons x acc)))
-           nil
-           xs)))
+  (if (not (/= *distinct-ops* {[= member? + get assoc] true}))
+      ;; Map keys are stricter than =. Numeric conversion only selects
+      ;; candidates. Check = even if two large integers round alike.
+      ;; Composite values may contain mixed numbers, so share a bucket.
+      (let ((seen {}))
+        (reverse
+         (reduce (lambda (acc x)
+                   (let* ((key (cond ((number? x) (+ 0.0 x))
+                                     ((or (string? x) (keyword? x) (symbol? x)) x)
+                                     (true nil)))
+                          (bucket (get seen key)))
+                     (if (and bucket (or (= (car bucket) x) (member? x (cdr bucket))))
+                         acc
+                         (do (setq seen (assoc seen key (cons x bucket)))
+                             (cons x acc)))))
+                 nil xs)))
+      (reverse
+       (reduce (lambda (acc x) (if (member? x acc) acc (cons x acc))) nil xs))))
 
 ;; Map of element -> occurrence count.
 (defun frequencies (xs)
@@ -380,11 +396,27 @@
 
 ;; Consecutive n-element chunks of coll (last chunk may be shorter).
 (defun partition (n coll)
-  (if (and (= (type-of n) "integer") (> n 0))
-      (loop [rest coll acc nil]
-        (if (empty? rest)
-            (reverse acc)
-            (recur (drop n rest) (cons (take n rest) acc))))
+  ;; A permissive replacement for either comparison must not let a
+  ;; non-integer through now that drop no longer checks each chunk.
+  (if (and (= (type-of n) "integer")
+           (not (/= (type-of n) "integer"))
+           (> n 0))
+      (cond ((empty? coll) nil)
+            ((or (vector? coll) (list? coll))
+             ;; The vector buffer has constant-time count. Convert each
+             ;; finished chunk once for list input, including the short tail.
+             (let ((vec (vector? coll)) (chunk []) (acc nil))
+               (dolist (x coll)
+                 (setq chunk (conj chunk x))
+                 (when (>= (count chunk) n)
+                   (setq acc (cons (if vec chunk (append chunk)) acc))
+                   (setq chunk [])))
+               (unless (empty? chunk)
+                 (setq acc (cons (if vec chunk (append chunk)) acc)))
+               (reverse acc)))
+            ;; The optional clojure library can drop from a lazy sequence,
+            ;; but that unpartitioned tail is not a valid result here.
+            (true (throw "drop second argument must be a list or vector")))
       (throw "partition requires a positive integer size")))
 
 ;; Alternating elements of two collections until either runs out.

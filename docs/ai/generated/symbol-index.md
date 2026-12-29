@@ -267,7 +267,7 @@ Registered into the default environment.
 
 `extern "C"` symbols linked by JIT/AOT codegen.
 
-- `dlisp_add` — runtime/src/arith.rs:87
+- `dlisp_add` — runtime/src/arith.rs:93
 - `dlisp_append` — runtime/src/lists.rs:123
 - `dlisp_apply` — runtime/src/higher_order.rs:375
 - `dlisp_args` — runtime/src/sys.rs:194
@@ -277,7 +277,7 @@ Registered into the default environment.
 - `dlisp_atom_reset` — runtime/src/concurrency.rs:748
 - `dlisp_builtin_function` — runtime/src/builtin_values.rs:451
 - `dlisp_butlast` — runtime/src/lists.rs:205
-- `dlisp_call_closure` — runtime/src/constructors.rs:119
+- `dlisp_call_closure` — runtime/src/constructors.rs:125
 - `dlisp_call_user_main` — runtime/src/task.rs:166
 - `dlisp_callback_eval` — runtime/src/callback_eval.rs:174
 - `dlisp_car` — runtime/src/lists.rs:9
@@ -291,13 +291,13 @@ Registered into the default environment.
 - `dlisp_channel_p` — runtime/src/concurrency.rs:773
 - `dlisp_char_at` — runtime/src/strings.rs:344
 - `dlisp_conj` — runtime/src/collections.rs:37
-- `dlisp_cons` — runtime/src/constructors.rs:186
+- `dlisp_cons` — runtime/src/constructors.rs:192
 - `dlisp_contains` — runtime/src/maps.rs:262
 - `dlisp_convert_records` — runtime/src/records.rs:16
 - `dlisp_cwd` — runtime/src/sys.rs:166
 - `dlisp_delete_file` — runtime/src/io.rs:111
 - `dlisp_dissoc` — runtime/src/maps.rs:303
-- `dlisp_div` — runtime/src/arith.rs:108
+- `dlisp_div` — runtime/src/arith.rs:114
 - `dlisp_drop` — runtime/src/lists.rs:401
 - `dlisp_eq` — runtime/src/cmp.rs:217
 - `dlisp_error_p` — runtime/src/errors.rs:131
@@ -358,19 +358,19 @@ Registered into the default environment.
 - `dlisp_lt` — runtime/src/cmp.rs:209
 - `dlisp_lte` — runtime/src/cmp.rs:233
 - `dlisp_main` — runtime/src/task.rs:88
-- `dlisp_make_bool` — runtime/src/constructors.rs:215
-- `dlisp_make_closure` — runtime/src/constructors.rs:54
-- `dlisp_make_compiled_closure` — runtime/src/constructors.rs:76
-- `dlisp_make_cons` — runtime/src/constructors.rs:167
-- `dlisp_make_empty_list` — runtime/src/constructors.rs:150
+- `dlisp_make_bool` — runtime/src/constructors.rs:222
+- `dlisp_make_closure` — runtime/src/constructors.rs:60
+- `dlisp_make_compiled_closure` — runtime/src/constructors.rs:82
+- `dlisp_make_cons` — runtime/src/constructors.rs:173
+- `dlisp_make_empty_list` — runtime/src/constructors.rs:156
 - `dlisp_make_error` — runtime/src/errors.rs:118
-- `dlisp_make_float` — runtime/src/constructors.rs:206
-- `dlisp_make_int` — runtime/src/constructors.rs:7
-- `dlisp_make_keyword` — runtime/src/constructors.rs:31
+- `dlisp_make_float` — runtime/src/constructors.rs:212
+- `dlisp_make_int` — runtime/src/constructors.rs:9
+- `dlisp_make_keyword` — runtime/src/constructors.rs:37
 - `dlisp_make_map` — runtime/src/maps.rs:22
-- `dlisp_make_nil` — runtime/src/constructors.rs:224
-- `dlisp_make_string` — runtime/src/constructors.rs:19
-- `dlisp_make_symbol` — runtime/src/constructors.rs:43
+- `dlisp_make_nil` — runtime/src/constructors.rs:229
+- `dlisp_make_string` — runtime/src/constructors.rs:25
+- `dlisp_make_symbol` — runtime/src/constructors.rs:49
 - `dlisp_make_vector` — runtime/src/vectors.rs:7
 - `dlisp_map` — runtime/src/higher_order.rs:106
 - `dlisp_map_assoc` — runtime/src/maps.rs:175
@@ -383,8 +383,8 @@ Registered into the default environment.
 - `dlisp_map_tsv` — runtime/src/records.rs:247
 - `dlisp_map_vals` — runtime/src/maps.rs:412
 - `dlisp_merge` — runtime/src/maps.rs:327
-- `dlisp_mod` — runtime/src/arith.rs:115
-- `dlisp_mul` — runtime/src/arith.rs:101
+- `dlisp_mod` — runtime/src/arith.rs:121
+- `dlisp_mul` — runtime/src/arith.rs:107
 - `dlisp_neq` — runtime/src/cmp.rs:241
 - `dlisp_nil_p` — runtime/src/predicates.rs:8
 - `dlisp_number_p` — runtime/src/predicates.rs:26
@@ -399,8 +399,8 @@ Registered into the default environment.
 - `dlisp_reduce_json_lines` — runtime/src/records.rs:140
 - `dlisp_reduce_tsv` — runtime/src/records.rs:236
 - `dlisp_require_binding_list` — runtime/src/lists.rs:37
-- `dlisp_require_dotimes_count` — runtime/src/arith.rs:74
-- `dlisp_require_number` — runtime/src/arith.rs:61
+- `dlisp_require_dotimes_count` — runtime/src/arith.rs:79
+- `dlisp_require_number` — runtime/src/arith.rs:66
 - `dlisp_reserve_symbol_ids` — runtime/src/builtin_values.rs:22
 - `dlisp_reverse` — runtime/src/lists.rs:145
 - `dlisp_script_args` — runtime/src/sys.rs:212
@@ -429,7 +429,7 @@ Registered into the default environment.
 - `dlisp_string_trim_left` — runtime/src/strings.rs:228
 - `dlisp_string_trim_right` — runtime/src/strings.rs:235
 - `dlisp_string_upper` — runtime/src/strings.rs:193
-- `dlisp_sub` — runtime/src/arith.rs:94
+- `dlisp_sub` — runtime/src/arith.rs:100
 - `dlisp_substring` — runtime/src/strings.rs:32
 - `dlisp_symbol_p` — runtime/src/predicates.rs:44
 - `dlisp_take` — runtime/src/lists.rs:360
@@ -472,20 +472,20 @@ Lisp-level definitions loaded by `(require "core")` or `(require "clojure")`.
 
 - `->` — stdlib/src/core.lisp:47 (defmacro)
 - `->>` — stdlib/src/core.lisp:53 (defmacro)
-- `after-ms` — stdlib/src/core.lisp:627 (defun)
+- `after-ms` — stdlib/src/core.lisp:659 (defun)
 - `ancestors-in` — stdlib/src/clojure.lisp:400 (defun)
 - `as->` — stdlib/src/core.lisp:59 (defmacro)
-- `assoc-in` — stdlib/src/core.lisp:367 (defun)
-- `assoc-in-at` — stdlib/src/core.lisp:360 (defun)
-- `call-with-task` — stdlib/src/core.lisp:643 (defun)
+- `assoc-in` — stdlib/src/core.lisp:383 (defun)
+- `assoc-in-at` — stdlib/src/core.lisp:376 (defun)
+- `call-with-task` — stdlib/src/core.lisp:675 (defun)
 - `callable?` — stdlib/src/clojure.lisp:13 (defun)
 - `check-seq-count` — stdlib/src/clojure.lisp:85 (defun)
 - `clojure-op` — stdlib/src/clojure.lisp:8 (defmacro)
-- `comp` — stdlib/src/core.lisp:660 (defun)
-- `complement` — stdlib/src/core.lisp:675 (defun)
+- `comp` — stdlib/src/core.lisp:692 (defun)
+- `complement` — stdlib/src/core.lisp:707 (defun)
 - `completing` — stdlib/src/clojure.lisp:145 (defun)
-- `cond->` — stdlib/src/core.lisp:707 (defmacro)
-- `cond->>` — stdlib/src/core.lisp:710 (defmacro)
+- `cond->` — stdlib/src/core.lisp:739 (defmacro)
+- `cond->>` — stdlib/src/core.lisp:742 (defmacro)
 - `cons` — stdlib/src/clojure.lisp:77 (defun)
 - `constantly` — stdlib/src/core.lisp:10 (defun)
 - `count-while` — stdlib/src/core.lisp:181 (defun)
@@ -495,22 +495,22 @@ Lisp-level definitions loaded by `(require "core")` or `(require "clojure")`.
 - `defprotocol` — stdlib/src/clojure.lisp:352 (defmacro)
 - `derive` — stdlib/src/clojure.lisp:440 (defmacro)
 - `derive-in` — stdlib/src/clojure.lisp:419 (defun)
-- `difference` — stdlib/src/core.lisp:580 (defun)
-- `distinct` — stdlib/src/core.lisp:304 (defun)
+- `difference` — stdlib/src/core.lisp:612 (defun)
+- `distinct` — stdlib/src/core.lisp:307 (defun)
 - `distinct-by` — stdlib/src/core.lisp:284 (defun)
 - `doall` — stdlib/src/clojure.lisp:201 (defun)
-- `doseq` — stdlib/src/core.lisp:773 (defmacro)
-- `dosync` — stdlib/src/core.lisp:607 (defmacro)
-- `doto` — stdlib/src/core.lisp:713 (defmacro)
+- `doseq` — stdlib/src/core.lisp:805 (defmacro)
+- `dosync` — stdlib/src/core.lisp:639 (defmacro)
+- `doto` — stdlib/src/core.lisp:745 (defmacro)
 - `drop` — stdlib/src/clojure.lisp:257 (defun)
 - `drop-while` — stdlib/src/core.lisp:193 (defun)
 - `dropping` — stdlib/src/clojure.lisp:179 (defun)
 - `empty-list?` — stdlib/src/core.lisp:28 (defun)
 - `ensure-reduced` — stdlib/src/clojure.lisp:123 (defun)
 - `error-data` — stdlib/src/core.lisp:156 (defun)
-- `every-ms` — stdlib/src/core.lisp:633 (defun)
-- `expand-comprehension` — stdlib/src/core.lisp:722 (defun)
-- `expand-conditional-thread` — stdlib/src/core.lisp:697 (defun)
+- `every-ms` — stdlib/src/core.lisp:665 (defun)
+- `expand-comprehension` — stdlib/src/core.lisp:754 (defun)
+- `expand-conditional-thread` — stdlib/src/core.lisp:729 (defun)
 - `expand-defmethod` — stdlib/src/clojure.lisp:510 (defun)
 - `expand-defmulti` — stdlib/src/clojure.lisp:497 (defun)
 - `expand-defprotocol` — stdlib/src/clojure.lisp:333 (defun)
@@ -528,29 +528,29 @@ Lisp-level definitions loaded by `(require "core")` or `(require "clojure")`.
 - `filtering` — stdlib/src/clojure.lisp:159 (defun)
 - `find-index` — stdlib/src/core.lisp:207 (defun)
 - `first` — stdlib/src/clojure.lisp:66 (defun)
-- `fnil` — stdlib/src/core.lisp:683 (defun)
-- `for` — stdlib/src/core.lisp:777 (defmacro)
-- `frequencies` — stdlib/src/core.lisp:312 (defun)
+- `fnil` — stdlib/src/core.lisp:715 (defun)
+- `for` — stdlib/src/core.lisp:809 (defmacro)
+- `frequencies` — stdlib/src/core.lisp:328 (defun)
 - `frequencies-by` — stdlib/src/core.lisp:278 (defun)
-- `get-in` — stdlib/src/core.lisp:356 (defun)
-- `get-in-at` — stdlib/src/core.lisp:347 (defun)
-- `get-in-or` — stdlib/src/core.lisp:336 (defun)
+- `get-in` — stdlib/src/core.lisp:372 (defun)
+- `get-in-at` — stdlib/src/core.lisp:363 (defun)
+- `get-in-or` — stdlib/src/core.lisp:352 (defun)
 - `get-method` — stdlib/src/clojure.lisp:524 (defmacro)
-- `group-by` — stdlib/src/core.lisp:319 (defun)
+- `group-by` — stdlib/src/core.lisp:335 (defun)
 - `identity` — stdlib/src/core.lisp:7 (defun)
 - `if-let` — stdlib/src/core.lisp:91 (defmacro)
 - `if-some` — stdlib/src/core.lisp:94 (defmacro)
 - `inc` — stdlib/src/core.lisp:1 (defun)
 - `index-by` — stdlib/src/core.lisp:275 (defun)
-- `interleave` — stdlib/src/core.lisp:391 (defun)
-- `intersection` — stdlib/src/core.lisp:577 (defun)
+- `interleave` — stdlib/src/core.lisp:423 (defun)
+- `intersection` — stdlib/src/core.lisp:609 (defun)
 - `into` — stdlib/src/clojure.lisp:196 (defun)
 - `isa-in?` — stdlib/src/clojure.lisp:410 (defun)
 - `isa?` — stdlib/src/clojure.lisp:446 (defmacro)
 - `iterate` — stdlib/src/clojure.lisp:82 (defun)
 - `json-lines-parse` — stdlib/src/core.lisp:235 (defun)
 - `json-lines-stringify` — stdlib/src/core.lisp:248 (defun)
-- `juxt` — stdlib/src/core.lisp:678 (defun)
+- `juxt` — stdlib/src/core.lisp:710 (defun)
 - `keep` — stdlib/src/core.lisp:171 (defun)
 - `keep-indexed` — stdlib/src/core.lisp:174 (defun)
 - `lazy-cons` — stdlib/src/clojure.lisp:57 (defun)
@@ -565,18 +565,18 @@ Lisp-level definitions loaded by `(require "core")` or `(require "clojure")`.
 - `map` — stdlib/src/clojure.lisp:279 (defmacro)
 - `mapcat` — stdlib/src/core.lisp:144 (defun)
 - `mapping` — stdlib/src/clojure.lisp:152 (defun)
-- `match` — stdlib/src/core.lisp:445 (defmacro)
-- `match-guard-split` — stdlib/src/core.lisp:417 (defun)
-- `match-literal-pattern?` — stdlib/src/core.lisp:403 (defun)
-- `match-rest-index` — stdlib/src/core.lisp:411 (defun)
+- `match` — stdlib/src/core.lisp:477 (defmacro)
+- `match-guard-split` — stdlib/src/core.lisp:449 (defun)
+- `match-literal-pattern?` — stdlib/src/core.lisp:435 (defun)
+- `match-rest-index` — stdlib/src/core.lisp:443 (defun)
 - `member?` — stdlib/src/core.lisp:300 (defun)
-- `merge-with` — stdlib/src/core.lisp:327 (defun)
+- `merge-with` — stdlib/src/core.lisp:343 (defun)
 - `methods` — stdlib/src/clojure.lisp:521 (defmacro)
 - `negative?` — stdlib/src/core.lisp:25 (defun)
 - `next` — stdlib/src/clojure.lisp:74 (defun)
 - `not-empty` — stdlib/src/core.lisp:203 (defun)
-- `partial` — stdlib/src/core.lisp:670 (defun)
-- `partition` — stdlib/src/core.lisp:382 (defun)
+- `partial` — stdlib/src/core.lisp:702 (defun)
+- `partition` — stdlib/src/core.lisp:398 (defun)
 - `positive?` — stdlib/src/core.lisp:22 (defun)
 - `prefer-method` — stdlib/src/clojure.lisp:527 (defmacro)
 - `protocol-fn` — stdlib/src/clojure.lisp:324 (defun)
@@ -606,7 +606,7 @@ Lisp-level definitions loaded by `(require "core")` or `(require "clojure")`.
 - `seq-reduce` — stdlib/src/clojure.lisp:129 (defun)
 - `seq-step` — stdlib/src/clojure.lisp:40 (defun)
 - `sequence` — stdlib/src/clojure.lisp:215 (defun)
-- `sleep-until` — stdlib/src/core.lisp:623 (defun)
+- `sleep-until` — stdlib/src/core.lisp:655 (defun)
 - `some->` — stdlib/src/core.lisp:65 (defmacro)
 - `some->>` — stdlib/src/core.lisp:101 (defmacro)
 - `split-at` — stdlib/src/core.lisp:200 (defun)
@@ -615,24 +615,24 @@ Lisp-level definitions loaded by `(require "core")` or `(require "clojure")`.
 - `string-join` — stdlib/src/core.lisp:221 (defun)
 - `sum` — stdlib/src/core.lisp:269 (defun)
 - `sum-by` — stdlib/src/core.lisp:272 (defun)
-- `swap!` — stdlib/src/core.lisp:592 (defun)
+- `swap!` — stdlib/src/core.lisp:624 (defun)
 - `take` — stdlib/src/clojure.lisp:245 (defun)
 - `take-while` — stdlib/src/core.lisp:190 (defun)
 - `taking` — stdlib/src/clojure.lisp:167 (defun)
 - `third` — stdlib/src/core.lisp:16 (defun)
 - `thread-first-step` — stdlib/src/core.lisp:37 (defun)
 - `thread-last-step` — stdlib/src/core.lisp:42 (defun)
-- `transact!` — stdlib/src/core.lisp:585 (defun)
-- `transact-refs!` — stdlib/src/core.lisp:600 (defun)
+- `transact!` — stdlib/src/core.lisp:617 (defun)
+- `transact-refs!` — stdlib/src/core.lisp:632 (defun)
 - `transduce` — stdlib/src/clojure.lisp:188 (defun)
 - `underive` — stdlib/src/clojure.lisp:443 (defmacro)
-- `union` — stdlib/src/core.lisp:574 (defun)
+- `union` — stdlib/src/core.lisp:606 (defun)
 - `unreduced` — stdlib/src/clojure.lisp:126 (defun)
-- `update-in` — stdlib/src/core.lisp:378 (defun)
-- `update-in-at` — stdlib/src/core.lisp:371 (defun)
+- `update-in` — stdlib/src/core.lisp:394 (defun)
+- `update-in-at` — stdlib/src/core.lisp:387 (defun)
 - `when-let` — stdlib/src/core.lisp:31 (defmacro)
 - `when-some` — stdlib/src/core.lisp:97 (defmacro)
-- `with-task` — stdlib/src/core.lisp:653 (defmacro)
+- `with-task` — stdlib/src/core.lisp:685 (defmacro)
 - `write-json-lines` — stdlib/src/core.lisp:266 (defun)
 - `zero?` — stdlib/src/core.lisp:19 (defun)
 - `zipmap` — stdlib/src/core.lisp:294 (defun)

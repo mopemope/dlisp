@@ -437,6 +437,7 @@ fn clojure_dispatch_and_lazy_completion_match_aot() {
         &source,
         r#"
         (require "clojure")
+        (print (try (do (partition 2 (lazy-seq [1 2 3])) :accepted) (catch e :unsupported)))
         (defprotocol Show (show [x] [x y]))
         (extend-protocol Show
           :integer (show [x] x) (show [x y] (+ x y))
@@ -486,11 +487,156 @@ fn clojure_dispatch_and_lazy_completion_match_aot() {
     assert_eq!(
         compiled.stdout,
         concat!(
-            "[10 hi! false :bad 5]\n",
+            ":unsupported\n[10 hi! false :bad 5]\n",
             "[:cat :unknown true :cycle]\n:ambiguous\n:cat\n",
             "[[:kitten :cat] :pet]\n[:unknown 3]\n:missing\n",
             "[0 2 2 1 [2 3] 2]\n[:failed :failed false]\n",
             "[:bool :cat true [2 3]]\n"
         )
     );
+}
+
+#[test]
+fn partition_distinct_and_numeric_folds_match_in_jit_and_aot() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("collections.lisp");
+    fs::write(
+        &source,
+        r#"(require "core")
+        (defun main ()
+          (let ((xs (distinct [3.0 1 1.0 3 -0.0 0 9007199254740993 9007199254740992.0
+                               9007199254740992 9007199254740993])))
+            (print xs)
+            (print (map type-of xs)))
+          (print (range 3))
+          (print (partition 3 [nil false 0 2 5 7 1]))
+          (print (partition 2 '(2 1 0)))
+          (print (try (partition 2 "x") (catch e (error-value e))))
+          (print [(+ 0 42) (+ -0.0 -0.0) (apply + '(0 35 7))
+                  (try (+ 9223372036854775807 1) (catch e :overflow))
+                  (try (+ 0 :key) (catch e :type))]))"#,
+    )
+    .unwrap();
+    let expected = "(3 1 -0 9007199254740993 9007199254740992)\n\
+                    (float integer float integer float)\n\
+                    (0 1 2)\n\
+                    ([nil false 0] [2 5 7] [1])\n\
+                    ((2 1) (0))\n\
+                    drop second argument must be a list or vector\n\
+                    [42 0 42 :overflow :type]\n";
+    cargo_bin_cmd!("dlisp")
+        .arg("--explain-jit")
+        .arg(&source)
+        .assert()
+        .success()
+        .stdout(expected)
+        .stderr(predicates::str::contains("JIT main: compiled\n"))
+        .stderr(predicates::str::contains("JIT partition: compiled\n"))
+        .stderr(predicates::str::contains("JIT distinct: compiled\n"));
+    let compiled = run_compiled(&source, &dir, "compiled-collections.lisp");
+    assert_eq!(compiled.code, 0);
+    assert_eq!(compiled.stdout, expected);
+}
+
+#[test]
+fn collection_helpers_survive_rebound_map_operations() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("map-ops.lisp");
+    fs::write(
+        &source,
+        r#"(require "core")
+        (setq get (lambda (m k) nil))
+        (print (distinct [1 2 1]))
+        (setq contains? (lambda (m k) true))
+        (print (distinct [1 2 1]))
+        (print (partition 2 [1 2 3]))
+        (print (try (partition 2.0 [1]) (catch e :size)))
+        (setq contains? (lambda (m k) false))
+        (print (partition 2 [1 2 3]))"#,
+    )
+    .unwrap();
+    let interpreted = run_interpreted(&source);
+    let compiled = run_compiled(&source, &dir, "map-ops-copy.lisp");
+    assert_parity("map-ops.lisp", &interpreted, &compiled);
+    assert_eq!(compiled.code, 0);
+    assert_eq!(
+        compiled.stdout,
+        "(1 2)\n(1 2)\n([1 2] [3])\n:size\n([1 2] [3])\n"
+    );
+}
+
+#[test]
+fn partition_and_distinct_respect_rebound_functions() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("rebound.lisp");
+    fs::write(
+        &source,
+        r#"(setq hash-map (lambda (&rest xs) (throw :unexpected)))
+        (require "core")
+        (print (distinct [1 2 1]))
+        (setq + -)
+        (print (partition 2 [1 2 3]))
+        (setq = (lambda (a b) true))
+        (print (try (partition 2.0 [1 2 3]) (catch e :size)))
+        (print (try (partition 2.0 []) (catch e :size)))
+        (print (partition 2 [1 2 3]))
+        (print (distinct [1 2 3]))
+        (setq = (lambda (a b) (throw :compared)))
+        (print (try (distinct [1 2]) (catch e (error-value e))))
+        (setq member? (lambda (x seen) false))
+        (print (distinct [1 1 1]))"#,
+    )
+    .unwrap();
+    let expected = "(1 2)\n([1 2] [3])\n:size\n:size\n([1 2] [3])\n(1)\n:compared\n(1 1 1)\n";
+    cargo_bin_cmd!("dlisp")
+        .arg(&source)
+        .assert()
+        .success()
+        .stdout(expected);
+    let compiled = run_compiled(&source, &dir, "rebound-compiled.lisp");
+    assert_eq!(compiled.code, 0);
+    assert_eq!(compiled.stdout, expected);
+}
+
+#[test]
+fn distinct_uses_the_active_comparison_even_if_changed_before_require() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("early.lisp");
+    fs::write(
+        &source,
+        r#"(setq = (lambda (a b) true))
+        (require "core")
+        (print (distinct [1 2 3]))"#,
+    )
+    .unwrap();
+    cargo_bin_cmd!("dlisp")
+        .arg(&source)
+        .assert()
+        .success()
+        .stdout("(1)\n");
+    let compiled = run_compiled(&source, &dir, "early-compiled.lisp");
+    assert_eq!(compiled.code, 0);
+    assert_eq!(compiled.stdout, "(1)\n");
+}
+
+#[test]
+fn distinct_respects_conditional_assignment_before_require() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("conditional.lisp");
+    fs::write(
+        &source,
+        r#"(if true (setq = (lambda (a b) true)))
+        (require "core")
+        (print (distinct [1 2]))
+        (setq = +)"#,
+    )
+    .unwrap();
+    cargo_bin_cmd!("dlisp")
+        .arg(&source)
+        .assert()
+        .success()
+        .stdout("(1)\n");
+    let compiled = run_compiled(&source, &dir, "conditional-compiled.lisp");
+    assert_eq!(compiled.code, 0);
+    assert_eq!(compiled.stdout, "(1)\n");
 }

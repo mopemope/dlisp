@@ -470,7 +470,10 @@ impl AOTCompiler {
             return Ok(());
         }
 
-        let forms = require::located_module_forms(module)?;
+        let forms = require::library_forms(module, &self.env.borrow(), |name| {
+            self.codegen.global_variables.contains_key(name)
+                || crate::codegen::forms::binding_uses::writes_free_name(expanded_ast, name)
+        })?;
         self.env.borrow_mut().mark_loaded_module(module);
         for form in forms {
             self.collect_expanded_expr(located(form), expanded_ast, CompileTimeMode::EvalAll)

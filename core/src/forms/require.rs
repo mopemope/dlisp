@@ -100,6 +100,42 @@ pub(crate) fn located_module_forms(module: &str) -> Result<Vec<LocatedForm>, Str
         .map_err(|diagnostic| format!("Parse error in stdlib module\n{diagnostic}"))
 }
 
+pub(crate) const DISTINCT_OPS: &str = "*distinct-ops*";
+
+/// A comparison that was replaced before require must never be recorded as
+/// the default. The AOT compiler also tracks assignments not yet evaluated.
+pub(crate) fn library_forms(
+    module: &str,
+    env: &Environment,
+    assigned: impl Fn(&str) -> bool,
+) -> Result<Vec<LocatedForm>, String> {
+    let mut forms = located_module_forms(module)?;
+    if module == "core"
+        && crate::builtins::TRACKED_COMPILED_BUILTINS
+            .iter()
+            .any(|(name, original)| {
+                matches!(*name, "=" | "+" | "get" | "assoc")
+                    && (assigned(name) || env.get(name) != Some(Value::NativeFunc(*original)))
+            })
+    {
+        for form in &mut forms {
+            if let Value::List(xs) = &form.value
+                && let [Value::Symbol(op), Value::Symbol(name), _] = xs.as_slice()
+                && op == "defvar"
+                && name == DISTINCT_OPS
+            {
+                form.value = Value::list(vec![
+                    xs[0].clone(),
+                    xs[1].clone(),
+                    Value::Map(Default::default()),
+                ]);
+                break;
+            }
+        }
+    }
+    Ok(forms)
+}
+
 pub fn is_file_module_name(module: &str) -> bool {
     let path = Path::new(module);
     path.is_absolute()
@@ -243,7 +279,7 @@ pub async fn require_form(
         return Ok(Some(Value::String(module)));
     }
 
-    let forms = located_module_forms(&module)?;
+    let forms = library_forms(&module, &env.borrow(), |_| false)?;
     let result = interpreter.eval_library(&module, forms, env).await?;
 
     if module == "clojure" && env.borrow().compilation_sources.is_none() {

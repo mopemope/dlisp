@@ -84,6 +84,7 @@ pub async fn compile_file(
     output: Option<PathBuf>,
     optimize: bool,
     release: bool,
+    linker: Option<&str>,
 ) -> anyhow::Result<()> {
     let content = diagnostics::read(&file)?;
     match diagnostics::parse(&file, &content) {
@@ -124,6 +125,9 @@ pub async fn compile_file(
                     })?;
 
                     let mut link_cmd = Command::new("cc");
+                    if let Some(linker) = linker {
+                        link_cmd.arg(format!("-fuse-ld={linker}"));
+                    }
                     link_cmd
                         .arg(&object_file)
                         .arg(&lib_path)

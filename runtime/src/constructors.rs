@@ -1,10 +1,16 @@
 use std::ffi::{c_char, c_void};
+use std::sync::OnceLock;
 
-use crate::gc::dlisp_gc_malloc;
+use crate::gc::{dlisp_gc_malloc, shared_scalar};
 use crate::value::{ClosureData, DlispValue, ListData, ValueType};
 
+/// Integers are immutable. Loop constants may share their storage.
 #[unsafe(no_mangle)]
 pub extern "C" fn dlisp_make_int(val: i64) -> *mut DlispValue {
+    static SMALL: [OnceLock<usize>; 3] = [const { OnceLock::new() }; 3];
+    if (-1..=1).contains(&val) {
+        return shared_scalar(&SMALL[(val + 1) as usize], DlispValue::new_int(val));
+    }
     unsafe {
         let ptr = dlisp_gc_malloc(std::mem::size_of::<DlispValue>()) as *mut DlispValue;
         *ptr = DlispValue::new_int(val);
@@ -211,13 +217,12 @@ pub extern "C" fn dlisp_make_float(val: f64) -> *mut DlispValue {
     }
 }
 
+/// The two immutable Boolean values are shared across calls and threads.
 #[unsafe(no_mangle)]
 pub extern "C" fn dlisp_make_bool(val: bool) -> *mut DlispValue {
-    unsafe {
-        let ptr = dlisp_gc_malloc(std::mem::size_of::<DlispValue>()) as *mut DlispValue;
-        *ptr = DlispValue::new_bool(val);
-        ptr
-    }
+    static TRUE: OnceLock<usize> = OnceLock::new();
+    static FALSE: OnceLock<usize> = OnceLock::new();
+    shared_scalar(if val { &TRUE } else { &FALSE }, DlispValue::new_bool(val))
 }
 
 #[unsafe(no_mangle)]

@@ -443,7 +443,12 @@ impl crate::interpreter::Interpreter {
         };
         let owner = scope;
         let scope = scope.borrow();
-        let standalone = !scope.has_loaded_module("core");
+        // The core library can capture its own already compiled functions
+        // before the final form has marked the module as loaded.
+        let loading_core_function = self.jit.is_loading_library()
+            && jit_code
+                .is_some_and(|code| self.jit.script_io_bindings.accepts_core_callbacks(code));
+        let standalone = !scope.has_loaded_module("core") && !loading_core_function;
         let lambda = || {
             let mut params: Vec<_> = args.iter().cloned().map(Value::Symbol).collect();
             if let Some(rest) = rest_param {
