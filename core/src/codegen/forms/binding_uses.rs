@@ -2,7 +2,7 @@ use crate::ast::Value;
 use crate::forms::defun::{
     analyzed_args, collect_binding_names, is_codegen_special_form, is_interpreter_only_special_form,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Default)]
 struct VariableUse {
@@ -10,22 +10,57 @@ struct VariableUse {
     captured: bool,
 }
 
+// AOT has no evaluator at the call boundary. Use the same lexical walk
+// as capture analysis to distinguish a function passed as a value from
+// a direct call or a shadowing local. Inspect quoted code before a lambda
+// can turn an unresolved free name into an external linker symbol.
 #[derive(Default)]
-struct Uses {
+pub(crate) struct AotUses {
+    pub values: HashSet<String>,
+    pub eval_names: BTreeSet<String>,
+    pub eval_writes: BTreeSet<String>,
+    pub eval_calls: BTreeSet<String>,
+}
+
+impl AotUses {
+    // Return whether this function itself evaluates code. Nested lambdas
+    // determine their own eligibility when their captures are collected.
+    pub fn record(&mut self, body: &[Value], bound: HashSet<String>) -> bool {
+        let mut uses = Uses {
+            aot: Some(self),
+            ..Default::default()
+        };
+        visit_body(body, &bound, false, &mut uses);
+        uses.direct_eval
+    }
+}
+
+#[derive(Default)]
+struct Uses<'a> {
+    aot: Option<&'a mut AotUses>,
+    quoted: bool,
+    direct_eval: bool,
     variables: HashMap<String, VariableUse>,
+    writes_unrestricted_global: bool,
+    stores_in_registry: bool,
     streams_records: bool,
     lambda_needs_scope: bool,
-    may_save_callback: bool,
+    creates_closure: bool,
+    throws: bool,
     spawns: bool,
 }
 
 pub(crate) struct Symbols {
     pub names: Vec<String>,
+    pub direct_eval: bool,
     pub streams_records: bool,
     pub lambda_needs_scope: bool,
     pub may_save_callback: bool,
+    pub creates_closure: bool,
     pub spawns: bool,
     pub writes_free_variable: bool,
+    pub writes_unrestricted_global: bool,
+    pub stores_in_registry: bool,
 }
 
 pub(crate) fn free_variables(body: &[Value], args: &[String]) -> Vec<String> {
@@ -42,11 +77,15 @@ pub(crate) fn symbols(body: &[Value], args: &[String]) -> Symbols {
     names.sort();
     Symbols {
         names,
+        direct_eval: uses.direct_eval,
         streams_records: uses.streams_records,
         lambda_needs_scope: uses.lambda_needs_scope,
-        may_save_callback: uses.may_save_callback,
+        may_save_callback: uses.creates_closure || uses.throws,
+        creates_closure: uses.creates_closure,
         spawns: uses.spawns,
         writes_free_variable,
+        writes_unrestricted_global: uses.writes_unrestricted_global,
+        stores_in_registry: uses.stores_in_registry,
     }
 }
 
@@ -112,6 +151,12 @@ fn visit_body(body: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
 fn visit_expr(expr: &Value, bound: &HashSet<String>, in_lambda: bool, uses: &mut Uses) {
     match expr {
         Value::Symbol(name) if !bound.contains(name) => {
+            if let Some(aot) = &mut uses.aot {
+                aot.values.insert(name.clone());
+                if uses.quoted {
+                    aot.eval_names.insert(name.clone());
+                }
+            }
             uses.variables.entry(name.clone()).or_default().captured |= in_lambda;
         }
         Value::List(list) => visit_list(list, bound, in_lambda, uses),
@@ -126,20 +171,75 @@ fn visit_expr(expr: &Value, bound: &HashSet<String>, in_lambda: bool, uses: &mut
     }
 }
 
+// Unexpanded macro bodies can contain templates. Only unquoted expressions
+// refer to bindings in the defining module.
+fn visit_template(
+    expr: &Value,
+    depth: usize,
+    bound: &HashSet<String>,
+    in_lambda: bool,
+    uses: &mut Uses,
+) {
+    let (Value::List(items) | Value::Vector(items)) = expr else {
+        return;
+    };
+    let depth = match items.first() {
+        Some(Value::Symbol(op)) if op == "backquote" => depth + 1,
+        Some(Value::Symbol(op)) if matches!(op.as_str(), "unquote" | "unquote-splicing") => {
+            if depth == 1 {
+                if let Some(value) = items.get(1) {
+                    visit_expr(value, bound, in_lambda, uses);
+                }
+                return;
+            }
+            depth - 1
+        }
+        _ => depth,
+    };
+    for value in items {
+        visit_template(value, depth, bound, in_lambda, uses);
+    }
+}
+
 fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &mut Uses) {
     let Some((head, args)) = list.split_first() else {
         return;
     };
+    uses.stores_in_registry |= crate::forms::modules::stores_in_registry(head);
     let Value::Symbol(op) = head else {
         uses.lambda_needs_scope |= in_lambda;
         visit_body(list, bound, in_lambda, uses);
         return;
     };
+    if let Some(aot) = &mut uses.aot
+        && uses.quoted
+        && op != "quote"
+    {
+        aot.eval_calls.insert(op.clone());
+    }
     uses.spawns |= op == "spawn";
-    uses.may_save_callback |= matches!(op.as_str(), "lambda" | "spawn" | "throw" | "defvar");
+    uses.creates_closure |= matches!(op.as_str(), "lambda" | "spawn" | "defvar");
+    uses.throws |= op == "throw";
     let args = analyzed_args(op, args);
     match (op.as_str(), args) {
         ("quote", _) => {}
+        ("eval", [arg]) => {
+            uses.direct_eval |= !in_lambda;
+            if let Some(form) = crate::forms::defun::quoted_eval(args) {
+                let previous = std::mem::replace(&mut uses.quoted, true);
+                visit_expr(form, bound, in_lambda, uses);
+                uses.quoted = previous;
+            } else {
+                visit_expr(arg, bound, in_lambda, uses);
+                // Dynamic calls must use the same live slots as direct calls.
+                for &name in dlisp_runtime::callback_eval::OPERATORS {
+                    if !bound.contains(name) {
+                        uses.variables.entry(name.into()).or_default().captured |= in_lambda;
+                    }
+                }
+            }
+        }
+        ("backquote", [template, ..]) => visit_template(template, 1, bound, in_lambda, uses),
         // These special forms can block a local task, even though the
         // operator itself is not a variable or a replaceable builtin.
         (name, _) if crate::forms::records::stream_operation(name).is_some() => {
@@ -215,9 +315,18 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
                 if let Value::Symbol(name) = target
                     && !bound.contains(name)
                 {
+                    if let Some(aot) = &mut uses.aot
+                        && uses.quoted
+                    {
+                        aot.eval_writes.insert(name.clone());
+                    }
                     let usage = uses.variables.entry(name.clone()).or_default();
                     usage.written = true;
                     usage.captured |= in_lambda;
+                    // Keep the write for scope and relinking checks. Only
+                    // callback escape analysis can use this narrower fact.
+                    uses.writes_unrestricted_global |=
+                        !crate::forms::modules::is_hierarchy_update(name, value);
                 }
                 visit_expr(value, bound, in_lambda, uses);
             }
@@ -242,8 +351,17 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
                 && (bound.contains(op)
                     || op == "pmap"
                     || crate::forms::defun::is_callback_form(op));
-            if !is_codegen_special_form(op) && !is_interpreter_only_special_form(op) {
-                visit_expr(head, bound, in_lambda, uses);
+            if !is_codegen_special_form(op)
+                && !is_interpreter_only_special_form(op)
+                && !bound.contains(op)
+            {
+                uses.variables.entry(op.clone()).or_default().captured |= in_lambda;
+                if let Some(aot) = &mut uses.aot
+                    && uses.quoted
+                    && !crate::codegen::COMPILED_BUILTINS.contains(&op.as_str())
+                {
+                    aot.eval_names.insert(op.clone());
+                }
             }
             visit_body(args, bound, in_lambda, uses);
         }
@@ -252,12 +370,40 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
 
 #[cfg(test)]
 mod tests {
-    use super::free_variables;
+    use super::{Value, free_variables, symbols};
     use crate::parser::parse;
 
     #[test]
     fn defvar_only_visits_its_initializer() {
         let body = parse("(defvar name init doc)").unwrap();
         assert_eq!(free_variables(&body, &[]), ["init"]);
+    }
+
+    #[test]
+    fn only_same_module_hierarchy_transitions_exclude_callback_storage() {
+        let sym = |s: &str| Value::Symbol(s.to_owned());
+        let slot = "dlisp.mod.7.clojure.state.*hierarchy*.";
+        let update = |op: &str, graph: &str, child: Value| {
+            Value::list(vec![
+                sym("setq"),
+                sym(slot),
+                Value::list(vec![sym(op), sym(graph), child, sym("parent")]),
+            ])
+        };
+        let derive = "dlisp.mod.7.clojure.op.derive.";
+        for op in [derive, "dlisp.mod.7.clojure.op.underive."] {
+            let usage = symbols(&[update(op, slot, sym("child"))], &[]);
+            assert!(usage.writes_free_variable && usage.names.iter().any(|n| n == slot));
+            assert!(!usage.writes_unrestricted_global);
+        }
+        let store = Value::list(vec![sym("setq"), sym("saved"), sym("f")]);
+        for expr in [
+            update("dlisp.mod.8.clojure.op.derive.", slot, sym("child")),
+            update(derive, "other", sym("child")),
+            update(derive, slot, store),
+            Value::list(vec![sym("setq"), sym(slot), sym("f")]),
+        ] {
+            assert!(symbols(&[expr], &[]).writes_unrestricted_global);
+        }
     }
 }

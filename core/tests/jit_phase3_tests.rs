@@ -210,6 +210,8 @@ fn compile_expr_in_function(module: &mut JITModule, ast: &Value, func_name: &str
     };
 
     let mut trans_ctx = FunctionTranslationContext {
+        jit: true,
+        callback_eval: false,
         builder: &mut builder,
         module,
         builtins: &builtins,

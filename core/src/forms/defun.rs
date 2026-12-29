@@ -61,9 +61,8 @@ pub(crate) fn is_callback_form(name: &str) -> bool {
     )
 }
 
-/// Special forms registered in the interpreter that have no codegen
-/// lowering. AOT compilation must reject them with an explicit error
-/// instead of emitting unresolvable symbols.
+/// Forms that cannot be lowered as ordinary calls. Callback eval has
+/// a dedicated, checked lowering. Other uses must never become imports.
 ///
 /// The collection higher-order forms
 /// lower through runtime builtins and are listed in
@@ -168,7 +167,10 @@ pub(crate) fn collect_binding_names(pattern: &Value, out: &mut impl Extend<Strin
     true
 }
 
+#[derive(Clone, Copy)]
 struct JitGate<'a> {
+    registry_callback: bool,
+    quoted: bool,
     jit: &'a JIT,
     current_func: &'a str,
     env: &'a Environment,
@@ -176,8 +178,27 @@ struct JitGate<'a> {
     forms: Option<&'a FormRegistry>,
 }
 
-pub(crate) fn can_compile_adapter(jit: &JIT, env: &Environment, expr: &Value) -> bool {
+// A quoted form is executable syntax here. The gate, binding analysis
+// and lowering must all inspect the same expression.
+pub(crate) fn quoted_eval(args: &[Value]) -> Option<&Value> {
+    let [Value::List(items)] = args else {
+        return None;
+    };
+    match items.as_slice() {
+        [Value::Symbol(op), form] if op == "quote" => Some(form),
+        _ => None,
+    }
+}
+
+pub(crate) fn can_compile_adapter(
+    jit: &JIT,
+    env: &Environment,
+    expr: &Value,
+    registry_callback: bool,
+) -> bool {
     let gate = JitGate {
+        registry_callback,
+        quoted: false,
         jit,
         env,
         current_func: "",
@@ -203,6 +224,49 @@ fn find_uncompiled_call<'a>(
                 operands = analyzed_args(op, &items[1..]);
                 if op == "quote" {
                     return None;
+                }
+
+                if gate.quoted {
+                    // The original macro expansion skipped this quoted data.
+                    // Do not inline declarations, macros or protected writes.
+                    if matches!(
+                        op.as_str(),
+                        "defvar" | "defun" | "recur" | "lambda" | "spawn"
+                    ) || matches!(gate.env.get(op), Some(Value::Macro { .. }))
+                        || gate.env.with_imports(|imports| {
+                            imports
+                                .validate(op, &items[1..], |name| locals.iter().any(|n| n == name))
+                                .is_err()
+                        })
+                    {
+                        return Some(GateFailure::Unsupported(op));
+                    }
+                }
+                if op == "eval" {
+                    let [arg] = operands else {
+                        return Some(GateFailure::Unsupported(op));
+                    };
+                    if gate.env.compilation_sources.is_some()
+                        || !gate.env.with_imports(|imports| imports.registry_writers)
+                    {
+                        return Some(GateFailure::Unsupported(op));
+                    }
+                    if let Some(form) = quoted_eval(operands) {
+                        return find_uncompiled_call(
+                            &JitGate {
+                                quoted: true,
+                                ..*gate
+                            },
+                            form,
+                            locals,
+                        );
+                    }
+                    // A general evaluator call must retain the full language.
+                    // Only the stored callback uses the runtime syntax subset.
+                    if !gate.registry_callback {
+                        return Some(GateFailure::Unsupported(op));
+                    }
+                    return find_uncompiled_call(gate, arg, locals);
                 }
 
                 if op == "defvar" && gate.current_func.is_empty() {
@@ -351,6 +415,17 @@ fn find_uncompiled_call<'a>(
                         }) => {
                             if !gate.jit.has_compiled_binding(op, code) {
                                 return Some(GateFailure::UncompiledDependency(op));
+                            }
+                            if gate.jit.stores_in_registry(code) {
+                                // Only a direct lambda is known to be the value
+                                // passed to registration. A nested lambda might
+                                // run immediately while computing that argument.
+                                return operands.iter().find_map(|arg| {
+                                    let direct = matches!(arg, Value::List(items)
+                                        if matches!(items.first(), Some(Value::Symbol(s)) if s == "lambda"));
+                                    let inner = JitGate { registry_callback: direct, ..*gate };
+                                    find_uncompiled_call(&inner, arg, locals)
+                                });
                             }
                         }
                         Some(Value::Macro { .. }) => {}
@@ -515,6 +590,8 @@ pub(super) fn retry_pending_jit_functions(
                 let mut locals = args.clone();
                 locals.extend(rest_param.iter().cloned());
                 let gate = JitGate {
+                    registry_callback: false,
+                    quoted: false,
                     jit,
                     current_func: name,
                     env: &borrowed,
@@ -721,6 +798,8 @@ pub(crate) fn defun_with_explanation(
     let failure = {
         let borrowed = env.borrow();
         let gate = JitGate {
+            registry_callback: false,
+            quoted: false,
             jit,
             current_func: &func_name,
             env: &borrowed,
@@ -853,6 +932,8 @@ mod tests {
             assert_eq!(
                 find_uncompiled_call(
                     &JitGate {
+                        registry_callback: false,
+                        quoted: false,
                         jit: &JIT::default(),
                         current_func: "probe",
                         env: &env.borrow(),
@@ -881,6 +962,8 @@ mod tests {
             assert_eq!(
                 find_uncompiled_call(
                     &JitGate {
+                        registry_callback: false,
+                        quoted: false,
                         jit: &JIT::default(),
                         current_func: "probe",
                         env: &env.borrow(),
@@ -904,6 +987,8 @@ mod tests {
             assert_eq!(
                 find_uncompiled_call(
                     &JitGate {
+                        registry_callback: false,
+                        quoted: false,
                         jit: &JIT::default(),
                         current_func: "probe",
                         env: &env.borrow(),

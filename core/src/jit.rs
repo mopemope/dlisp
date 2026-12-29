@@ -291,6 +291,10 @@ impl JIT {
             "dlisp_update_get",
             dlisp_runtime::dlisp_update_get as *const u8,
         );
+        builder.symbol(
+            "dlisp_callback_eval",
+            dlisp_runtime::dlisp_callback_eval as *const u8,
+        );
         builder.symbol("dlisp_apply", dlisp_runtime::dlisp_apply as *const u8);
         builder.symbol(
             "dlisp_txn_apply",
@@ -658,7 +662,10 @@ impl JIT {
         let module = JITModule::new(builder);
 
         Self {
-            codegen: CodeGen::new(),
+            codegen: CodeGen {
+                jit: true,
+                ..CodeGen::new()
+            },
             module,
             globals,
             adapters: Default::default(),
@@ -728,10 +735,20 @@ impl JIT {
         code: usize,
         env: &Environment,
     ) -> Option<crate::interpreter::explanation::Fallback> {
+        self.check_bindings(code, env, false)
+    }
+
+    fn check_bindings(
+        &self,
+        code: usize,
+        env: &Environment,
+        retained: bool,
+    ) -> Option<crate::interpreter::explanation::Fallback> {
         if !env.has_loaded_module("clojure") && self.closure_returns.stores_closure(code) {
             return Some(crate::interpreter::explanation::Fallback::ClosureStorage);
         }
-        self.script_io_bindings.binding_fallback(code, env)
+        self.script_io_bindings
+            .binding_fallback(code, env, retained)
     }
 
     pub(crate) fn is_loading_library(&self) -> bool {

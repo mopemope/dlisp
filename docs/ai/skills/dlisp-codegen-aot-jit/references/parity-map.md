@@ -108,9 +108,14 @@ function-value adapters. `exec` uses the same runtime entry as `sh`.
 `range` used to be an interpreter-only builtin; it now lives in the bundled
 stdlib (`stdlib/src/core.lisp`) as Lisp code and compiles on every path.
 
-Interpreter-only special forms (`eval`,
-`macroexpand`, `load`, `require`, `defmacro`) are rejected by the AOT precheck via
-`is_interpreter_only_special_form` with an explicit error.
+AOT supports `eval` in lambdas and named functions referenced as values.
+Top-level and direct-call-only uses are rejected. The JIT accepts dynamic
+`eval` in retained module callbacks. Quoted forms use lexical codegen after
+validation. Dynamic forms use the bounded evaluator in
+`runtime/src/callback_eval.rs` on both paths. See
+`local_imports_eval_callbacks_match_jit_and_aot` and the `aot_eval_` tests
+in `cli/tests/integration_tests.rs`. Calls to `macroexpand`, `load`, `require`
+and `defmacro` that survive expansion are still rejected by codegen.
 
 ## Error handling (try / throw) on compiled paths
 `try`/`throw` compile on every path via sentinel propagation

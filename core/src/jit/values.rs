@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 pub(crate) struct Global {
     slot: &'static AtomicPtr<DlispValue>,
     original: Option<Root>,
+    linked: Option<usize>,
 }
 
 impl PartialEq for Global {
@@ -23,9 +24,16 @@ impl PartialEq for Global {
 }
 
 impl Global {
+    // The evaluator retains the original function identity. A compiled
+    // reader checks the dependencies of the actual entry held in the slot.
+    pub(super) fn linked_code(&self) -> Option<usize> {
+        let code = self.linked?;
+        (self.slot.load(Ordering::Acquire) == self.original.as_ref()?.ptr()).then_some(code)
+    }
+
     pub(crate) fn read(&self, env: &Environment) -> Option<Value> {
         let ptr = self.slot.load(Ordering::Acquire);
-        if ptr.is_null() || ptr == self.original.as_ref()?.ptr() {
+        if ptr.is_null() || self.original.as_ref().is_some_and(|v| ptr == v.ptr()) {
             return None;
         }
         unsafe { crate::jit_runner::decode_global(ptr, env) }
@@ -34,16 +42,16 @@ impl Global {
     // An already returned closure may still contain the slot address.
     // Never call the old function if the replacement is interpreter-only.
     pub(crate) fn active(&self) -> bool {
-        self.original.is_some()
+        !self.slot.load(Ordering::Acquire).is_null()
     }
 
     pub(crate) fn invalidate(&mut self) {
         self.original = None;
-        self.slot
-            .store(dlisp_runtime::dlisp_make_nil(), Ordering::Release);
+        self.slot.store(std::ptr::null_mut(), Ordering::Release);
     }
 
     pub(crate) fn store(&mut self, value: Root) {
+        self.linked = None;
         self.slot.store(value.ptr(), Ordering::Release);
         self.original = Some(value);
     }
@@ -133,6 +141,7 @@ impl JIT {
             Global {
                 slot,
                 original: Some(root),
+                linked: None,
             },
         );
         Ok(())
@@ -188,6 +197,14 @@ impl JIT {
 }
 
 impl Environment {
+    pub(super) fn linked_code(&self, name: &str) -> Option<usize> {
+        if self.values.contains_key(name) {
+            self.globals.get(name)?.linked_code()
+        } else {
+            self.parent.as_ref()?.borrow().linked_code(name)
+        }
+    }
+
     pub(crate) fn has_slot(&self, name: &str, slot: &AtomicPtr<DlispValue>) -> bool {
         if self.values.contains_key(name) {
             self.globals
@@ -207,11 +224,23 @@ impl crate::interpreter::Interpreter {
         definition: &[Value],
         env: &std::cell::RefCell<Environment>,
     ) -> Result<(), String> {
-        let [Value::Symbol(_), Value::List(params), body @ ..] = definition else {
+        let [Value::Symbol(_), rest @ ..] = definition else {
             return Ok(());
         };
+        self.prepare_callback_globals(rest, env)
+    }
+
+    pub(crate) fn prepare_callback_globals(
+        &mut self,
+        definition: &[Value],
+        env: &std::cell::RefCell<Environment>,
+    ) -> Result<(), String> {
+        let [Value::List(params), body @ ..] = definition else {
+            return Ok(());
+        };
+        let registry = env.borrow().imports.registry_writers;
         if self.jit.is_loading_library()
-            || env.borrow().jit_variables.is_empty()
+            || (!registry && env.borrow().jit_variables.is_empty())
             || env.borrow().compilation_sources.is_some()
         {
             return Ok(());
@@ -220,17 +249,120 @@ impl crate::interpreter::Interpreter {
         for param in params {
             crate::forms::defun::collect_pattern_names(param, &mut locals);
         }
-        for name in crate::codegen::forms::binding_uses::free_variables(body, &locals) {
-            if !env.borrow().jit_variables.contains(&name) || env.borrow().published(&name) {
+        self.publish_callback_names(
+            crate::codegen::forms::binding_uses::free_variables(body, &locals),
+            env,
+        )
+    }
+
+    pub(super) fn publish_callback_names(
+        &mut self,
+        names: Vec<String>,
+        env: &std::cell::RefCell<Environment>,
+    ) -> Result<(), String> {
+        let registry = env.borrow().imports.registry_writers;
+        for name in names {
+            let published = env.borrow().published(&name);
+            if !registry && (published || !env.borrow().jit_variables.contains(&name)) {
                 continue;
             }
             let value = env.borrow().get(&name);
-            if let Some(root) = value.as_ref().and_then(|v| self.global_value(v)) {
+            if env.borrow().imports.reserved(&name)
+                && !(registry && value.as_ref().is_some_and(super::live::scalar))
+            {
+                continue;
+            }
+            // A method can call this code long after the bridge has gone.
+            // Use the same traced slots as setq and defun, including for
+            // builtins, rather than embedding today's target in a lambda.
+            if registry
+                && let Some(
+                    function @ Value::UserFunc {
+                        jit_code,
+                        args,
+                        rest_param,
+                        body,
+                        env: Some(owner),
+                    },
+                ) = &value
+                && std::ptr::eq(owner.as_ref(), env)
+                && let Some(code) =
+                    jit_code.or_else(|| owner.borrow().live.anonymous_code(function))
+            {
+                // Slots published before the import may contain direct links
+                // to functions that can be replaced after registration.
+                if published && env.borrow().linked_code(&name).is_some() {
+                    continue;
+                }
+                if self.jit.stable_registry_callback(code) {
+                    if !published && let Some(f) = self.jit.wide_adapter(code) {
+                        self.jit.publish(&name, f.0, &mut env.borrow_mut())?;
+                    }
+                } else if let Some(linked) =
+                    self.link_registry_helper(args, rest_param.as_ref(), body, env)
+                {
+                    self.jit.publish(&name, linked.0, &mut env.borrow_mut())?;
+                    env.borrow_mut().globals.get_mut(&name).unwrap().linked = Some(linked.1);
+                }
+                continue;
+            }
+            if !published && let Some(root) = value.as_ref().and_then(|v| self.global_value(v)) {
                 self.jit.publish(&name, root, &mut env.borrow_mut())?;
                 env.borrow_mut().jit_variables.remove(&name);
             }
         }
         Ok(())
+    }
+
+    // A helper compiled before the import (including core functions) may
+    // call builtins directly. Recompile leaf helpers with live bindings.
+    // Never follow a recursive graph or turn a registry writer into an
+    // opaque global, which would hide the storage effect from its callers.
+    fn link_registry_helper(
+        &mut self,
+        args: &[String],
+        rest: Option<&String>,
+        body: &[Value],
+        env: &std::cell::RefCell<Environment>,
+    ) -> Option<(Root, usize)> {
+        let used = super::script_io::dependencies(args, rest, body);
+        if body.is_empty()
+            || used.may_save_callback
+            || used.writes_free_variable
+            || used.stores_in_registry
+            || used.streams_records
+        {
+            return None;
+        }
+        for name in used.names {
+            if self.jit.has_global(&name, &env.borrow()) {
+                continue;
+            }
+            let value = env.borrow().get(&name)?;
+            let root = match &value {
+                Value::NativeFunc(_) => self.global_value(&value)?,
+                Value::UserFunc {
+                    jit_code: Some(code),
+                    env: Some(owner),
+                    ..
+                } if std::ptr::eq(owner.as_ref(), env)
+                    && self.jit.stable_registry_callback(*code) =>
+                {
+                    self.jit.wide_adapter(*code)?.0
+                }
+                _ => return None,
+            };
+            self.jit.publish(&name, root, &mut env.borrow_mut()).ok()?;
+        }
+        let name = self.jit.fresh_name();
+        let code = self
+            .jit
+            .compile_with_rest(&name, args, rest.cloned(), body)
+            .ok()? as usize;
+        if !self.jit.stable_registry_callback(code) {
+            return None;
+        }
+        Some((self.jit.wide_adapter(code)?.0, code))
     }
 
     pub(crate) fn global_value(&mut self, value: &Value) -> Option<Root> {
@@ -246,12 +378,32 @@ impl crate::interpreter::Interpreter {
         Some(unsafe { Root::new(ptr) })
     }
 
+    // A later setq (including a function inside a collection) must obey
+    // the same linking rules as the first publication of a global alias.
+    pub(crate) fn global_callable(&mut self, value: &Value) -> Option<Value> {
+        if let Value::UserFunc {
+            args,
+            rest_param,
+            body,
+            jit_code,
+            env: Some(owner),
+        } = value
+            && owner.borrow().imports.registry_writers
+            && let Some(code) = jit_code.or_else(|| owner.borrow().live.anonymous_code(value))
+            && !self.jit.stable_registry_callback(code)
+        {
+            let (root, _) = self.link_registry_helper(args, rest_param.as_ref(), body, owner)?;
+            return Some(Value::Compiled(crate::ast::CompiledClosure(root, None)));
+        }
+        self.callable(value)
+    }
+
     pub(crate) fn expression(
         &mut self,
         expr: &Value,
         env: &Environment,
     ) -> Option<crate::jit_runner::JitCall> {
-        if !crate::forms::defun::can_compile_adapter(&self.jit, env, expr) {
+        if !crate::forms::defun::can_compile_adapter(&self.jit, env, expr, false) {
             return None;
         }
         // Reuse the machine code, never the cells of a previous invocation.
@@ -311,13 +463,15 @@ impl crate::interpreter::Interpreter {
                 code
             } else {
                 let uses = super::script_io::dependencies(args, rest_param.as_ref(), body);
-                if !crate::forms::defun::can_compile_adapter(&self.jit, &scope, &lambda())
+                if !crate::forms::defun::can_compile_adapter(&self.jit, &scope, &lambda(), false)
                     || uses.may_save_callback
                     || uses.writes_free_variable
-                    || uses
-                        .names
-                        .iter()
-                        .any(|n| standalone && !matches!(scope.get(n), Some(Value::NativeFunc(_))))
+                    || uses.names.iter().any(|n| {
+                        standalone
+                            && !matches!(scope.get(n), Some(Value::NativeFunc(_)))
+                            && !(scope.imports.registry_writers
+                                && (scope.published(n) || self.jit.is_imported_function(&scope, n)))
+                    })
                 {
                     return None;
                 }
@@ -339,7 +493,10 @@ impl crate::interpreter::Interpreter {
         let expr = if let Some(code) = jit_code {
             // A higher-order caller can hand one argument to another.
             // Check both the caller and any function supplied as a value.
-            if standalone && !self.jit.accepts_temporary_callbacks(*code) {
+            if standalone
+                && !self.jit.accepts_temporary_callbacks(*code)
+                && !(scope.imports.registry_writers && self.jit.stable_registry_callback(*code))
+            {
                 return None;
             }
             if self.jit.binding_fallback(*code, &scope).is_some()

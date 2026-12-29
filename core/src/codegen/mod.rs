@@ -274,6 +274,8 @@ pub struct CodeGen {
     pub data_ctx: DataDescription,
 
     pub builtins_initialized: bool,
+    pub(crate) jit: bool,
+    pub(crate) aot_callbacks: std::collections::HashSet<String>,
     pub global_functions: HashMap<String, FunctionMetadata>,
     pub global_variables: HashMap<String, DataId>,
     pub conditional_globals: std::collections::HashSet<String>,
@@ -287,6 +289,8 @@ impl Default for CodeGen {
             ctx: codegen::Context::new(),
             data_ctx: DataDescription::new(),
             builtins_initialized: false,
+            jit: false,
+            aot_callbacks: Default::default(),
             global_functions: HashMap::new(),
             global_variables: HashMap::new(),
             conditional_globals: Default::default(),
@@ -455,9 +459,23 @@ impl CodeGen {
                 .map(|(n, m)| (n.clone(), m.clone()))
                 .collect::<HashMap<_, _>>()
         });
-        let empty = HashMap::new();
+        // Runtime dispatch tables belong to one file, even when another
+        // imported file declares a protocol or multimethod of the same name.
+        let private = name
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.split_once('.'))
+            .map(|(id, _)| {
+                let owner = format!("{prefix}{id}.");
+                self.global_variables
+                    .iter()
+                    .filter(|(key, _)| key.starts_with(&owner))
+                    .map(|(key, data)| (key.clone(), *data))
+                    .collect::<HashMap<_, _>>()
+            });
         let compile_result = (|| {
             let mut trans_ctx = FunctionTranslationContext {
+                jit: self.jit,
+                callback_eval: self.aot_callbacks.contains(name),
                 builder: &mut builder,
                 module,
                 builtins: &builtins,
@@ -472,11 +490,7 @@ impl CodeGen {
                 env_param: Some(env_param),
                 ptr_type: int,
                 global_functions: isolated.as_ref().unwrap_or(&self.global_functions),
-                global_variables: if isolated.is_some() {
-                    &empty
-                } else {
-                    &self.global_variables
-                },
+                global_variables: private.as_ref().unwrap_or(&self.global_variables),
                 conditional_globals: &self.conditional_globals,
             };
 
@@ -557,6 +571,8 @@ impl CodeGen {
 
         let env_param = builder.block_params(entry_block)[0];
         let mut trans_ctx = FunctionTranslationContext {
+            jit: self.jit,
+            callback_eval: false,
             builder: &mut builder,
             module,
             builtins: &builtins,

@@ -100,6 +100,24 @@ cargo test --workspace --quiet
 
 `target/debug/dlisp --explain-jit example-lisp/clojure.lisp` で[実行例](example-lisp/clojure.lisp)を試せます。標準出力に計算結果、標準エラーに `JIT readings: compiled` などのコンパイル結果が表示されます。イベントの種類と値の型に応じて表示を切り替える例も含みます。[関数一覧](FUNCTIONS.md#bundled-stdlib)と[評価規則](spec.md#clojure-モジュール)も参照してください。
 
+ローカルモジュールでも `(require "clojure")` を使えます。例えば次の2ファイルを同じディレクトリに置き、`dlisp main.lisp` を実行します。
+
+```lisp
+;; readings.lisp
+(require "clojure")
+(defun readings ()
+  (into [] (comp (filter positive?) (map inc) (take 3)) (iterate inc -1)))
+(export readings)
+```
+
+```lisp
+;; main.lisp
+(import "./readings.lisp" :as sensor)
+(print (sensor/readings)) ; [2 3 4]
+```
+
+この例では `map` などの拡張は `readings.lisp` の中だけで有効です。プロトコルとマルチメソッドの登録も各モジュールで独立しています。
+
 ## 別プロセスでジョブを受け渡す
 
 [ワーカーの例](example-lisp/durable_worker.lisp) は同じマシンの SQLite ファイルにジョブを保存します。SQLite はビルドに含まれます。次の例では 1 回目のプロセスが登録し、2 回目のプロセスが取得して完了を記録します。
@@ -376,8 +394,12 @@ Add `--modules` to follow direct top-level imports recursively, for example
 `dlisp --check main.lisp --modules --format json`. This checks local paths,
 cycles, exports, alias conflicts and references inside imported modules.
 The first module error (exit 1) points to the entry form and includes the
-dependency path in the message. No initializers run. Entry expressions,
-macro expansion, `require` and `load` are outside the module check.
+dependency path in the message. Imported modules can export functions,
+macros and scalar constants. They can also use bundled declarations such
+as `(require "core")` privately. See the [module example](spec.md#ローカルモジュール実験機能).
+The check reads these declarations without running initializers or macros.
+Entry expressions, entry-level `require` and `load`, and the syntax generated
+by macros are outside the check.
 
 Use `dlisp --fmt report.lisp` to preview formatted source on stdout.
 To save a copy, redirect to a **different file**. A shell can truncate the

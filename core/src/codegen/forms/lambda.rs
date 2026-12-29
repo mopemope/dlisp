@@ -21,7 +21,8 @@ pub fn compile_lambda<M: Module>(
     // 1. Analyze Free Variables
     let mut bound = arg_names.clone();
     bound.extend(rest_param.iter().cloned());
-    let mut free_vars = super::binding_uses::free_variables(body, &bound);
+    let symbols = super::binding_uses::symbols(body, &bound);
+    let mut free_vars = symbols.names;
     free_vars.retain(|name| {
         // A global already has a stable slot available to the lambda. Keep
         // it distinct from a captured local for conditional defvar checks.
@@ -98,6 +99,8 @@ pub fn compile_lambda<M: Module>(
 
         {
             let mut trans_ctx = FunctionTranslationContext {
+                jit: ctx.jit,
+                callback_eval: symbols.direct_eval,
                 builder: &mut builder,
                 module: ctx.module,
                 builtins: &inner_builtins,
@@ -144,7 +147,8 @@ pub fn compile_lambda<M: Module>(
             form: list.to_vec(),
             key: key_form,
             entry: id,
-            captures: lexical.then_some(layout),
+            captures: layout,
+            lexical,
             nested,
         });
     let key_form = ctx.builder.ins().iconst(types::I64, key_form as i64);

@@ -338,6 +338,29 @@ async fn test_require_core_threading_macros_in_defun() {
     assert_eq!(res, Value::list(vec![Value::Integer(0)]));
 }
 
+fn check_and_clear_import_jit(env: &Rc<RefCell<dlisp_core::environment::Environment>>) {
+    // Clear all compiled pointers, including wrappers and private callees.
+    let mut scopes = vec![env.clone()];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(scope) = scopes.pop() {
+        if !seen.insert(Rc::as_ptr(&scope)) {
+            continue;
+        }
+        for value in scope.borrow_mut().values.values_mut() {
+            if let Value::UserFunc {
+                jit_code,
+                env: Some(captured),
+                ..
+            } = value
+            {
+                assert!(jit_code.is_some());
+                *jit_code = None;
+                scopes.push(captured.clone());
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn local_imports_expose_only_qualified_exports_and_really_compile() {
     let dir = temp_dir("imports");
@@ -386,26 +409,7 @@ async fn local_imports_expose_only_qualified_exports_and_really_compile() {
         eval_str("(probe)", &mut i, &mut env).await.unwrap(),
         Value::Integer(42)
     );
-    // Clear all compiled pointers, including wrappers and private callees.
-    let mut scopes = vec![env.clone()];
-    let mut seen = std::collections::HashSet::new();
-    while let Some(scope) = scopes.pop() {
-        if !seen.insert(Rc::as_ptr(&scope)) {
-            continue;
-        }
-        for value in scope.borrow_mut().values.values_mut() {
-            if let Value::UserFunc {
-                jit_code,
-                env: Some(captured),
-                ..
-            } = value
-            {
-                assert!(jit_code.is_some());
-                *jit_code = None;
-                scopes.push(captured.clone());
-            }
-        }
-    }
+    check_and_clear_import_jit(&env);
     assert_eq!(
         eval_str("(probe)", &mut i, &mut env).await.unwrap(),
         Value::Integer(42)
@@ -435,6 +439,479 @@ async fn local_imports_expose_only_qualified_exports_and_really_compile() {
     ] {
         assert!(eval_str(expr, &mut i, &mut env).await.is_err(), "{expr}");
     }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn registry_slots_reject_unavailable_values_and_recover() {
+    let dir = temp_dir("import-callback-slots");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("methods.lisp"),
+        r#"
+        (require "clojure")
+        (defmulti read-value identity)
+        (defun install (f) (defmethod read-value :x [x] (f)))
+        (defun read-it () (read-value :x))
+        (defun twice (x) (* 2 x))
+        (export install read-it twice)"#,
+    )
+    .unwrap();
+    let (mut i, mut env) = setup();
+    env.borrow_mut().push_source_dir(dir.clone());
+    eval_str(
+        r#"(defun prior () (+ 3 2)) (defvar alias prior) (import "methods.lisp" :as m)"#,
+        &mut i,
+        &mut env,
+    )
+    .await
+    .unwrap();
+    eval_str(
+        "(defun f () 33) (defvar h f) (defun alt () (h)) (m/install (lambda () (h)))",
+        &mut i,
+        &mut env,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        env.borrow().get("alt"),
+        Some(Value::UserFunc {
+            jit_code: Some(_),
+            ..
+        })
+    ));
+    assert_eq!(
+        eval_str(
+            "(setq h (lambda () 66)) [(alt) (m/read-it)]",
+            &mut i,
+            &mut env
+        )
+        .await
+        .unwrap(),
+        Value::vector(vec![Value::Integer(66), Value::Integer(66)])
+    );
+    assert_eq!(
+        eval_str(
+            "(setq h (lambda () (m/twice 3)))
+             (defvar direct (m/read-it))
+             (m/install (lambda () (h)))
+             [direct (m/read-it)]",
+            &mut i,
+            &mut env
+        )
+        .await
+        .unwrap(),
+        Value::vector(vec![Value::Integer(6), Value::Integer(6)])
+    );
+    for form in ["(let ((n 3))", "(do (defvar n 3)"] {
+        let src = format!(
+            "{form}
+            (m/install (lambda () n))
+            (setq n (lambda () (macroexpand 99)))
+            (let ((v (try (m/read-it) (catch e :unsupported))))
+              (setq n 4)
+              [v (m/read-it)]))"
+        );
+        assert_eq!(
+            eval_str(&src, &mut i, &mut env).await.unwrap(),
+            Value::vector(vec![
+                Value::Keyword("unsupported".into()),
+                Value::Integer(4)
+            ])
+        );
+        let write = format!(
+            "{form}
+             (m/install (lambda () (setq n 45) n))
+             (setq n (lambda () (macroexpand 99)))
+             [(m/read-it) n])"
+        );
+        let result = eval_str(&write, &mut i, &mut env).await.unwrap();
+        assert!(
+            result == Value::vector(vec![Value::Integer(45), Value::Integer(45)]),
+            "{result}"
+        );
+    }
+    assert_eq!(
+        eval_str(
+            "(m/install (lambda () (alias))) (setq + (lambda (x y) 66)) (m/read-it)",
+            &mut i,
+            &mut env
+        )
+        .await
+        .unwrap(),
+        Value::Integer(66)
+    );
+    assert_eq!(
+        eval_str(
+            "(m/install (lambda () (h))) (setq h prior) (setq + (lambda (a b) 77)) (m/read-it)",
+            &mut i,
+            &mut env
+        )
+        .await
+        .unwrap(),
+        Value::Integer(77)
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn registered_eval_callbacks_use_jit_and_live_scope() {
+    let dir = temp_dir("import-eval");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("methods.lisp"),
+        r#"(require "clojure")
+           (defmulti act (lambda (x) :v))
+           (defun install (f) (defmethod act :v [x] (f x)))
+           (defun report (x) (act x))
+           (defvar base 3)
+           (defun twice (x) (* 2 x))
+           (export install report twice base)"#,
+    )
+    .unwrap();
+    let (mut i, mut env) = setup();
+    env.borrow_mut().push_source_dir(dir.clone());
+    eval_str(
+        r#"(import "methods.lisp" :as m)
+           (defvar amount 10)
+           (defun register () (m/install (lambda (x) (eval '(+ x amount)))))
+           (defun run-form (x) (eval x))
+           (defun install-via (form) (m/install (progn (eval form) (lambda (x) x))))
+           (defun via-iife (form)
+             (m/install (progn ((lambda (v) (eval v)) form) (lambda (x) x))))
+           (defun register-form () (m/install (lambda (x) (eval x))))"#,
+        &mut i,
+        &mut env,
+    )
+    .await
+    .unwrap();
+    for name in [
+        "register",
+        "register-form",
+        "m/install",
+        "m/report",
+        "m/twice",
+    ] {
+        let mut root = env.borrow_mut();
+        let Some(Value::UserFunc { jit_code, body, .. }) = root.values.get_mut(name) else {
+            panic!("missing {name}");
+        };
+        assert!(jit_code.is_some(), "{name}");
+        body.clear();
+    }
+    for (src, expected) in [
+        (
+            "(m/install (lambda (x) (eval '(m/twice m/base)))) (m/report nil)",
+            6,
+        ),
+        ("(register) (m/report 3)", 13),
+        ("(setq amount 21) (m/report 3)", 24),
+        (
+            "(let ((n 1)) (m/install (lambda (x) (eval '(setq n (+ n x))))) (setq n 10) (m/report 5) n)",
+            15,
+        ),
+        (
+            "(m/install (lambda (x) (eval (list '+ x 2)))) (m/report 5)",
+            7,
+        ),
+        ("(run-form '(let ((v 5)) (+ v amount)))", 26),
+        ("(install-via '(let ((v 1)) v)) (m/report 7)", 7),
+        ("(via-iife '(let ((v 1)) v)) (m/report 8)", 8),
+        ("(register-form) (m/report '(+ 4 5))", 9),
+        ("(m/install run-form) (m/report 9)", 9),
+        ("(if (nil? (m/report '())) 1 0)", 1),
+        ("(if (nil? (m/report '(if (= (+ 1 2) 3) () 42))) 1 0)", 1),
+        ("(if (nil? (m/report '(quote ()))) 1 0)", 0),
+        ("(try (m/report '(/ 1 0)) (catch e 42))", 42),
+        (
+            "(try (m/install (lambda (x) (eval '(setq m/report 0)))) (catch e (m/report 8)))",
+            8,
+        ),
+        ("(m/report '(+ 5 (* 2 3)))", 11),
+        (r#"(try (m/report '(load "bad")) (catch e 77))"#, 77),
+        ("(m/report '(+ 3 4))", 7),
+        (
+            "(setq / (lambda (a b) (macroexpand a))) (m/report '(+ 3 4))",
+            7,
+        ),
+        (
+            "(defun + (a b) (setq * -) true) (m/report '(if (+ 1 2) (* 1 2) 0))",
+            -1,
+        ),
+        ("(setq + (lambda (a b) 88)) (m/report '(+ 3 4))", 88),
+    ] {
+        assert_eq!(
+            eval_str(src, &mut i, &mut env)
+                .await
+                .unwrap_or_else(|e| panic!("{src} {e:?}")),
+            Value::Integer(expected),
+            "{src}"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn registered_callbacks_run_machine_code_and_share_live_bindings() {
+    let dir = temp_dir("import-callback");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("types.lisp"),
+        r#"
+        (require "clojure")
+        (defprotocol Describe (describe [n]))
+        (defun install (f) (extend-type :integer Describe (describe [n] (f n))))
+        (defun report (n) (describe n))
+        (export install report)"#,
+    )
+    .unwrap();
+    let (mut i, mut env) = setup();
+    env.borrow_mut().push_source_dir(dir.clone());
+    eval_str(
+        r#"(import "types.lisp" :as t)
+           (defvar amount 10)
+           (defun adjust (x) (+ x amount))
+           (defun register () (t/install (lambda (x) (adjust x))))"#,
+        &mut i,
+        &mut env,
+    )
+    .await
+    .unwrap();
+    for name in ["register", "t/install", "t/report", "adjust"] {
+        let mut root = env.borrow_mut();
+        let Some(Value::UserFunc { jit_code, body, .. }) = root.values.get_mut(name) else {
+            panic!("missing {name}");
+        };
+        assert!(jit_code.is_some(), "{name}");
+        body.clear();
+    }
+    for (src, expected) in [
+        ("(register) (t/report 3)", 13),
+        ("(setq amount 20) (t/report 3)", 23),
+        ("(defun adjust (x) (- amount x)) (t/report 3)", 17),
+        ("(defun adjust (x) (eval '(+ x amount))) (t/report 3)", 23),
+        (
+            "(defun adjust (x) (macroexpand x)) (try (t/report 3) (catch e 99))",
+            99,
+        ),
+        ("(defun adjust (x) (+ x 30)) (t/report 3)", 33),
+        (
+            "(t/install (lambda (x) (setq amount (+ amount x)) amount)) (t/report 2) amount",
+            22,
+        ),
+        (
+            "(let ((n 1)) (t/install (lambda (x) (setq n (+ n x)) n)) (setq n 40) (t/report 2) n)",
+            42,
+        ),
+        ("(t/report 3)", 45),
+        (
+            "(try (t/install (lambda (x) (macroexpand x))) 0 (catch e (t/report 1)))",
+            46,
+        ),
+        (
+            r#"(require "core") (t/install (lambda (x) (inc x))) (t/report 3)"#,
+            4,
+        ),
+        ("(setq + (lambda (x y) 77)) (t/report 3)", 77),
+    ] {
+        assert_eq!(
+            eval_str(src, &mut i, &mut env)
+                .await
+                .unwrap_or_else(|e| panic!("{src} {e:?}")),
+            Value::Integer(expected),
+            "{src}"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn relayed_hierarchy_update_runs_machine_code() {
+    let dir = temp_dir("import-hierarchy");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("types.lisp"),
+        r#"
+        (require "clojure")
+        (defun attach () (derive :cat :animal))
+        (defun detach () (underive :cat :animal))
+        (defun check () (isa? :cat :animal))
+        (export attach detach check)"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("relay.lisp"),
+        r#"
+        (import "types.lisp" :as t)
+        (defun add () (t/attach))
+        (defun remove-link () (t/detach))
+        (export add remove-link)"#,
+    )
+    .unwrap();
+    let (mut i, mut env) = setup();
+    env.borrow_mut().push_source_dir(dir.clone());
+    eval_str(
+        r#"(import "relay.lisp" :as r) (import "types.lisp" :as t)
+        (defun enable () (r/add)) (defun disable () (r/remove-link))"#,
+        &mut i,
+        &mut env,
+    )
+    .await
+    .unwrap();
+    // An interpreter fallback here would silently skip the update.
+    for name in ["enable", "disable", "r/add", "r/remove-link"] {
+        let mut root = env.borrow_mut();
+        let Some(Value::UserFunc { jit_code, body, .. }) = root.values.get_mut(name) else {
+            panic!("missing {name}");
+        };
+        assert!(jit_code.is_some(), "{name}");
+        body.clear();
+    }
+    for (call, expected) in [("(enable)", true), ("(disable)", false)] {
+        eval_str(call, &mut i, &mut env).await.unwrap();
+        assert_eq!(
+            eval_str("(t/check)", &mut i, &mut env).await.unwrap(),
+            Value::Bool(expected)
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn local_imports_clojure_sequences_compile_and_stay_private() {
+    let dir = temp_dir("import-clojure");
+    fs::create_dir_all(&dir).unwrap();
+    let example = include_str!("../../example-lisp/clojure.lisp");
+    let (readings, _) = example.split_once("(defprotocol").unwrap();
+    fs::write(
+        dir.join("lib.lisp"),
+        format!(
+            r#"{readings}
+        (require "core")
+        (require "clojure")
+        (defun sample ()
+          [(readings) (take 4 (map inc (iterate inc 0)))
+           (first (rest (cons 0 (iterate inc 1))))
+           (reduce + (take 3 (drop 1 (iterate inc 0))))])
+        (export sample)"#
+        ),
+    )
+    .unwrap();
+    let (mut i, mut env) = setup();
+    env.borrow_mut().push_source_dir(dir.clone());
+    eval_str(r#"(import "lib.lisp" :as m)"#, &mut i, &mut env)
+        .await
+        .unwrap();
+    for name in [
+        "inc",
+        "iterate",
+        "lazy-seq",
+        "*clojure-ops*",
+        "*hierarchy*",
+        "*multifns*",
+    ] {
+        assert!(env.borrow().get(name).is_none(), "{name}");
+    }
+    assert!(!env.borrow().has_loaded_module("clojure"));
+    let expected = parse("[[[2 3 4] 21] [1 2 3 4] 1 6]").unwrap().remove(0);
+    assert_eq!(
+        eval_str("(m/sample)", &mut i, &mut env).await.unwrap(),
+        expected
+    );
+    check_and_clear_import_jit(&env);
+    assert_eq!(
+        eval_str("(m/sample)", &mut i, &mut env).await.unwrap(),
+        expected
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn local_imports_run_unmodified_examples_with_and_without_jit() {
+    let dir = temp_dir("import-examples");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("loops.lisp"),
+        concat!(
+            include_str!("../../example-lisp/loop_recur.lisp"),
+            "\n(export sum-to fib-iter coll-build)"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("errors.lisp"),
+        concat!(
+            include_str!("../../example-lisp/error_handling.lisp"),
+            "\n(export safe-call thrower adder)"
+        ),
+    )
+    .unwrap();
+    let (mut i, mut env) = setup();
+    env.borrow_mut().push_source_dir(dir.clone());
+    eval_str(
+        r#"(import "loops.lisp" :as l) (import "errors.lisp" :as e)"#,
+        &mut i,
+        &mut env,
+    )
+    .await
+    .unwrap();
+    let probe = r#"[(l/sum-to 100) (l/fib-iter 20) (l/coll-build 5)
+                    (e/safe-call e/thrower "deep") (e/safe-call e/adder 41)]"#;
+    let expected = parse(r#"[5050 6765 (1 2 3 4 5) "caught: deep" 42]"#)
+        .unwrap()
+        .remove(0);
+    assert_eq!(eval_str(probe, &mut i, &mut env).await.unwrap(), expected);
+    check_and_clear_import_jit(&env);
+    assert_eq!(eval_str(probe, &mut i, &mut env).await.unwrap(), expected);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn local_imports_compile_scoped_control_flow_and_callbacks() {
+    let dir = temp_dir("import-control");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("dep.lisp"), "(defvar n 3) (export n)").unwrap();
+    fs::write(
+        dir.join("lib.lisp"),
+        r#"
+        (import "./dep.lisp" :as d)
+        (defun sum-to (n)
+          (loop [k n acc 0]
+            (if (= k 0) acc (recur (- k 1) (+ acc k)))))
+        (defun invoke (f x) (f x))
+        (defun probe ()
+          (let ((s 0))
+            (dotimes (d/n d/n) (setq s (+ s d/n)))
+            (dolist (x [4 5]) (setq s (+ s x)))
+            (while (< s 13) (setq s (+ s 1)))
+            [(sum-to 100) s
+             (loop (d/n 1 acc d/n)
+               (try (cond ((> d/n 0) (recur 0 (+ acc 1)))
+                          (true (throw acc)))
+                    (catch d/n (+ (error-value d/n) 1))))
+             (invoke (lambda (d/n) (+ d/n s)) 7)
+             (map (lambda (x) (sum-to x)) [2 3])
+             (reduce + 0 [1 2 3])
+             ((if true sum-to sum-to) d/n)
+             d/n]))
+        (export sum-to probe)"#,
+    )
+    .unwrap();
+    let (mut i, mut env) = setup();
+    env.borrow_mut().push_source_dir(dir.clone());
+    eval_str(r#"(import "lib.lisp" :as m)"#, &mut i, &mut env)
+        .await
+        .unwrap();
+    let expected = parse("[5050 13 5 20 [3 6] 6 6 3]").unwrap().remove(0);
+    assert_eq!(
+        eval_str("(m/probe)", &mut i, &mut env).await.unwrap(),
+        expected
+    );
+    check_and_clear_import_jit(&env);
+    assert_eq!(
+        eval_str("(m/probe)", &mut i, &mut env).await.unwrap(),
+        expected
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -519,7 +996,8 @@ async fn failed_imports_can_retry_without_leaking_bindings() {
     for source in [
         "(defvar n 1) (export n) (throw 3)",
         "(defun n () outside) (export n)",
-        "(defmacro n () 1) (export n)",
+        "(defmacro n () 1) (export n) (throw (n))",
+        "(defmacro n () 'outside) (defun bad () (n)) (export n)",
         "(export n)",
     ] {
         fs::write(&a, source).unwrap();

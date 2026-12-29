@@ -168,10 +168,15 @@ pub struct LambdaForm;
 impl SpecialForm for LambdaForm {
     fn call<'a>(
         &self,
-        _interpreter: &'a mut Interpreter,
+        interpreter: &'a mut Interpreter,
         args: &'a [Value],
         env: &'a mut Rc<RefCell<Environment>>,
     ) -> LocalBoxFuture<'a, Result<Option<Value>, EvalFailure>> {
+        if env.borrow().imports.registry_writers
+            && let Err(err) = interpreter.prepare_callback_globals(args, env)
+        {
+            return Box::pin(async move { Err(err.into()) });
+        }
         let res = crate::forms::lambda::lambda(args, env);
         Box::pin(async move { res })
     }

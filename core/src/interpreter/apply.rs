@@ -52,7 +52,7 @@ async fn try_relinked(
     let Some((f, inputs)) = interpreter.relink_call(function, args) else {
         return Ok(JitCall::NotExecuted);
     };
-    Ok(crate::jit_runner::invoke_closure(None, &f, inputs, env, false).await?)
+    Ok(crate::jit_runner::invoke_closure(None, &f, inputs, env, false, false).await?)
 }
 
 // Keep closure recovery out of the recursive evaluator's stack frame.
@@ -64,10 +64,16 @@ async fn apply_compiled(
 ) -> Result<Value, EvalFailure> {
     let concurrent = interpreter.has_other_local_tasks() || dlisp_runtime::http_cancel::in_job();
     if let Some(guard) = &f.1 {
-        if !concurrent && guard.valid(&f, &interpreter.jit) {
-            let call =
-                crate::jit_runner::invoke_closure(Some(interpreter), &f, args.clone(), env, false)
-                    .await?;
+        if !concurrent && guard.valid(&f, &interpreter.jit, false) {
+            let call = crate::jit_runner::invoke_closure(
+                Some(interpreter),
+                &f,
+                args.clone(),
+                env,
+                false,
+                false,
+            )
+            .await?;
             if !matches!(call, JitCall::NotExecuted) {
                 return finish_call(interpreter, call, env);
             }
@@ -80,7 +86,8 @@ async fn apply_compiled(
         return Box::pin(apply(interpreter, original, args, env)).await;
     }
     let call =
-        crate::jit_runner::invoke_closure(Some(interpreter), &f, args, env, concurrent).await?;
+        crate::jit_runner::invoke_closure(Some(interpreter), &f, args, env, concurrent, false)
+            .await?;
     finish_call(interpreter, call, env)
 }
 
@@ -151,6 +158,7 @@ pub(super) async fn apply_with_source(
             // Use the evaluator for blocking I/O and channel receives when local peers need
             // the same thread. Choose before executing any of the body.
             if let Some(code_ptr) = jit_code {
+                let registry = interpreter.jit.stores_in_registry(code_ptr);
                 let fallback = if dlisp_runtime::http_cancel::in_job() {
                     // A local job must yield even in a CPU loop so its parent can cancel it.
                     Some(Fallback::LocalTasks)
@@ -168,12 +176,14 @@ pub(super) async fn apply_with_source(
                 } {
                     let scope = captured_env.as_ref().unwrap_or(env);
                     let original = scope.borrow().live.original(code_ptr);
-                    if matches!(
-                        reason,
-                        Fallback::ChangedBindings
-                            | Fallback::ChangedFunctions
-                            | Fallback::ChangedGlobals
-                    ) && let Some(original) = original
+                    if !registry
+                        && matches!(
+                            reason,
+                            Fallback::ChangedBindings
+                                | Fallback::ChangedFunctions
+                                | Fallback::ChangedGlobals
+                        )
+                        && let Some(original) = original
                     {
                         let call = try_relinked(interpreter, &original, &args, scope).await?;
                         if !matches!(call, JitCall::NotExecuted) {
@@ -183,7 +193,8 @@ pub(super) async fn apply_with_source(
                     Some(reason)
                 } else {
                     let scope = captured_env.as_ref().unwrap_or(env);
-                    let adapt = scope.borrow().has_loaded_module("clojure")
+                    let adapt = registry
+                        || scope.borrow().has_loaded_module("clojure")
                         || (scope.borrow().has_loaded_module("core")
                             && interpreter.jit.accepts_core_callbacks(code_ptr))
                         || interpreter.jit.accepts_temporary_callbacks(code_ptr)
@@ -201,6 +212,7 @@ pub(super) async fn apply_with_source(
                                     args.clone(),
                                     scope,
                                     false,
+                                    registry,
                                 )
                                 .await?
                             }
@@ -219,6 +231,9 @@ pub(super) async fn apply_with_source(
                         }
                     };
                     match call {
+                        JitCall::NotExecuted if registry => {
+                            return Err("module method registration requires a JIT-compatible callback and arguments".to_string().into());
+                        }
                         JitCall::NotExecuted => {
                             let original = scope.borrow().live.original(code_ptr);
                             if let Some(original) = original {

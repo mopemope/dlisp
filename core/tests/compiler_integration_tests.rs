@@ -107,6 +107,8 @@ fn test_add_lambda_jit() {
     ]);
 
     let mut trans_ctx = FunctionTranslationContext {
+        jit: true,
+        callback_eval: false,
         builder: &mut builder,
         module: &mut module,
         builtins: &builtins,

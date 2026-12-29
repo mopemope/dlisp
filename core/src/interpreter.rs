@@ -45,7 +45,7 @@ pub(crate) struct LocalSession {
 /// applied as a function (builtin `NativeFunc` or closure).
 pub struct Interpreter {
     pub jit: JIT,
-    pub(crate) relinks: std::collections::HashMap<Value, crate::jit::Factory>,
+    pub(crate) relinks: std::collections::HashMap<(bool, Value), crate::jit::Factory>,
     pub(crate) factories: std::collections::HashMap<Value, (String, usize)>,
     pub forms: FormRegistry,
     pub last_error: Option<Value>,
@@ -422,7 +422,7 @@ impl Interpreter {
                     // Check each assignment before expanding its RHS. Enclosing
                     // binders are still syntax here, unless evaluation has already
                     // installed them in a lexical child (for example via eval).
-                    let has_imports = {
+                    let (track_locals, module_expansion) = {
                         let scope = env.borrow();
                         scope.with_imports(|imports| {
                             imports
@@ -430,7 +430,7 @@ impl Interpreter {
                                     locals.iter().any(|name| name == key)
                                         || scope.has_local_binding(key)
                                 })
-                                .map(|()| imports.has_aliases())
+                                .map(|()| (imports.tracks_locals(), imports.module_expansion))
                         })?
                     };
                     // Check for special forms that need custom expansion handling
@@ -458,7 +458,7 @@ impl Interpreter {
                                     let value = std::mem::replace(expr, Value::Nil);
                                     *expr = self.expand_nested(value, env, visible).await?;
                                     // A macro can supply the entire binding.
-                                    if has_imports
+                                    if track_locals
                                         && let Value::List(pair) = binding
                                         && let [pattern, _] = pair.as_slice()
                                     {
@@ -477,7 +477,7 @@ impl Interpreter {
                         "defun" | "defmacro" | "lambda" => {
                             let header = if s == "lambda" { 2 } else { 3 };
                             let mut inner = locals.to_vec();
-                            if has_imports && let Some(params) = list.get(header - 1) {
+                            if track_locals && let Some(params) = list.get(header - 1) {
                                 crate::forms::defun::collect_pattern_names(params, &mut inner);
                             }
                             for expr in list.iter_mut().skip(header) {
@@ -499,7 +499,12 @@ impl Interpreter {
                     }
 
                     // Check environment for macro definition
-                    let resolved_opt = env.borrow().get(s);
+                    let resolved_opt =
+                        if locals.contains(s) || (module_expansion && try_tail && s == "catch") {
+                            None
+                        } else {
+                            env.borrow().get(s)
+                        };
                     if let Some(Value::Macro {
                         args,
                         rest_param,
@@ -527,7 +532,10 @@ impl Interpreter {
 
                         // Execute macro body
                         // Create macro environment
-                        let mut macro_env = Environment::new(Some(env.clone()));
+                        let parent = crate::forms::modules::macro_parent(env, s);
+                        let module_macro = parent.is_some();
+                        let mut macro_env =
+                            Environment::new(Some(parent.unwrap_or_else(|| env.clone())));
                         for (i, name) in args.iter().enumerate() {
                             macro_env.set(name.clone(), macro_args_vals[i].clone());
                         }
@@ -554,22 +562,42 @@ impl Interpreter {
                             result = self.eval_syntax(stmt, &mut macro_env_rc).await?;
                         }
 
+                        if module_macro {
+                            crate::forms::modules::validate_syntax(&result)
+                                .map_err(EvalFailure::message)?;
+                        }
                         // Recursive expand the RESULT
                         return self.expand_at(result, env, locals, try_tail).await;
                     }
 
                     // A macro can replace the binding clause or even the entire
                     // handler. Establish the new scope only after that expansion.
-                    if has_imports {
+                    if track_locals {
                         is_try = s == "try";
                         let is_loop = matches!(s.as_str(), "loop" | "dotimes" | "dolist");
                         let is_handler = try_tail && s == "catch";
                         if (is_loop || is_handler) && list.len() >= 2 {
                             let mut inner = locals.to_vec();
                             let flat = s == "loop";
-                            let clause = std::mem::replace(list.get_mut(1).unwrap(), Value::Nil);
-                            *list.get_mut(1).unwrap() =
-                                self.expand_nested(clause, env, locals).await?;
+                            let clause = list.get_mut(1).unwrap();
+                            // A loop binding named after a module macro is
+                            // a declaration. Only expand its initializer.
+                            if is_loop
+                                && let Value::List(header) = clause
+                                && let Some(Value::Symbol(key)) = header.first()
+                                && env.borrow().with_imports(|imports| {
+                                    imports.module_expansion
+                                        || imports.macro_scopes.contains_key(key)
+                                })
+                            {
+                                for init in header.iter_mut().skip(1).step_by(2) {
+                                    let value = std::mem::replace(init, Value::Nil);
+                                    *init = self.expand_nested(value, env, locals).await?;
+                                }
+                            } else {
+                                let value = std::mem::replace(clause, Value::Nil);
+                                *clause = self.expand_nested(value, env, locals).await?;
+                            }
                             if is_handler {
                                 if let Value::Symbol(name) = &list[1] {
                                     inner.push(name.clone());

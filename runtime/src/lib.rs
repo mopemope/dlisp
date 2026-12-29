@@ -5,6 +5,7 @@
 
 pub mod arith;
 pub mod builtin_values;
+pub mod callback_eval;
 pub mod client;
 pub mod cmp;
 pub mod collections;
@@ -51,6 +52,7 @@ pub use arith::{
     dlisp_sub,
 };
 pub use builtin_values::{dlisp_builtin_function, dlisp_reserve_symbol_ids};
+pub use callback_eval::dlisp_callback_eval;
 pub use cmp::{dlisp_eq, dlisp_gt, dlisp_gte, dlisp_is_truthy, dlisp_lt, dlisp_lte, dlisp_neq};
 pub use collections::{dlisp_conj, dlisp_get};
 pub use concurrency::{

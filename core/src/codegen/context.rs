@@ -17,11 +17,14 @@ pub struct ClosureForm {
     pub(crate) form: Vec<Value>,
     pub(crate) key: usize,
     pub(crate) entry: FuncId,
-    pub(crate) captures: Option<Vec<(String, bool)>>,
+    pub(crate) captures: Vec<(String, bool)>,
+    pub(crate) lexical: bool,
     pub(crate) nested: Vec<ClosureForm>,
 }
 
 pub struct FunctionTranslationContext<'a, 'func, M: Module> {
+    pub jit: bool,
+    pub callback_eval: bool,
     pub builder: &'a mut FunctionBuilder<'func>,
     pub module: &'a mut M,
     pub builtins: &'a Builtins,
@@ -278,7 +281,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             Value::Set(_) | Value::Vector(_) | Value::Map(_) | Value::MapLiteral(_) => {
                 self.compile_collection(val, Self::compile_expr)
             }
-            _ => Err(format!("Unsupported Value type for JIT: {:?}", val)),
+            _ => Err(format!("Unsupported Value type for JIT: {val}")),
         }
     }
 
@@ -350,10 +353,33 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
     pub fn resolve_variable(&mut self, name: &str) -> Result<IrValue, String> {
         let (value, shared) = self.capture_variable(name)?;
         if shared {
-            return Ok(self
+            let loaded = self
                 .builder
                 .ins()
-                .atomic_load(self.ptr_type, MemFlagsData::new(), value));
+                .atomic_load(self.ptr_type, MemFlagsData::new(), value);
+            // A skipped or later defvar leaves a null slot. Check at
+            // the read, even in helpers whose result feeds a callback.
+            if self.resolves_to_global(name) {
+                self.check_initialized(loaded, &format!("Undefined symbol: {name}"))?;
+            } else if self.jit && self.captured_vars.contains_key(name) {
+                // A captured lexical cell can be changed by the evaluator
+                // after registration, including while this closure is saved.
+                use dlisp_runtime::value::{DlispValue, ValueType};
+                const { assert!(size_of::<ValueType>() == 4) };
+                let tag = self.builder.ins().load(
+                    types::I32,
+                    MemFlagsData::new(),
+                    loaded,
+                    std::mem::offset_of!(DlispValue, type_) as i32,
+                );
+                let pending = self.builder.ins().icmp_imm_u(
+                    IntCC::Equal,
+                    tag,
+                    dlisp_runtime::gc::TraceMarker::TAG as i64,
+                );
+                self.reject_binding(pending, "binding requires the interpreter")?;
+            }
+            return Ok(loaded);
         }
         Ok(value)
     }
@@ -603,6 +629,8 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 "setq" => self.compile_setq(list),
                 "defvar" => self.compile_defvar(list),
                 "if" => crate::codegen::forms::if_expr::compile_if(self, list),
+                "eval" if self.jit || self.callback_eval => self.compile_callback_eval(&list[1..]),
+                "eval" => Err("AOT supports eval only in callbacks".into()),
                 "try" => crate::codegen::forms::try_catch::compile_try(self, list),
                 "throw" => crate::codegen::forms::try_catch::compile_throw(self, list),
                 "progn" | "do" => crate::codegen::forms::control::compile_progn(self, list),
@@ -670,6 +698,56 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             ensure_open_block(self);
             self.compile_closure_call(closure, &list[1..])
         }
+    }
+
+    fn compile_callback_eval(&mut self, args: &[Value]) -> Result<IrValue, String> {
+        if let Some(form) = crate::forms::defun::quoted_eval(args) {
+            return self.compile_expr(form);
+        }
+        let [arg] = args else {
+            return Err("eval requires exactly 1 argument".into());
+        };
+        let form = self.compile_expr(arg)?;
+        ensure_open_block(self);
+        // The runtime reads shared cells at the point of use. Keep a
+        // private one-word slot for SSA values, and pass only traced
+        // addresses, never a Rust environment or an evaluator frame.
+        let mut names = std::collections::BTreeSet::new();
+        names.extend(self.scopes.iter().flat_map(|scope| scope.keys()).cloned());
+        names.extend(self.captured_vars.keys().cloned());
+        names.extend(
+            dlisp_runtime::callback_eval::OPERATORS
+                .iter()
+                .map(|s| s.to_string()),
+        );
+        names.retain(|name| !name.starts_with(crate::forms::modules::INTERNAL_PREFIX));
+        let width = i64::from(self.ptr_type.bytes());
+        let count = names.len() as i64;
+        let env = self.gc_alloc(count * 2 * width);
+        for (i, name) in names.into_iter().enumerate() {
+            let (value, shared) = self.capture_variable(&name)?;
+            let slot = if shared {
+                value
+            } else {
+                let slot = self.gc_alloc(width);
+                self.store_shared(slot, value);
+                slot
+            };
+            let key = self.compile_expr(&Value::String(name))?;
+            let offset = (i as i64 * 2 * width) as i32;
+            self.builder
+                .ins()
+                .store(MemFlagsData::new(), key, env, offset);
+            self.builder
+                .ins()
+                .store(MemFlagsData::new(), slot, env, offset + width as i32);
+        }
+        let count = self.builder.ins().iconst(types::I64, count);
+        let func = self
+            .module
+            .declare_func_in_func(self.builtins.funcs.dlisp_callback_eval, self.builder.func);
+        let call = self.builder.ins().call(func, &[form, env, count]);
+        self.escape_on_thrown(self.builder.inst_results(call)[0])
     }
 
     pub(super) fn compile_indirect_call(
@@ -813,7 +891,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 let call = self.builder.ins().call(func, &[ptr]);
                 Ok(self.builder.inst_results(call)[0])
             }
-            _ => Err(format!("Unsupported quoted value: {:?}", val)),
+            _ => Err(format!("Unsupported quoted value: {val}")),
         }
     }
 
@@ -959,6 +1037,24 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         Err(format!("Undefined symbol: {}", name))
     }
 
+    fn check_initialized(&mut self, value: IrValue, message: &str) -> Result<(), String> {
+        let absent = self.builder.ins().icmp_imm_u(IntCC::Equal, value, 0);
+        self.reject_binding(absent, message)
+    }
+
+    fn reject_binding(&mut self, absent: IrValue, message: &str) -> Result<(), String> {
+        let error = self.builder.create_block();
+        let bound = self.builder.create_block();
+        self.builder.ins().brif(absent, error, &[], bound, &[]);
+        self.builder.switch_to_block(error);
+        self.builder.seal_block(error);
+        let message = self.compile_expr(&Value::String(message.into()))?;
+        crate::codegen::forms::try_catch::throw_value(self, message);
+        self.builder.switch_to_block(bound);
+        self.builder.seal_block(bound);
+        Ok(())
+    }
+
     fn compile_setq(&mut self, list: &[Value]) -> Result<IrValue, String> {
         let args = &list[1..];
         if args.is_empty() || !args.len().is_multiple_of(2) {
@@ -981,19 +1077,13 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             };
             let val = self.compile_expr(&args[i + 1])?;
             if self.conditional_globals.contains(symbol) && self.resolves_to_global(symbol) {
-                // A skipped defvar leaves a null slot. Lisp nil is a real value.
-                let current = self.resolve_variable(symbol)?;
-                let absent = self.builder.ins().icmp_imm_u(IntCC::Equal, current, 0);
-                let error = self.builder.create_block();
-                let bound = self.builder.create_block();
-                self.builder.ins().brif(absent, error, &[], bound, &[]);
-                self.builder.switch_to_block(error);
-                self.builder.seal_block(error);
-                let message =
-                    self.compile_expr(&Value::String(format!("Undefined variable '{symbol}'")))?;
-                crate::codegen::forms::try_catch::throw_value(self, message);
-                self.builder.switch_to_block(bound);
-                self.builder.seal_block(bound);
+                // Preserve the assignment diagnostic even for a skipped defvar.
+                let (slot, _) = self.capture_variable(symbol)?;
+                let current =
+                    self.builder
+                        .ins()
+                        .atomic_load(self.ptr_type, MemFlagsData::new(), slot);
+                self.check_initialized(current, &format!("Undefined variable '{symbol}'"))?;
             }
             self.assign_symbol(symbol, val)?;
             last_val = val;
