@@ -427,7 +427,11 @@
 (clojure-op :isa (graph child parent) (isa-in? graph child parent))
 (clojure-op :derive (graph child parent) (derive-in graph child parent))
 (clojure-op :underive (graph child parent)
-  (assoc graph child (disj (get graph child #{}) parent)))
+  ;; Only derive-in may introduce keys. A removal must never retain an
+  ;; arbitrary argument (in particular, a callback) in the hierarchy.
+  (if (contains? graph child)
+      (assoc graph child (disj (get graph child) parent))
+      graph))
 
 (defun expand-hierarchy (ops action child parent)
   (let ((expr `(,(get ops action) *hierarchy* ,child ,parent)))

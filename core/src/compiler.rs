@@ -450,6 +450,11 @@ impl AOTCompiler {
                     .iter()
                     .chain(self.codegen.global_variables.keys()),
             )?;
+            let plan = plan.expand(&mut self.interpreter).await?;
+            for name in plan.private_globals() {
+                self.codegen
+                    .declare_global_variable(&mut self.module, name)?;
+            }
             let start = expanded_ast.len();
             plan.collect(&mut self.env.borrow_mut(), expanded_ast, |form| {
                 self.codegen.locations.record(

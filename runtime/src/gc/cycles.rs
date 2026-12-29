@@ -1,8 +1,8 @@
 //! Temporary edges for cycles passing through both Rust and the traced heap.
 //! A pending evaluator value is represented in a shared word by a private
-//! nil. The extra word following that nil is invisible to generated code.
+//! native marker. The extra word following it is invisible to generated code.
 use super::{Root, WeakLink, dlisp_gc_malloc};
-use crate::value::DlispValue;
+use crate::value::{DlispValue, ValueType};
 use std::ffi::c_void;
 use std::sync::Arc;
 
@@ -25,6 +25,10 @@ struct Marker {
 pub struct TraceMarker(WeakLink);
 
 impl TraceMarker {
+    // Evaluator-only values must be distinguishable from real Lisp nil
+    // when a saved callback reads the cell without an evaluator preflight.
+    pub const TAG: ValueType = ValueType::NativePtr;
+
     pub fn allocate() -> (Self, Root) {
         let ptr = dlisp_gc_malloc(size_of::<Marker>()).cast::<Marker>();
         if ptr.is_null() {
@@ -32,7 +36,7 @@ impl TraceMarker {
         }
         unsafe {
             ptr.write(Marker {
-                value: DlispValue::new_nil(),
+                value: DlispValue::new_opaque(Self::TAG, std::ptr::null_mut()),
                 edges: std::ptr::null_mut(),
             });
             let root = Root::new(ptr.cast());

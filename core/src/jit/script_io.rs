@@ -18,7 +18,9 @@ struct Dependencies {
     lambda_needs_scope: bool,
     may_save_callback: bool,
     spawns: bool,
-    writes_free_variable: bool,
+    writes_unrestricted_global: bool,
+    stores_in_registry: bool,
+    module: bool,
     touches_globals: bool,
     // Effects propagate to callers, but bindings belong to the callee's scope.
     builtins: HashSet<&'static str>,
@@ -34,6 +36,16 @@ pub(crate) fn retains_callback(name: &str) -> bool {
 }
 
 impl Dependencies {
+    // Persistent callbacks do not get another evaluator preflight. They
+    // must read mutable names through live slots, not direct links.
+    fn stable_callback(&self) -> bool {
+        self.direct_builtins.is_empty()
+            && self.functions.is_empty()
+            && !self.stores_in_registry
+            && !self.retains_in_runtime()
+            && !self.streams_records
+    }
+
     // Mutable runtime handles and spawned tasks cannot restore an
     // evaluator callback from the owning environment's registry.
     fn retains_in_runtime(&self) -> bool {
@@ -45,7 +57,8 @@ impl Dependencies {
         self.library |= nested.library;
         self.spawns |= nested.spawns;
         self.touches_globals |= nested.touches_globals;
-        self.writes_free_variable |= nested.writes_free_variable;
+        self.writes_unrestricted_global |= nested.writes_unrestricted_global;
+        self.stores_in_registry |= nested.stores_in_registry;
         // Effects and library use are transitive. Function names must be
         // resolved in the lexical environment of each direct caller.
         self.builtins.extend(&nested.builtins);
@@ -158,6 +171,7 @@ impl ScriptIoBindings {
         loop {
             let mut changed = false;
             for (name, symbols, _) in &functions {
+                let prefix = crate::forms::modules::INTERNAL_PREFIX;
                 let mut used = Dependencies {
                     defined_in_library: self.loading_library,
                     library: self.loading_library,
@@ -165,13 +179,16 @@ impl ScriptIoBindings {
                     lambda_needs_scope: symbols.lambda_needs_scope,
                     may_save_callback: symbols.may_save_callback,
                     spawns: symbols.spawns,
-                    writes_free_variable: symbols.writes_free_variable,
+                    writes_unrestricted_global: symbols.writes_unrestricted_global,
+                    stores_in_registry: symbols.stores_in_registry,
+                    module: name.starts_with(prefix),
                     ..Dependencies::default()
                 };
-                let prefix = crate::forms::modules::INTERNAL_PREFIX;
                 for symbol in &symbols.names {
                     let symbol = symbol.as_str();
-                    if !name.starts_with(prefix) && self.globals.contains(symbol) {
+                    if (!name.starts_with(prefix) || symbol.starts_with(prefix))
+                        && self.globals.contains(symbol)
+                    {
                         used.globals.insert(symbol.into());
                         used.touches_globals = true;
                         used.library |= self
@@ -203,7 +220,9 @@ impl ScriptIoBindings {
                     || used.lambda_needs_scope != previous.lambda_needs_scope
                     || used.may_save_callback != previous.may_save_callback
                     || used.spawns != previous.spawns
-                    || used.writes_free_variable != previous.writes_free_variable
+                    || used.writes_unrestricted_global != previous.writes_unrestricted_global
+                    || used.stores_in_registry != previous.stores_in_registry
+                    || used.module != previous.module
                     || used.builtins.len() > previous.builtins.len()
                     || used.direct_builtins.len() > previous.direct_builtins.len()
                     || used.functions.len() > previous.functions.len()
@@ -235,15 +254,22 @@ impl ScriptIoBindings {
         let standalone = !env.has_loaded_module("clojure");
         // A local alias or apply can use a builtin in value position to
         // retain a function read from a global, even through a helper.
+        let registry_write = used.stores_in_registry;
         let may_retain_global = used.retains_in_runtime() && standalone;
-        let writes = used.writes_free_variable && standalone;
+        let writes = used.writes_unrestricted_global && standalone;
         let mut seen = HashSet::from([code]);
         let mut pending = Vec::new();
         let mut enqueue = |used: &Dependencies, env: &Environment, pending: &mut Vec<_>| {
+            // A module registry cannot recover the caller's lexical bindings,
+            // even if the caller also loaded its own copy of clojure.
+            let foreign_registry = registry_write && !used.module;
+            if foreign_registry && !used.direct_builtins.is_empty() {
+                return Some(Fallback::ClosureStorage);
+            }
             // A function returning nil can still export a lambda via setq.
             // Recheck this on every edge, including indirect callers.
             let may_store =
-                used.writes_free_variable && !used.live && !env.has_loaded_module("clojure");
+                used.writes_unrestricted_global && !used.live && !env.has_loaded_module("clojure");
             if may_store && (used.lambda_needs_scope || !used.functions.is_empty()) {
                 return Some(Fallback::ClosureStorage);
             }
@@ -259,8 +285,7 @@ impl ScriptIoBindings {
                 // A callback may be nested in a collection. Validate its
                 // lexical dependencies before the caller performs any writes.
                 if let Some(value) = env.get(name) {
-                    let mut values = vec![&value];
-                    while let Some(value) = values.pop() {
+                    for value in argument_leaves(std::slice::from_ref(&value)) {
                         let (code, scope) = match value {
                             Value::NativeFunc(_)
                                 if standalone
@@ -275,22 +300,37 @@ impl ScriptIoBindings {
                                 env: Some(scope),
                                 ..
                             } => {
-                                let code =
-                                    jit_code.or_else(|| scope.borrow().live.anonymous_code(value));
+                                let code = env
+                                    .globals
+                                    .get(name)
+                                    .and_then(super::Global::linked_code)
+                                    .or(*jit_code)
+                                    .or_else(|| scope.borrow().live.anonymous_code(value));
                                 let Some(code) = code else {
                                     if env.has_loaded_module("clojure") {
                                         continue;
                                     }
                                     return Some(Fallback::ChangedGlobals);
                                 };
-                                if may_store || may_retain_global {
+                                if may_store
+                                    || may_retain_global
+                                    || (foreign_registry
+                                        && !registry
+                                            .get(&code)
+                                            .is_some_and(Dependencies::stable_callback))
+                                {
                                     return Some(Fallback::ClosureStorage);
                                 }
                                 (code, scope.clone())
                             }
                             Value::Compiled(f) if f.1.is_some() => {
                                 let guard = f.1.as_ref().unwrap();
-                                if may_retain_global {
+                                if may_retain_global
+                                    || (foreign_registry
+                                        && !registry
+                                            .get(&guard.owner)
+                                            .is_some_and(Dependencies::stable_callback))
+                                {
                                     return Some(Fallback::ClosureStorage);
                                 }
                                 if !guard.scalar_captures(f) {
@@ -300,22 +340,6 @@ impl ScriptIoBindings {
                                     return Some(Fallback::ChangedGlobals);
                                 };
                                 (guard.owner, scope)
-                            }
-                            Value::List(items) | Value::Vector(items) => {
-                                values.extend(items);
-                                continue;
-                            }
-                            Value::Map(_) | Value::MapLiteral(_) => {
-                                values.extend(value.map_entries().flat_map(|(k, v)| [k, v]));
-                                continue;
-                            }
-                            Value::Set(items) => {
-                                values.extend(items.iter());
-                                continue;
-                            }
-                            Value::Error(inner) => {
-                                values.push(inner);
-                                continue;
                             }
                             _ => continue,
                         };
@@ -385,24 +409,13 @@ impl ScriptIoBindings {
         // A native callback can be passed by the caller instead of being
         // named in the function body. Check before executing side effects.
         let mut callbacks = Vec::new();
-        let mut work: Vec<_> = args.iter().collect();
-        while let Some(arg) = work.pop() {
-            match arg {
-                Value::NativeFunc(_) => {
-                    if let Some((name, _)) = TRACKED_COMPILED_BUILTINS
-                        .iter()
-                        .find(|(_, f)| arg == &Value::NativeFunc(*f))
-                    {
-                        callbacks.push(*name);
-                    }
-                }
-                Value::Vector(xs) | Value::List(xs) => work.extend(xs),
-                Value::Set(xs) => work.extend(xs.iter()),
-                Value::Map(_) | Value::MapLiteral(_) => {
-                    work.extend(arg.map_entries().flat_map(|(k, v)| [k, v]))
-                }
-                Value::Error(inner) => work.push(inner),
-                _ => {}
+        for arg in argument_leaves(args) {
+            if matches!(arg, Value::NativeFunc(_))
+                && let Some((name, _)) = TRACKED_COMPILED_BUILTINS
+                    .iter()
+                    .find(|(_, f)| arg == &Value::NativeFunc(*f))
+            {
+                callbacks.push(*name);
             }
         }
         if builtins.contains("recv") || callbacks.contains(&"recv") {
@@ -486,6 +499,41 @@ impl ScriptIoBindings {
         } else {
             None
         }
+    }
+}
+
+fn argument_leaves(args: &[Value]) -> impl Iterator<Item = &Value> {
+    let mut work: Vec<_> = args.iter().collect();
+    std::iter::from_fn(move || {
+        loop {
+            match work.pop()? {
+                Value::Vector(xs) | Value::List(xs) => work.extend(xs),
+                Value::Set(xs) => work.extend(xs.iter()),
+                map @ (Value::Map(_) | Value::MapLiteral(_)) => {
+                    work.extend(map.map_entries().flat_map(|(k, v)| [k, v]))
+                }
+                Value::Error(inner) => work.push(inner),
+                other => return Some(other),
+            }
+        }
+    })
+}
+
+impl super::JIT {
+    pub(crate) fn stores_in_registry(&self, code: usize) -> bool {
+        self.script_io_bindings
+            .by_address
+            .lock()
+            .get(&code)
+            .is_some_and(|used| used.stores_in_registry)
+    }
+
+    pub(crate) fn stable_registry_callback(&self, code: usize) -> bool {
+        self.script_io_bindings
+            .by_address
+            .lock()
+            .get(&code)
+            .is_some_and(Dependencies::stable_callback)
     }
 }
 

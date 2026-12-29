@@ -1180,6 +1180,21 @@ stdlib_test!(
     }
 );
 
+stdlib_test!(underive_does_not_insert_missing_children, async {
+    let (mut i, mut e) = setup();
+    let result = eval_str(
+        r#"(require "clojure")
+           (derive :cat :animal)
+           (defun unlink (x) (underive x :animal))
+           [(unlink :absent) (unlink (lambda () 42))
+            (count *hierarchy*) (isa? :cat :animal)]"#,
+        &mut i,
+        &mut e,
+    )
+    .await;
+    assert_eq!(result, parse("[nil nil 1 true]").unwrap().remove(0));
+});
+
 stdlib_test!(clojure_macros_keep_definition_scope_in_eval, async {
     let (mut i, mut e) = setup();
     eval_str(

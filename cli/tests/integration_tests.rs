@@ -1702,6 +1702,810 @@ fn local_imports_bundle_nested_dependencies_once_without_compile_time_effects() 
 }
 
 #[test]
+fn local_imports_link_lexical_forms_before_any_initialization() {
+    let (dir, script, binary) = write_temp_script(
+        "entry",
+        r#"(defun + (x y) 99)
+           (defmacro choose (x) 999)
+           (import "./math.lisp" :as m)
+           (defun main () (print (m/calc [1 2 3])))"#,
+    );
+    let lib = dir.path().join("math.lisp");
+    fs::write(
+        &lib,
+        r#"
+        (defvar k 2)
+        (defun choose (x) (+ x k))
+        (defun invoke (f x) (f x))
+        (defun calc (xs)
+          (let ((n 0))
+            (dolist (x xs) (setq n (+ n x)))
+            (dotimes (i k) (setq n (+ n i)))
+            (loop [k 1 acc k]
+              (try (cond ((> k 0) (recur 0 (+ acc n)))
+                         (true (throw acc)))
+                   (catch k
+                     [(error-value k) (map choose xs)
+                      (invoke (lambda (x) (+ x n)) 3)
+                      (reduce + 0 xs)])))))
+        (export calc)
+        (print (calc [4]))"#,
+    )
+    .unwrap();
+    dlisp_cmd()
+        .arg("--check")
+        .arg(&script)
+        .arg("--modules")
+        .assert()
+        .success()
+        .stdout("");
+    let expected = "[7 [6] 8 4]\n[9 [3 4 5] 10 6]\n";
+    dlisp_cmd()
+        .arg("--explain-jit")
+        .arg(&script)
+        .assert()
+        .success()
+        .stdout(expected)
+        .stderr(
+            predicate::str::contains("JIT main: compiled")
+                .and(predicate::str::contains("interpreter boundary").not()),
+        );
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&script)
+        .arg("-o")
+        .arg(&binary)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("[7 ").not());
+    fs::remove_file(lib).unwrap();
+    Command::new(binary).assert().success().stdout(expected);
+}
+
+#[test]
+fn local_imports_keep_library_helpers_and_macro_expansion_private() {
+    let (dir, entry, binary) = write_temp_script(
+        "entry",
+        r#"
+        (defun inc (x) 999)
+        (defmacro pick (x) :caller)
+        (import "./rows.lisp" :as rows)
+        (import "./ops.lisp" :as ops)
+        (defun main ()
+          (print [(ops/twice 6) (rows/ids [{"id" 0} {} {"id" 4}]) (inc 0) (pick 0)]))"#,
+    );
+    fs::write(
+        dir.path().join("ops.lisp"),
+        r#"
+        (defvar factor 2)
+        (defmacro twice (x) `(* ,factor ,x))
+        (export twice)"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("rows.lisp"),
+        r#"
+        (require "core")
+        (import "./ops.lisp" :as ops)
+        (defmacro pick (x) `(get ,x "id" 0))
+        (defun ids (rows)
+          (map (lambda (row)
+            (match row
+              ({"id" n} (ops/twice (inc (pick row))))
+              (_ :none))) rows))
+        (export ids)"#,
+    )
+    .unwrap();
+    dlisp_cmd()
+        .arg("--check")
+        .arg(&entry)
+        .arg("--modules")
+        .assert()
+        .success()
+        .stdout("");
+    let expected = "[12 [2 :none 10] 999 :caller]\n";
+    dlisp_cmd()
+        .arg("--explain-jit")
+        .arg(&entry)
+        .assert()
+        .success()
+        .stdout(expected)
+        .stderr(predicate::str::contains("JIT rows/ids: compiled"));
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&entry)
+        .arg("-o")
+        .arg(&binary)
+        .assert()
+        .success();
+    fs::remove_file(dir.path().join("rows.lisp")).unwrap();
+    fs::remove_file(dir.path().join("ops.lisp")).unwrap();
+    Command::new(binary).assert().success().stdout(expected);
+}
+
+#[test]
+fn local_imports_protect_nested_macro_sources() {
+    let (dir, entry, _) = write_temp_script(
+        "entry",
+        r#"(import "lib/mac.lisp" :as m) (print (m/number))"#,
+    );
+    let lib = dir.path().join("lib");
+    fs::create_dir(&lib).unwrap();
+    let source = lib.join("helper.lisp");
+    for op in ["load", "require"] {
+        fs::write(&source, "42").unwrap();
+        fs::write(
+            lib.join("mac.lisp"),
+            format!(r#"(defmacro number () ({op} "./helper.lisp")) (export number)"#),
+        )
+        .unwrap();
+        dlisp_cmd()
+            .arg("compile")
+            .arg(&entry)
+            .arg("-o")
+            .arg(&source)
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("same file"));
+        assert_eq!(fs::read_to_string(&source).unwrap(), "42");
+    }
+}
+
+#[test]
+fn local_imports_expand_nested_macros_in_their_defining_scope() {
+    let (dir, entry, binary) = write_temp_script(
+        "entry",
+        r#"
+        (import "dep.lisp" :as d)
+        (import "lib.lisp" :as m)
+        (defun main () (print [(m/outer 9) (m/caught 9) (m/generated 9)]))"#,
+    );
+    fs::write(
+        dir.path().join("dep.lisp"),
+        "(defun incr (x) (+ x 1)) (export incr)",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("lib.lisp"),
+        r#"
+        (defvar n 42)
+        (defmacro inner () n)
+        (defmacro outer (n) (inner))
+        (defmacro catch (x y) 5)
+        (defun caught (x) (try (throw x) (catch e (+ (error-value e) 1))))
+        (defmacro generated (x) `(d/incr ,x))
+        (import "dep.lisp" :as d)
+        (export outer caught generated)"#,
+    )
+    .unwrap();
+    dlisp_cmd()
+        .arg("--check")
+        .arg(&entry)
+        .arg("--modules")
+        .assert()
+        .success();
+    let expected = "[42 10 10]\n";
+    dlisp_cmd().arg(&entry).assert().success().stdout(expected);
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&entry)
+        .arg("-o")
+        .arg(&binary)
+        .assert()
+        .success();
+    Command::new(binary).assert().success().stdout(expected);
+}
+
+#[test]
+fn local_imports_resolve_macro_results_and_lexical_callbacks() {
+    let (dir, entry, binary) = write_temp_script(
+        "entry",
+        r#"
+        (import "dep.lisp" :as d)
+        (import "lib.lisp" :as m)
+        (defun main ()
+          (print [(m/run) (m/answer) (m/sum 1) (m/sum 1 2 3)
+                  (let ((m/f (lambda (x) (+ x 1)))) (m/f 1))]))"#,
+    );
+    fs::write(
+        dir.path().join("dep.lisp"),
+        "(defun advance (x) (+ x 1)) (export advance)",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("lib.lisp"),
+        r#"
+        (import "dep.lisp" :as d)
+        (defvar key :n)
+        (defvar n 42)
+        (defmacro kv () (hash-map 'key 'n))
+        (defmacro answer () (d/advance 41))
+        (defmacro f (x) 99)
+        (defun sum (x &rest xs) (reduce + x xs))
+        (defun run ()
+          (let ((s 0))
+            (dotimes (f 3) (setq s (+ s f)))
+            [s (get (kv) :n) ((lambda (f) (f 9)) (lambda (x) (+ x 1)))]))
+        (export run answer sum f)"#,
+    )
+    .unwrap();
+    let expected = "[[3 42 10] 42 1 6 2]\n";
+    dlisp_cmd()
+        .arg("--explain-jit")
+        .arg(&entry)
+        .assert()
+        .success()
+        .stdout(expected)
+        .stderr(predicate::str::contains("JIT m/sum: compiled"));
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&entry)
+        .arg("-o")
+        .arg(&binary)
+        .assert()
+        .success();
+    Command::new(binary).assert().success().stdout(expected);
+}
+
+#[test]
+fn local_imports_validate_generated_syntax_before_initialization() {
+    let (dir, entry, binary) = write_temp_script("entry", r#"(import "lib.lisp" :as m)"#);
+    fs::write(
+        dir.path().join("dep.lisp"),
+        "(defmacro incr (x) 2) (export incr)",
+    )
+    .unwrap();
+    for (source, reason) in [
+        (
+            "(defmacro id (x) x) (defun run () (id (d/incr 1))) (import \"dep.lisp\" :as d)",
+            "before import",
+        ),
+        (
+            "(defmacro kv () (hash-map :n 'missing)) (defun run () (kv))",
+            "missing",
+        ),
+        (
+            "(defmacro ret () (lambda (x) x)) (defun run () ((ret) 3))",
+            "syntax",
+        ),
+        (
+            "(defmacro ret () (list 'quote +)) (defun run () (ret))",
+            "syntax",
+        ),
+    ] {
+        fs::write(
+            dir.path().join("lib.lisp"),
+            format!(
+                r#"
+            (write-file "ran" "bad")
+            (defmacro probe () (write-file "expanded" "yes") 1)
+            (defun helper () (probe))
+            {source} (export run)"#
+            ),
+        )
+        .unwrap();
+        dlisp_cmd()
+            .current_dir(dir.path())
+            .arg("--check")
+            .arg(&entry)
+            .arg("--modules")
+            .assert()
+            .success();
+        assert!(!dir.path().join("expanded").exists());
+        for mode in [vec![], vec!["compile", "-o", binary.to_str().unwrap()]] {
+            dlisp_cmd()
+                .current_dir(dir.path())
+                .args(mode)
+                .arg(&entry)
+                .assert()
+                .code(1)
+                .stderr(predicate::str::contains(reason));
+            assert!(!dir.path().join("ran").exists());
+        }
+        fs::remove_file(dir.path().join("expanded")).unwrap();
+    }
+    fs::write(
+        dir.path().join("lib.lisp"),
+        "(defmacro ret () (lambda (x) x)) (export ret)",
+    )
+    .unwrap();
+    fs::write(
+        &entry,
+        r#"(import "lib.lisp" :as m) (defun main () (print ((m/ret) 3)))"#,
+    )
+    .unwrap();
+    for mode in [vec![], vec!["compile", "-o", binary.to_str().unwrap()]] {
+        dlisp_cmd()
+            .args(mode)
+            .arg(&entry)
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("syntax"));
+    }
+}
+
+#[test]
+fn local_imports_check_library_declarations_without_running_macros() {
+    let (dir, entry, binary) = write_temp_script("entry", r#"(import "lib.lisp" :as m)"#);
+    fs::write(dir.path().join("dep.lisp"), "(defvar n 42) (export n)").unwrap();
+    for (source, reason) in [
+        (r#"(require "./dep.lisp") (export n)"#, "use import"),
+        (r#"(require "clojure") (export iterate)"#, "re-export"),
+        (r#"(require "clojure") (export *hierarchy*)"#, "re-export"),
+        (r#"(require "core") (export inc)"#, "re-export"),
+        (
+            "(defmacro id (x) x) (defun run () (id)) (export run)",
+            "argument count",
+        ),
+        (
+            r#"(defmacro get-n () d/n) (import "dep.lisp" :as d) (export get-n)"#,
+            "before import",
+        ),
+        (
+            r#"(defmacro get-n () `(+ ,d/n 1)) (import "dep.lisp" :as d) (export get-n)"#,
+            "before import",
+        ),
+    ] {
+        fs::write(dir.path().join("lib.lisp"), source).unwrap();
+        for mode in [
+            vec!["--modules", "--check"],
+            vec![],
+            vec!["compile", "-o", binary.to_str().unwrap()],
+        ] {
+            dlisp_cmd()
+                .args(mode)
+                .arg(&entry)
+                .assert()
+                .code(1)
+                .stderr(predicate::str::contains(reason));
+        }
+    }
+
+    fs::write(
+        dir.path().join("lib.lisp"),
+        r#"
+        (import "dep.lisp" :as d)
+        (defmacro update-n () (setq d/n 0) d/n)
+        (export update-n)"#,
+    )
+    .unwrap();
+    fs::write(&entry, r#"(import "lib.lisp" :as m) (print (m/update-n))"#).unwrap();
+    for mode in [vec![], vec!["compile", "-o", binary.to_str().unwrap()]] {
+        dlisp_cmd()
+            .args(mode)
+            .arg(&entry)
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("d/n"));
+    }
+}
+
+#[test]
+fn local_imports_jit_relayed_hierarchy_updates() {
+    let (dir, entry, binary) = write_temp_script(
+        "entry",
+        r#"
+        (import "relay.lisp" :as r)
+        (import "types.lisp" :as t)
+        (defun main ()
+          (print (t/classify :kitten))
+          (r/attach :kitten :cat)
+          (r/attach :cat :animal)
+          (print [(t/classify :kitten) (r/related :kitten :animal)])
+          (print (try (r/attach :animal :kitten) (catch e :cycle)))
+          (r/detach :cat :animal)
+          (print [(t/classify :kitten) (r/related :kitten :cat)]))"#,
+    );
+    fs::write(
+        dir.path().join("types.lisp"),
+        r#"
+        (require "clojure")
+        (defmulti kind identity)
+        (defmethod kind :animal [x] :known)
+        (defmethod kind :default [x] :unknown)
+        (defun classify (x) (kind x))
+        (defun add-link (x y) (derive x y))
+        (defun drop-link (x y) (underive x y))
+        (defun related (x y) (isa? x y))
+        (export classify add-link drop-link related)"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("relay.lisp"),
+        r#"
+        (import "types.lisp" :as t)
+        (defun attach (x y) (t/add-link x y))
+        (defun detach (x y) (t/drop-link x y))
+        (defun related (x y) (t/related x y))
+        (export attach detach related)"#,
+    )
+    .unwrap();
+    let expected = ":unknown\n[:known true]\n:cycle\n[:unknown true]\n";
+    let result = dlisp_cmd()
+        .arg("--explain-jit")
+        .arg(&entry)
+        .assert()
+        .success()
+        .stdout(expected);
+    let log = String::from_utf8_lossy(&result.get_output().stderr);
+    for name in ["main", "r/attach", "r/detach", "r/related", "t/classify"] {
+        assert!(log.contains(&format!("JIT {name}: compiled")), "{log}");
+    }
+    assert!(!log.contains("interpreter boundary"), "{log}");
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&entry)
+        .arg("-o")
+        .arg(&binary)
+        .assert()
+        .success();
+    Command::new(binary).assert().success().stdout(expected);
+
+    // An unrelated variable with the same printed name can store a closure.
+    fs::write(
+        &entry,
+        r#"
+        (import "relay.lisp" :as r)
+        (defvar *hierarchy* nil)
+        (defun install ()
+          (r/attach :kitten :cat)
+          (setq *hierarchy* (lambda () (r/related :kitten :cat)))
+          nil)
+        (install)
+        (print (*hierarchy*))"#,
+    )
+    .unwrap();
+    dlisp_cmd()
+        .arg("--explain-jit")
+        .arg(&entry)
+        .assert()
+        .success()
+        .stdout("true\n")
+        .stderr(predicate::str::contains(
+            "JIT install: compiled (interpreter boundary: possible closure storage",
+        ));
+}
+
+#[test]
+fn local_imports_jit_registry_callbacks_follow_rebindings() {
+    let (dir, entry, binary) = write_temp_script(
+        "entry",
+        r#"
+        (defun early () (+ 4 2))
+        (import "relay.lisp" :as r)
+        (import "types.lisp" :as t)
+        (defun earlier () (r/install (lambda () (early))))
+        (defun register () (r/install (lambda () (+ 3 2))))
+        (defun build (n) (lambda () (+ n 2)))
+        (defvar saved (lambda () (+ 3 2)))
+        (defun from-global () (r/install saved))
+        (defun cb () (+ 3 2))
+        (defun install-named () (r/install cb) nil)
+        (defun outer () (install-named))
+        (earlier)
+        (print (t/report))
+        (register)
+        (print (t/report))
+        (setq + (lambda (x y) 88))
+        (print (t/report))
+        (r/install (lambda () (+ 3 2)))
+        (setq + (lambda (x y) 89))
+        (print (t/report))
+        (r/install (build 4))
+        (setq + (lambda (x y) (- x y)))
+        (print (t/report))
+        (from-global)
+        (setq + (lambda (x y) 90))
+        (print (t/report))
+        (outer)
+        (setq + (lambda (x y) 91))
+        (print (t/report))
+        (r/install-many [early])
+        (setq + (lambda (x y) 92))
+        (print (t/report))
+        (r/install (lambda () 55))
+        (print (t/report))"#,
+    );
+    fs::write(
+        dir.path().join("types.lisp"),
+        r#"
+        (require "clojure")
+        (defmulti classify identity)
+        (defmethod classify :default [x] :unregistered)
+        (defun install (f)
+          (derive :cat :animal)
+          (defmethod classify :animal [x] (f)))
+        (defun report () [(isa? :cat :animal) (classify :cat)])
+        (export install report)"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("relay.lisp"),
+        r#"
+        (import "types.lisp" :as t)
+        (defun install (f) (t/install f))
+        (defun install-many (fs) (t/install (nth fs 0)))
+        (export install install-many)"#,
+    )
+    .unwrap();
+    let expected = concat!(
+        "[true 6]\n[true 5]\n[true 88]\n[true 89]\n[true 2]\n",
+        "[true 90]\n[true 91]\n[true 92]\n[true 55]\n"
+    );
+    let result = dlisp_cmd()
+        .arg("--explain-jit")
+        .arg(&entry)
+        .assert()
+        .success()
+        .stdout(expected);
+    let log = String::from_utf8_lossy(&result.get_output().stderr);
+    for name in [
+        "earlier",
+        "register",
+        "r/install",
+        "r/install-many",
+        "cb",
+        "build",
+        "from-global",
+        "outer",
+        "t/report",
+    ] {
+        assert!(log.contains(&format!("JIT {name}: compiled")), "{log}");
+    }
+    assert!(!log.contains("interpreter boundary"), "{log}");
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&entry)
+        .arg("-o")
+        .arg(&binary)
+        .assert()
+        .success();
+    Command::new(binary).assert().success().stdout(expected);
+}
+
+#[test]
+fn local_imports_clojure_isolates_dispatch_and_bundles_sequences() {
+    let (dir, entry, binary) = write_temp_script(
+        "entry",
+        r#"
+        (defun inc (x) 999)
+        (import "left.lisp" :as l)
+        (import "right.lisp" :as r)
+        (import "./left.lisp" :as again)
+        (defun snapshots () [(again/report) (r/report)])
+        (print (l/readings))
+        (print [(l/report) (r/report)])
+        (l/attach)
+        (print (snapshots))
+        (l/detach)
+        (print [(l/report) (map inc [1])])"#,
+    );
+    let source = r#"
+        (require "clojure")
+        (defprotocol Describe (describe [x]))
+        (extend-type :integer Describe (describe [x] (inc x)))
+        (defmulti render :kind)
+        (defmethod render :parent [x] (describe (get x :value)))
+        (defmethod render :default [x] :unknown)
+        (defun attach () (derive :child :parent))
+        (defun detach () (underive :child :parent))
+        (defun report ()
+          [(render {:kind :child :value 41}) (isa? :child :parent)
+           (satisfies? Describe 1) (count (methods render))])
+        (defun readings ()
+          (into [] (comp (filter positive?) (map inc) (take 3)) (iterate inc -1)))
+        (export report readings attach detach)
+        (print :initialized)"#;
+    let left = dir.path().join("left.lisp");
+    let right = dir.path().join("right.lisp");
+    fs::write(&left, source).unwrap();
+    fs::write(&right, source).unwrap();
+    dlisp_cmd()
+        .arg("--check")
+        .arg(&entry)
+        .arg("--modules")
+        .assert()
+        .success()
+        .stdout("");
+    let expected = concat!(
+        ":initialized\n:initialized\n[2 3 4]\n",
+        "[[:unknown false true 2] [:unknown false true 2]]\n",
+        "[[42 true true 2] [:unknown false true 2]]\n",
+        "[[:unknown false true 2] [999]]\n"
+    );
+    dlisp_cmd()
+        .arg("--explain-jit")
+        .arg(&entry)
+        .assert()
+        .success()
+        .stdout(expected)
+        .stderr(
+            predicate::str::contains("JIT l/report: compiled")
+                .and(predicate::str::contains("JIT l/readings: compiled"))
+                .and(predicate::str::contains("JIT snapshots: compiled"))
+                .and(predicate::str::contains("JIT l/attach: compiled"))
+                .and(predicate::str::contains("interpreter boundary").not()),
+        );
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&entry)
+        .arg("-o")
+        .arg(&binary)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(":initialized").not());
+    fs::remove_file(left).unwrap();
+    fs::remove_file(right).unwrap();
+    Command::new(binary).assert().success().stdout(expected);
+}
+
+#[test]
+fn local_imports_clojure_coexists_with_entry_require() {
+    let (dir, entry, binary) = write_temp_script(
+        "entry",
+        r#"
+        (import "lib.lisp" :as lib)
+        (require "clojure")
+        (defmulti classify identity)
+        (defmethod classify :parent [x] :outer)
+        (defmethod classify :default [x] :unknown)
+        (print [(lib/probe) (classify :child)])
+        (derive :child :parent)
+        (lib/remove-parent)
+        (print [(lib/probe) (classify :child)])"#,
+    );
+    fs::write(
+        dir.path().join("lib.lisp"),
+        r#"
+        (require "clojure")
+        (defmulti classify identity)
+        (defmethod classify :parent [x] :inner)
+        (defmethod classify :default [x] :unknown)
+        (derive :child :parent)
+        (defun probe () (classify :child))
+        (defun remove-parent () (remove-method classify :parent))
+        (export probe remove-parent)"#,
+    )
+    .unwrap();
+    let expected = "[:inner :unknown]\n[:unknown :outer]\n";
+    dlisp_cmd().arg(&entry).assert().success().stdout(expected);
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&entry)
+        .arg("-o")
+        .arg(&binary)
+        .assert()
+        .success();
+    Command::new(binary).assert().success().stdout(expected);
+}
+
+#[test]
+fn local_imports_clojure_guards_registry_writes_and_uninitialized_dispatch() {
+    let (dir, entry, binary) = write_temp_script("entry", r#"(import "lib.lisp" :as m)"#);
+    let lib = dir.path().join("lib.lisp");
+    for (body, reason) in [
+        (
+            "(print P) (defprotocol P (describe [x]))",
+            "before declaration",
+        ),
+        (
+            "(print (render 1)) (defmulti render identity)",
+            "before declaration",
+        ),
+        ("(defun first (x) x)", "reserved"),
+        ("(defmacro map (x) x)", "reserved"),
+        (
+            "(defmulti render identity) (defun render (x) x)",
+            "duplicate",
+        ),
+        ("(defvar *hierarchy* 1)", "reserved"),
+        (
+            r#"(import "dep.lisp" :as *clojure-ops*)"#,
+            "duplicate module alias",
+        ),
+        (
+            r#"(import "dep.lisp" :as clojure-op)"#,
+            "duplicate module alias",
+        ),
+    ] {
+        fs::write(
+            &lib,
+            format!(r#"(require "clojure") {body} (defvar n 1) (export n)"#),
+        )
+        .unwrap();
+        for mode in [
+            vec!["--modules", "--check"],
+            vec![],
+            vec!["compile", "-o", binary.to_str().unwrap()],
+        ] {
+            dlisp_cmd()
+                .args(mode)
+                .arg(&entry)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains(reason));
+        }
+    }
+    for key in ["*hierarchy*", "*multifns*"] {
+        fs::write(
+            &lib,
+            format!(
+                r#"
+            (require "clojure")
+            (defmacro corrupt () '(setq {key} 42))
+            (defun f () (corrupt)) (export f)"#
+            ),
+        )
+        .unwrap();
+        for mode in [vec![], vec!["compile", "-o", binary.to_str().unwrap()]] {
+            dlisp_cmd()
+                .args(mode)
+                .arg(&entry)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("cannot assign non-local"));
+        }
+    }
+    // A forward call can indirectly read a private slot before initialization.
+    fs::write(
+        &lib,
+        r#"(require "clojure") (print (probe)) (defprotocol P (describe [x]))
+        (defun probe () P) (export probe)"#,
+    )
+    .unwrap();
+    dlisp_cmd().arg(&entry).assert().failure().stdout("");
+    dlisp_cmd()
+        .arg("compile")
+        .arg(&entry)
+        .arg("-o")
+        .arg(&binary)
+        .assert()
+        .success();
+    Command::new(binary).assert().failure().stdout("");
+}
+
+#[test]
+fn local_imports_reject_out_of_scope_references_without_side_effects() {
+    let (dir, entry, binary) =
+        write_temp_script("entry", r#"(defvar leaked 9) (import "lib.lisp" :as lib)"#);
+    for (body, reason) in [
+        ("(loop [leaked 1 x leaked] x)", "leaked"),
+        ("(dotimes (leaked leaked) leaked)", "leaked"),
+        ("(dolist (leaked []) leaked) leaked", "leaked"),
+        ("(try leaked (catch leaked 42))", "leaked"),
+        ("(cond (true 1) (false leaked))", "leaked"),
+        ("(loop [x 0] (lambda () (recur 1)))", "recur"),
+        ("(loop [x 0 y] x)", "even number"),
+        ("(setq constant 2)", "constant"),
+        ("(lambda (load) (load 1))", "load"),
+        ("(lambda (x) (leaked x))", "leaked"),
+        ("((if true leaked abs) 0)", "leaked"),
+    ] {
+        fs::write(
+            dir.path().join("lib.lisp"),
+            format!(
+                r#"(write-file "ran" "bad") (defvar constant 1) (defun f () {body}) (export f)"#
+            ),
+        )
+        .unwrap();
+        for mode in [
+            vec!["--modules", "--check"],
+            vec![],
+            vec!["compile", "-o", binary.to_str().unwrap()],
+        ] {
+            dlisp_cmd()
+                .current_dir(dir.path())
+                .args(mode)
+                .arg(&entry)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains(reason));
+            assert!(!dir.path().join("ran").exists());
+        }
+    }
+}
+
+#[test]
 fn local_imports_reject_dynamic_paths_private_calls_and_cycles() {
     let (dir, script, binary) = write_temp_script("entry", "");
     for (src, module, reason) in [

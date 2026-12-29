@@ -98,6 +98,7 @@ pub fn compile_lambda<M: Module>(
 
         {
             let mut trans_ctx = FunctionTranslationContext {
+                jit: ctx.jit,
                 builder: &mut builder,
                 module: ctx.module,
                 builtins: &inner_builtins,

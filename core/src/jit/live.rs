@@ -43,11 +43,18 @@ impl SharedSlot {
     }
 
     pub(crate) fn read(&self, scope: &Environment) -> Option<Value> {
-        if let Some(value) = self.owner.0.borrow().pending_value(self.root.address()) {
+        let ptr = self.slot().load(Ordering::Acquire);
+        // A compiled setq can replace a pending marker before the next GC.
+        if let Some(value) = self
+            .owner
+            .0
+            .borrow()
+            .pending_value(self.root.address(), ptr)
+        {
             return Some(value.clone());
         }
         // SAFETY: the root keeps the slot and its traced value alive.
-        unsafe { crate::jit_runner::decode_global(self.slot().load(Ordering::Acquire), scope) }
+        unsafe { crate::jit_runner::decode_global(ptr, scope) }
     }
 
     pub(crate) fn write(&self, value: &Value) {
@@ -61,8 +68,8 @@ impl SharedSlot {
             // An evaluator-only value must remain visible to all siblings.
             // Only the slot itself determines liveness, including siblings
             // still in the GC heap that have never crossed into Rust.
-            // A private nil carries GC edges during cycle collection.
-            let (marker, nil) = TraceMarker::allocate();
+            // The marker carries GC edges during cycle collection.
+            let (marker, pending) = TraceMarker::allocate();
             // SAFETY: bind_local allocates each shared word separately.
             let slot = unsafe { WeakLink::new(&self.root) };
             registry.pending.insert(
@@ -70,10 +77,11 @@ impl SharedSlot {
                 Pending {
                     slot,
                     marker,
+                    address: pending.address(),
                     value: value.clone(),
                 },
             );
-            self.slot().store(nil.ptr(), Ordering::Release);
+            self.slot().store(pending.ptr(), Ordering::Release);
         }
     }
 }
@@ -99,10 +107,9 @@ impl Guard {
 
     pub(crate) fn scalar_captures(&self, f: &CompiledClosure) -> bool {
         use dlisp_runtime::value::ValueType;
-        let Some(scope) = self.scope.upgrade() else {
+        if self.scope.upgrade().is_none() {
             return false;
-        };
-        let scope = scope.borrow();
+        }
         self.cells(f).is_some_and(|cells| {
             cells
                 .iter()
@@ -111,9 +118,7 @@ impl Guard {
                     // SAFETY: the exact lambda entry selects the layout. Only
                     // shared captures add a level of atomic indirection.
                     let ptr = if *shared {
-                        if slot.is_null()
-                            || scope.live.0.borrow().pending_value(slot as u64).is_some()
-                        {
+                        if slot.is_null() {
                             return false;
                         }
                         unsafe { &*slot.cast::<AtomicPtr<DlispValue>>() }.load(Ordering::Acquire)
@@ -191,6 +196,7 @@ struct Registry {
 struct Pending {
     slot: WeakLink,
     marker: TraceMarker,
+    address: u64,
     value: Value,
 }
 
@@ -201,13 +207,37 @@ impl Pending {
 }
 
 impl Registry {
-    fn pending_value(&self, key: u64) -> Option<&Value> {
+    fn pending_value(&self, key: u64, current: *mut DlispValue) -> Option<&Value> {
         let entry = self.pending.get(&key)?;
-        entry.alive().then_some(&entry.value)
+        (entry.address == current as u64 && entry.alive()).then_some(&entry.value)
     }
 }
 
 impl Environment {
+    // A registered method and the evaluator must observe the same local
+    // after either side writes it. Adopt the fresh factory's traced slot
+    // in the defining frame, keeping pending evaluator values at the root.
+    fn share_local(&self, name: &str, root: Root) -> Option<()> {
+        let parent = self.parent.as_ref()?.borrow();
+        if !self.values.contains_key(name) {
+            return parent.share_local(name, root);
+        }
+        let owner = parent.root_live();
+        self.live
+            .0
+            .borrow_mut()
+            .shared
+            .insert(name.to_owned(), SharedSlot { root, owner });
+        Some(())
+    }
+
+    fn root_live(&self) -> LiveBindings {
+        match &self.parent {
+            Some(parent) => parent.borrow().root_live(),
+            None => self.live.clone(),
+        }
+    }
+
     fn shared_binding(&self, name: &str) -> Option<SharedSlot> {
         if self.values.contains_key(name) {
             self.live.shared(name)
@@ -438,7 +468,12 @@ pub(crate) struct Factory {
 }
 
 impl Factory {
-    fn instantiate(&self, values: &[Value], scope: &Environment) -> Option<CompiledClosure> {
+    fn instantiate(
+        &self,
+        values: &[Value],
+        scope: &Environment,
+        persistent: bool,
+    ) -> Option<CompiledClosure> {
         use crate::jit_runner::{JitCall, invoke_with_adapters};
         // SAFETY: the cache key includes the exact fixed capture list.
         let result = unsafe {
@@ -463,13 +498,16 @@ impl Factory {
                 return None;
             }
             for (index, name) in &self.shared {
-                let slot = scope.shared_binding(name)?;
-                unsafe {
-                    data.env
-                        .cast::<*mut DlispValue>()
-                        .add(*index)
-                        .write(slot.root.ptr())
-                };
+                // SAFETY: the exact entry and the compiler's shared capture
+                // layout above identify a traced pointer to a mutable cell.
+                let cell = unsafe { data.env.cast::<*mut DlispValue>().add(*index) };
+                if let Some(slot) = scope.shared_binding(name) {
+                    unsafe { cell.write(slot.root.ptr()) };
+                } else if persistent {
+                    scope.share_local(name, unsafe { Root::new(cell.read()) })?;
+                } else {
+                    return None;
+                }
             }
         }
         Some(f)
@@ -587,6 +625,49 @@ impl crate::interpreter::Interpreter {
     /// factory by syntax, never the captured targets. No user body runs
     /// until the complete chain has passed the lexical and effect checks.
     fn relink(&mut self, function: &Value, budget: &mut usize) -> Option<CompiledClosure> {
+        self.link_callback(function, budget, false)
+    }
+
+    pub(crate) fn registry_callback(&mut self, function: &Value) -> Option<CompiledClosure> {
+        if let Value::UserFunc {
+            jit_code: Some(code),
+            env: Some(scope),
+            ..
+        } = function
+            && self.jit.stable_registry_callback(*code)
+            && self.jit.binding_fallback(*code, &scope.borrow()).is_none()
+        {
+            return self.jit.wide_adapter(*code);
+        }
+        let Value::UserFunc {
+            args,
+            rest_param,
+            body,
+            env: Some(scope),
+            ..
+        } = function
+        else {
+            return None;
+        };
+        let mut names = super::script_io::dependencies(args, rest_param.as_ref(), body).names;
+        names.retain(|name| !scope.borrow().has_local_binding(name));
+        let mut root = scope.clone();
+        while let Some(parent) = {
+            let scope = root.borrow();
+            scope.parent.clone()
+        } {
+            root = parent;
+        }
+        self.publish_callback_names(names, &root).ok()?;
+        self.link_callback(function, &mut 1, true)
+    }
+
+    fn link_callback(
+        &mut self,
+        function: &Value,
+        budget: &mut usize,
+        persistent: bool,
+    ) -> Option<CompiledClosure> {
         use crate::builtins::TRACKED_COMPILED_BUILTINS;
         *budget = budget.checked_sub(1)?;
         let Value::UserFunc {
@@ -601,7 +682,7 @@ impl crate::interpreter::Interpreter {
         };
         let scope = scope.borrow();
         let uses = super::script_io::dependencies(args, rest_param.as_ref(), body);
-        if uses.writes_free_variable {
+        if !persistent && uses.writes_free_variable {
             let mut locals = args.clone();
             locals.extend(
                 uses.names
@@ -628,7 +709,16 @@ impl crate::interpreter::Interpreter {
         for name in uses.names {
             let value = scope.get(&name)?;
             let shared = scope.shared_binding(&name);
-            if shared.is_none()
+            if persistent {
+                // A retained callback may never capture the current value of
+                // a replaceable name. Globals use their actual JIT slots.
+                if self.jit.has_global(&name, &scope) {
+                    continue;
+                }
+                if !scope.has_local_binding(&name) || !scalar(&value) {
+                    return None;
+                }
+            } else if shared.is_none()
                 && TRACKED_COMPILED_BUILTINS
                     .iter()
                     .any(|(n, original)| name == *n && value == Value::NativeFunc(*original))
@@ -638,14 +728,15 @@ impl crate::interpreter::Interpreter {
             if crate::forms::defun::is_codegen_special_form(&name) {
                 return None;
             }
-            if let Some(slot) = shared {
+            if persistent || shared.is_some() {
                 if !scalar(&value)
-                    || slot
-                        .owner
-                        .0
-                        .borrow()
-                        .pending_value(slot.root.address())
-                        .is_some()
+                    || shared.is_some_and(|slot| {
+                        slot.owner
+                            .0
+                            .borrow()
+                            .pending_value(slot.root.address(), slot.slot().load(Ordering::Acquire))
+                            .is_some()
+                    })
                 {
                     return None;
                 }
@@ -673,10 +764,13 @@ impl crate::interpreter::Interpreter {
             Value::list(captures.iter().cloned().map(Value::Symbol).collect()),
         ];
         syntax.extend_from_slice(&factory_body);
-        let key = Value::list(syntax);
-        if !crate::forms::defun::can_compile_adapter(&self.jit, &scope, &key) {
+        let syntax = Value::list(syntax);
+        if !crate::forms::defun::can_compile_adapter(&self.jit, &scope, &syntax) {
             return None;
         }
+        // A temporary factory may have been built before the live global
+        // slots existed. Never reuse its direct links for a saved method.
+        let key = (persistent, syntax);
         if !self.relinks.contains_key(&key) {
             let name = self.jit.fresh_name();
             let (code, mut forms) = self
@@ -687,12 +781,15 @@ impl crate::interpreter::Interpreter {
             let entry = self.jit.module.get_finalized_function(form.entry) as usize;
             let mut shared = Vec::new();
             for (index, (name, is_shared)) in form.captures?.into_iter().enumerate() {
-                if is_shared != scope.shared_binding(&name).is_some() {
+                if is_shared != (persistent || scope.shared_binding(&name).is_some()) {
                     return None;
                 }
                 if is_shared {
                     shared.push((index, name));
                 }
+            }
+            if persistent {
+                self.jit.script_io_bindings.mark_live(code as usize);
             }
             self.relinks.insert(
                 key.clone(),
@@ -709,6 +806,6 @@ impl crate::interpreter::Interpreter {
         {
             return None;
         }
-        factory.instantiate(&values, &scope)
+        factory.instantiate(&values, &scope, persistent)
     }
 }

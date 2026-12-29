@@ -658,7 +658,10 @@ impl JIT {
         let module = JITModule::new(builder);
 
         Self {
-            codegen: CodeGen::new(),
+            codegen: CodeGen {
+                jit: true,
+                ..CodeGen::new()
+            },
             module,
             globals,
             adapters: Default::default(),

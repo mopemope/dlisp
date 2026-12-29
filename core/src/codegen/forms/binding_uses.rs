@@ -13,6 +13,8 @@ struct VariableUse {
 #[derive(Default)]
 struct Uses {
     variables: HashMap<String, VariableUse>,
+    writes_unrestricted_global: bool,
+    stores_in_registry: bool,
     streams_records: bool,
     lambda_needs_scope: bool,
     may_save_callback: bool,
@@ -26,6 +28,8 @@ pub(crate) struct Symbols {
     pub may_save_callback: bool,
     pub spawns: bool,
     pub writes_free_variable: bool,
+    pub writes_unrestricted_global: bool,
+    pub stores_in_registry: bool,
 }
 
 pub(crate) fn free_variables(body: &[Value], args: &[String]) -> Vec<String> {
@@ -47,6 +51,8 @@ pub(crate) fn symbols(body: &[Value], args: &[String]) -> Symbols {
         may_save_callback: uses.may_save_callback,
         spawns: uses.spawns,
         writes_free_variable,
+        writes_unrestricted_global: uses.writes_unrestricted_global,
+        stores_in_registry: uses.stores_in_registry,
     }
 }
 
@@ -126,10 +132,41 @@ fn visit_expr(expr: &Value, bound: &HashSet<String>, in_lambda: bool, uses: &mut
     }
 }
 
+// Unexpanded macro bodies can contain templates. Only unquoted expressions
+// refer to bindings in the defining module.
+fn visit_template(
+    expr: &Value,
+    depth: usize,
+    bound: &HashSet<String>,
+    in_lambda: bool,
+    uses: &mut Uses,
+) {
+    let (Value::List(items) | Value::Vector(items)) = expr else {
+        return;
+    };
+    let depth = match items.first() {
+        Some(Value::Symbol(op)) if op == "backquote" => depth + 1,
+        Some(Value::Symbol(op)) if matches!(op.as_str(), "unquote" | "unquote-splicing") => {
+            if depth == 1 {
+                if let Some(value) = items.get(1) {
+                    visit_expr(value, bound, in_lambda, uses);
+                }
+                return;
+            }
+            depth - 1
+        }
+        _ => depth,
+    };
+    for value in items {
+        visit_template(value, depth, bound, in_lambda, uses);
+    }
+}
+
 fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &mut Uses) {
     let Some((head, args)) = list.split_first() else {
         return;
     };
+    uses.stores_in_registry |= crate::forms::modules::stores_in_registry(head);
     let Value::Symbol(op) = head else {
         uses.lambda_needs_scope |= in_lambda;
         visit_body(list, bound, in_lambda, uses);
@@ -140,6 +177,7 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
     let args = analyzed_args(op, args);
     match (op.as_str(), args) {
         ("quote", _) => {}
+        ("backquote", [template, ..]) => visit_template(template, 1, bound, in_lambda, uses),
         // These special forms can block a local task, even though the
         // operator itself is not a variable or a replaceable builtin.
         (name, _) if crate::forms::records::stream_operation(name).is_some() => {
@@ -218,6 +256,10 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
                     let usage = uses.variables.entry(name.clone()).or_default();
                     usage.written = true;
                     usage.captured |= in_lambda;
+                    // Keep the write for scope and relinking checks. Only
+                    // callback escape analysis can use this narrower fact.
+                    uses.writes_unrestricted_global |=
+                        !crate::forms::modules::is_hierarchy_update(name, value);
                 }
                 visit_expr(value, bound, in_lambda, uses);
             }
@@ -252,12 +294,40 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
 
 #[cfg(test)]
 mod tests {
-    use super::free_variables;
+    use super::{Value, free_variables, symbols};
     use crate::parser::parse;
 
     #[test]
     fn defvar_only_visits_its_initializer() {
         let body = parse("(defvar name init doc)").unwrap();
         assert_eq!(free_variables(&body, &[]), ["init"]);
+    }
+
+    #[test]
+    fn only_same_module_hierarchy_transitions_exclude_callback_storage() {
+        let sym = |s: &str| Value::Symbol(s.to_owned());
+        let slot = "dlisp.mod.7.clojure.state.*hierarchy*.";
+        let update = |op: &str, graph: &str, child: Value| {
+            Value::list(vec![
+                sym("setq"),
+                sym(slot),
+                Value::list(vec![sym(op), sym(graph), child, sym("parent")]),
+            ])
+        };
+        let derive = "dlisp.mod.7.clojure.op.derive.";
+        for op in [derive, "dlisp.mod.7.clojure.op.underive."] {
+            let usage = symbols(&[update(op, slot, sym("child"))], &[]);
+            assert!(usage.writes_free_variable && usage.names.iter().any(|n| n == slot));
+            assert!(!usage.writes_unrestricted_global);
+        }
+        let store = Value::list(vec![sym("setq"), sym("saved"), sym("f")]);
+        for expr in [
+            update("dlisp.mod.8.clojure.op.derive.", slot, sym("child")),
+            update(derive, "other", sym("child")),
+            update(derive, slot, store),
+            Value::list(vec![sym("setq"), sym(slot), sym("f")]),
+        ] {
+            assert!(symbols(&[expr], &[]).writes_unrestricted_global);
+        }
     }
 }

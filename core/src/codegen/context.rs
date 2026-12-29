@@ -22,6 +22,7 @@ pub struct ClosureForm {
 }
 
 pub struct FunctionTranslationContext<'a, 'func, M: Module> {
+    pub jit: bool,
     pub builder: &'a mut FunctionBuilder<'func>,
     pub module: &'a mut M,
     pub builtins: &'a Builtins,
@@ -278,7 +279,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             Value::Set(_) | Value::Vector(_) | Value::Map(_) | Value::MapLiteral(_) => {
                 self.compile_collection(val, Self::compile_expr)
             }
-            _ => Err(format!("Unsupported Value type for JIT: {:?}", val)),
+            _ => Err(format!("Unsupported Value type for JIT: {val}")),
         }
     }
 
@@ -350,10 +351,35 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
     pub fn resolve_variable(&mut self, name: &str) -> Result<IrValue, String> {
         let (value, shared) = self.capture_variable(name)?;
         if shared {
-            return Ok(self
+            let loaded = self
                 .builder
                 .ins()
-                .atomic_load(self.ptr_type, MemFlagsData::new(), value));
+                .atomic_load(self.ptr_type, MemFlagsData::new(), value);
+            // A module initializer can call a function that reads a protocol
+            // before its defvar runs. A null slot is not Lisp nil.
+            if self.resolves_to_global(name)
+                && (self.jit || name.starts_with(crate::forms::modules::INTERNAL_PREFIX))
+            {
+                self.check_initialized(loaded, &format!("Undefined symbol: {name}"))?;
+            } else if self.jit && self.captured_vars.contains_key(name) {
+                // A captured lexical cell can be changed by the evaluator
+                // after registration, including while this closure is saved.
+                use dlisp_runtime::value::{DlispValue, ValueType};
+                const { assert!(size_of::<ValueType>() == 4) };
+                let tag = self.builder.ins().load(
+                    types::I32,
+                    MemFlagsData::new(),
+                    loaded,
+                    std::mem::offset_of!(DlispValue, type_) as i32,
+                );
+                let pending = self.builder.ins().icmp_imm_u(
+                    IntCC::Equal,
+                    tag,
+                    dlisp_runtime::gc::TraceMarker::TAG as i64,
+                );
+                self.reject_binding(pending, "binding requires the interpreter")?;
+            }
+            return Ok(loaded);
         }
         Ok(value)
     }
@@ -813,7 +839,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 let call = self.builder.ins().call(func, &[ptr]);
                 Ok(self.builder.inst_results(call)[0])
             }
-            _ => Err(format!("Unsupported quoted value: {:?}", val)),
+            _ => Err(format!("Unsupported quoted value: {val}")),
         }
     }
 
@@ -959,6 +985,24 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         Err(format!("Undefined symbol: {}", name))
     }
 
+    fn check_initialized(&mut self, value: IrValue, message: &str) -> Result<(), String> {
+        let absent = self.builder.ins().icmp_imm_u(IntCC::Equal, value, 0);
+        self.reject_binding(absent, message)
+    }
+
+    fn reject_binding(&mut self, absent: IrValue, message: &str) -> Result<(), String> {
+        let error = self.builder.create_block();
+        let bound = self.builder.create_block();
+        self.builder.ins().brif(absent, error, &[], bound, &[]);
+        self.builder.switch_to_block(error);
+        self.builder.seal_block(error);
+        let message = self.compile_expr(&Value::String(message.into()))?;
+        crate::codegen::forms::try_catch::throw_value(self, message);
+        self.builder.switch_to_block(bound);
+        self.builder.seal_block(bound);
+        Ok(())
+    }
+
     fn compile_setq(&mut self, list: &[Value]) -> Result<IrValue, String> {
         let args = &list[1..];
         if args.is_empty() || !args.len().is_multiple_of(2) {
@@ -983,17 +1027,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             if self.conditional_globals.contains(symbol) && self.resolves_to_global(symbol) {
                 // A skipped defvar leaves a null slot. Lisp nil is a real value.
                 let current = self.resolve_variable(symbol)?;
-                let absent = self.builder.ins().icmp_imm_u(IntCC::Equal, current, 0);
-                let error = self.builder.create_block();
-                let bound = self.builder.create_block();
-                self.builder.ins().brif(absent, error, &[], bound, &[]);
-                self.builder.switch_to_block(error);
-                self.builder.seal_block(error);
-                let message =
-                    self.compile_expr(&Value::String(format!("Undefined variable '{symbol}'")))?;
-                crate::codegen::forms::try_catch::throw_value(self, message);
-                self.builder.switch_to_block(bound);
-                self.builder.seal_block(bound);
+                self.check_initialized(current, &format!("Undefined variable '{symbol}'"))?;
             }
             self.assign_symbol(symbol, val)?;
             last_val = val;

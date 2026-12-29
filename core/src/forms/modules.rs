@@ -15,26 +15,35 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod expand;
+mod libraries;
 mod resolve;
+pub(crate) use expand::{macro_parent, validate_syntax};
 type Bindings = BTreeMap<String, Binding>;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Binding {
-    Function(String, Vec<Value>),
+    Function(String, Vec<Value>, Rc<Value>),
     Constant(Value),
+    // None is a library-owned registry. Dispatch names have a source offset.
+    Private(String, Option<usize>),
+    Macro(Value, expand::MacroScope),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Imports {
     loaded: HashMap<PathBuf, Bindings>,
     functions: HashMap<String, Value>,
+    pub(crate) macro_scopes: HashMap<String, expand::MacroScope>,
     aliases: HashSet<String>,
+    pub(crate) module_expansion: bool,
+    pub(crate) registry_writers: bool,
     pub(crate) published: HashSet<String>,
 }
 
 impl Imports {
-    pub(crate) fn has_aliases(&self) -> bool {
-        !self.aliases.is_empty()
+    pub(crate) fn tracks_locals(&self) -> bool {
+        self.module_expansion || !self.aliases.is_empty()
     }
 
     pub(crate) fn reserved(&self, name: &str) -> bool {
@@ -109,16 +118,58 @@ fn request(args: &[Value]) -> Result<(&str, &str), String> {
 
 pub(crate) const INTERNAL_PREFIX: &str = "dlisp.mod.";
 
+// Unlike a hierarchy update, these macro expansions pass user values to
+// private mutable tables. The actual setq lives inside a registry closure,
+// so it is invisible to the caller's free-variable analysis.
+pub(crate) fn stores_in_registry(head: &Value) -> bool {
+    match head {
+        Value::Symbol(op) => op.starts_with(INTERNAL_PREFIX) && op.ends_with(".clojure.op.extend."),
+        Value::List(_) => matches!(
+            declaration(head),
+            Some((op, [_, _, Value::Keyword(action)]))
+                if op.starts_with(INTERNAL_PREFIX) && op.ends_with(".clojure.op.multi.")
+                    && matches!(action.as_str(), "install" | "prefer")
+        ),
+        _ => false,
+    }
+}
+
+/// Recognize only the linked expansion of derive/underive. Both operations
+/// take the same file's private hierarchy as their first argument. derive-in
+/// checks both tags and underive only removes existing edges, so the result
+/// cannot retain a callable supplied by the caller.
+pub(crate) fn is_hierarchy_update(target: &str, value: &Value) -> bool {
+    let Some(owner) = target.strip_suffix("clojure.state.*hierarchy*.") else {
+        return false;
+    };
+    let Some(id) = owner
+        .strip_prefix(INTERNAL_PREFIX)
+        .and_then(|s| s.strip_suffix('.'))
+    else {
+        return false;
+    };
+    let Some((op, [Value::Symbol(graph), _, _])) = declaration(value) else {
+        return false;
+    };
+    id.parse::<usize>().is_ok()
+        && graph == target
+        && matches!(
+            op.strip_prefix(owner),
+            Some("clojure.op.derive." | "clojure.op.underive.")
+        )
+}
+
 struct Unit {
     id: usize,
     path: PathBuf,
     exports: Bindings,
     dependencies: Vec<String>,
     forms: Vec<LocatedForm>,
+    expansion: expand::Expansion,
 }
 
 struct Graph<'a> {
-    loaded: &'a HashMap<PathBuf, Bindings>,
+    entry: &'a Environment,
     visiting: Vec<PathBuf>,
     ready: HashMap<PathBuf, Bindings>,
     units: Vec<Unit>,
@@ -127,7 +178,13 @@ struct Graph<'a> {
 impl Graph<'_> {
     fn visit(&mut self, path: &Path) -> Result<Bindings, String> {
         let path = fs::canonicalize(path).map_err(|e| format!("import {}: {e}", path.display()))?;
-        if let Some(done) = self.loaded.get(&path).or_else(|| self.ready.get(&path)) {
+        if let Some(done) = self
+            .entry
+            .imports
+            .loaded
+            .get(&path)
+            .or_else(|| self.ready.get(&path))
+        {
             return Ok(done.clone());
         }
         if self.visiting.contains(&path) {
@@ -160,18 +217,28 @@ impl Graph<'_> {
         Ok(exports)
     }
 
-    fn link(&mut self, path: &Path, forms: Vec<LocatedForm>) -> Result<Unit, String> {
+    fn link(&mut self, path: &Path, mut forms: Vec<LocatedForm>) -> Result<Unit, String> {
         // A fresh id also isolates compiled definitions from failed attempts.
         // The reader doesn't accept dots in symbols.
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let libraries = libraries::Libraries::link(&mut forms)?;
         let mut bindings = Bindings::new();
         let mut aliases = HashMap::new();
         let mut public = Vec::new();
         let mut dependencies = Vec::new();
         let mut functions = Vec::new();
+        let mut macros = Vec::new();
         let mut init = Vec::new();
+        let mut state = Vec::new();
         let builtins = default_env();
+        {
+            let mut root = builtins.borrow_mut();
+            root.compilation_sources = self.entry.compilation_sources.clone();
+            root.push_source_dir(path.parent().unwrap().into());
+            root.imports.module_expansion = true;
+        }
+        let mut macro_scope = Rc::new(RefCell::new(Environment::new(Some(builtins.clone()))));
         let registry = crate::forms::registry::standard_registry();
         for form in forms {
             match declaration(&form.value) {
@@ -181,6 +248,7 @@ impl Graph<'_> {
                         .insert(alias.to_owned(), form.span.range.start)
                         .is_some()
                         || bindings.contains_key(alias)
+                        || libraries.names.contains(alias)
                         || registry.get(alias).is_some()
                         || builtins.borrow().get(alias).is_some()
                     {
@@ -198,19 +266,37 @@ impl Graph<'_> {
                         public.push(name(arg)?.to_owned())
                     }
                 }
-                Some((op @ ("defun" | "defvar"), [key, rest @ ..])) => {
+                Some((op @ ("defun" | "defvar" | "defmacro"), args @ [key, rest @ ..])) => {
                     let key = name(key)?;
+                    let bundled = libraries.clojure.as_ref() == Some(&form.span.source_id);
                     if aliases.contains_key(key)
                         || bindings.contains_key(key)
-                        || registry.get(key).is_some()
-                        || builtins.borrow().get(key).is_some()
+                        || (!bundled
+                            && libraries.names.contains(key)
+                            && matches!(
+                                key,
+                                "clojure-op" | "*clojure-ops*" | "*hierarchy*" | "*multifns*"
+                            ))
+                        || (!libraries.overrides(&form, key)
+                            && (registry.get(key).is_some()
+                                || builtins.borrow().get(key).is_some()))
                     {
                         return Err(format!("duplicate or reserved module binding '{key}'"));
                     }
                     let binding = match (op, rest) {
+                        ("defvar", _) if bundled => {
+                            Binding::Private(format!("{INTERNAL_PREFIX}{id}.{key}."), None)
+                        }
+                        ("defmacro", _) => Binding::Macro(
+                            crate::macros::construct_macro(args)?,
+                            macro_scope.clone(),
+                        ),
                         ("defun", [Value::List(params), _, ..]) => {
                             let internal = format!("{INTERNAL_PREFIX}{id}.{key}.");
-                            Binding::Function(internal, params.to_vec())
+                            let helper = crate::forms::lambda::lambda(rest, &mut macro_scope)
+                                .map_err(|err| err.to_string())?
+                                .unwrap();
+                            Binding::Function(internal, params.to_vec(), Rc::new(helper))
                         }
                         (
                             "defvar",
@@ -227,20 +313,55 @@ impl Graph<'_> {
                     };
                     bindings.insert(key.to_owned(), binding);
                     if op == "defun" {
-                        functions.push((key.to_owned(), form));
+                        functions.push(form);
+                    } else if op == "defvar" && bundled {
+                        state.push(form);
+                    } else if op == "defmacro" {
+                        macros.push((key.to_owned(), form.span.range.start));
                     }
                 }
                 Some(("export" | "defmacro" | "defun" | "defvar", _)) => {
                     return Err(format!("invalid module declaration: {}", form.value));
                 }
-                _ => init.push(form),
+                _ => {
+                    if libraries.clojure.is_some() {
+                        for key in libraries::dispatch_names(&form.value)? {
+                            if aliases.contains_key(key)
+                                || bindings.contains_key(key)
+                                || libraries.names.contains(key)
+                                || registry.get(key).is_some()
+                                || builtins.borrow().get(key).is_some()
+                            {
+                                return Err(format!(
+                                    "duplicate or reserved module binding '{key}'"
+                                ));
+                            }
+                            bindings.insert(
+                                key.to_owned(),
+                                Binding::Private(
+                                    format!("{INTERNAL_PREFIX}{id}.{key}."),
+                                    Some(form.span.range.start),
+                                ),
+                            );
+                        }
+                    }
+                    init.push(form)
+                }
             }
         }
         let mut exports = Bindings::new();
         for key in public {
+            if libraries.names.contains(&key) {
+                return Err(format!("cannot re-export bundled name '{key}'"));
+            }
             let binding = bindings
                 .get(&key)
                 .ok_or_else(|| format!("undefined export '{key}'"))?;
+            if matches!(binding, Binding::Private(..)) {
+                return Err(format!(
+                    "cannot export private dispatch binding '{key}'; export a defun wrapper"
+                ));
+            }
             if exports.insert(key.clone(), binding.clone()).is_some() {
                 return Err(format!("duplicate export '{key}'"));
             }
@@ -248,46 +369,50 @@ impl Graph<'_> {
         if exports.is_empty() {
             return Err("module requires an explicit export".into());
         }
-        // Own definitions can refer forward, but each import is visible only
-        // from its declaration, even after functions are hoisted above initializers.
-        let names_at = |form: &LocatedForm| resolve::Names {
-            bindings: &bindings,
-            aliases: &aliases,
-            position: form.span.range.start,
+        for (key, position) in macros {
+            if let Binding::Macro(
+                Value::Macro {
+                    args,
+                    rest_param,
+                    body,
+                },
+                _,
+            ) = &bindings[&key]
+            {
+                let mut params = args.clone();
+                params.extend(rest_param.iter().cloned());
+                for used in free_variables(body, &params) {
+                    resolve::check_order(&aliases, position, &used)?;
+                }
+            }
+        }
+        functions.extend(state);
+        functions.extend(init);
+        // Check the entire graph before running any macros. Their arguments
+        // remain syntax until a second, post-expansion resolution pass.
+        for form in &functions {
+            resolve::form(
+                &mut form.value.clone(),
+                form.span.range.start,
+                &bindings,
+                &aliases,
+                resolve::Kind::of(form, &libraries),
+                true,
+            )?;
+        }
+        let expansion = expand::Expansion {
+            scope: macro_scope,
+            libraries,
+            bindings,
+            aliases,
         };
-        let mut output = Vec::new();
-        for (key, mut form) in functions {
-            let names = names_at(&form);
-            let Value::List(items) = &mut form.value else {
-                unreachable!()
-            };
-            let Binding::Function(internal, params) = &bindings[&key] else {
-                unreachable!()
-            };
-            *items.get_mut(1).unwrap() = Value::Symbol(internal.clone());
-            let locals = params
-                .iter()
-                .map(|p| local_name(p).map(str::to_owned))
-                .collect::<Result<HashSet<_>, _>>()?;
-            if locals.len() != params.len() {
-                return Err(format!("duplicate parameter in '{key}'"));
-            }
-            for expr in items.iter_mut().skip(3) {
-                resolve::expression(expr, &names, &locals)?;
-            }
-            output.push(form);
-        }
-        for mut expr in init {
-            let names = names_at(&expr);
-            resolve::expression(&mut expr.value, &names, &HashSet::new())?;
-            output.push(expr);
-        }
         Ok(Unit {
             id,
             path: path.into(),
             exports,
             dependencies,
-            forms: output,
+            forms: functions,
+            expansion,
         })
     }
 }
@@ -354,7 +479,7 @@ pub(crate) fn plan(
         return Err(format!("import alias conflict: '{alias}'"));
     }
     let mut graph = Graph {
-        loaded: &env.imports.loaded,
+        entry: env,
         visiting: vec![],
         ready: HashMap::new(),
         units: vec![],
@@ -389,7 +514,15 @@ pub(crate) fn plan(
 // dependency is the private, canonical function, shared across imports.
 fn wrapper(key: &str, internal: &str, params: &[Value]) -> Value {
     let mut call = vec![Value::Symbol(internal.into())];
-    call.extend_from_slice(params);
+    if let [fixed @ .., Value::Symbol(rest), tail] = params
+        && rest == "&rest"
+    {
+        call.insert(0, Value::Symbol("apply".into()));
+        call.extend_from_slice(fixed);
+        call.push(tail.clone());
+    } else {
+        call.extend_from_slice(params);
+    }
     Value::list(vec![
         Value::Symbol("defun".into()),
         Value::Symbol(key.into()),
@@ -399,6 +532,29 @@ fn wrapper(key: &str, internal: &str, params: &[Value]) -> Value {
 }
 
 impl Plan {
+    pub(crate) fn private_globals(&self) -> impl Iterator<Item = &str> {
+        self.units
+            .iter()
+            .flat_map(|unit| unit.expansion.bindings.values())
+            .filter_map(|b| {
+                if let Binding::Private(name, _) = b {
+                    Some(name.as_str())
+                } else {
+                    None
+                }
+            })
+    }
+
+    pub(crate) async fn expand(mut self, i: &mut Interpreter) -> Result<Self, String> {
+        for unit in &mut self.units {
+            unit.expansion
+                .expand(i, &mut unit.forms)
+                .await
+                .map_err(|e| format!("{}: {e}", unit.path.display()))?;
+        }
+        Ok(self)
+    }
+
     fn check_prior_uses(&self, body: &[Value], params: &[String]) -> Result<(), String> {
         for used in free_variables(body, params) {
             if self.exports.contains_key(&used) {
@@ -452,8 +608,13 @@ impl Plan {
         for (key, binding) in self.exports {
             env.imports.published.insert(key.clone());
             match binding {
-                Binding::Function(internal, params) => {
+                Binding::Private(..) => unreachable!("private binding in exports"),
+                Binding::Function(internal, params, _) => {
                     output.push(wrapper(&key, &internal, &params))
+                }
+                Binding::Macro(value, scope) => {
+                    env.imports.macro_scopes.insert(key.clone(), scope);
+                    env.set(key, value);
                 }
                 Binding::Constant(value) => {
                     output.push(Value::list(vec![
@@ -480,13 +641,20 @@ impl SpecialForm for ImportForm {
     ) -> FormFuture<'a> {
         Box::pin(async move {
             let plan = plan(args, &env.borrow(), std::iter::empty::<&str>())?;
+            let plan = plan.expand(i).await?;
             for unit in plan.units {
                 let mut scope = default_env();
                 for dep in unit.dependencies {
                     let f = env.borrow().imports.functions[&dep].clone();
                     scope.borrow_mut().set(dep, f);
                 }
-                i.eval_module(unit.forms, &mut scope).await?;
+                if unit.expansion.libraries.clojure.is_some() {
+                    scope.borrow_mut().mark_loaded_module("core");
+                    scope.borrow_mut().mark_loaded_module("clojure");
+                    i.eval_library("clojure", unit.forms, &mut scope).await?;
+                } else {
+                    i.eval_module(unit.forms, &mut scope).await?;
+                }
                 let mut root = env.borrow_mut();
                 for binding in unit.exports.values() {
                     if let Binding::Function(internal, ..) = binding {
@@ -499,20 +667,45 @@ impl SpecialForm for ImportForm {
             }
             let mut scope = default_env();
             let mut public = HashMap::new();
+            let mut clojure = false;
             for (key, binding) in plan.exports {
                 let value = match binding {
-                    Binding::Function(internal, params) => {
+                    Binding::Private(..) => unreachable!("private binding in exports"),
+                    Binding::Function(internal, params, _) => {
                         let f = env.borrow().imports.functions[&internal].clone();
+                        if let Value::UserFunc {
+                            env: Some(owner), ..
+                        } = &f
+                        {
+                            clojure = owner.borrow().has_loaded_module("clojure");
+                        }
                         scope.borrow_mut().set(internal.clone(), f);
                         i.eval(wrapper(&key, &internal, &params), &mut scope)
                             .await?;
                         scope.borrow().get(&key).unwrap()
                     }
+                    Binding::Macro(v, parent) => {
+                        env.borrow_mut()
+                            .imports
+                            .macro_scopes
+                            .insert(key.clone(), parent);
+                        v
+                    }
                     Binding::Constant(v) => v,
                 };
                 public.insert(key, value);
             }
+            // The forwarding functions share the defining file's callback
+            // and state semantics. Keep the entry's require cache separate.
+            if clojure {
+                scope.borrow_mut().mark_loaded_module("core");
+                scope.borrow_mut().mark_loaded_module("clojure");
+            }
             let mut root = env.borrow_mut();
+            root.imports.registry_writers |= public.values().any(|f| {
+                matches!(f, Value::UserFunc { jit_code: Some(code), .. }
+                    if i.jit.stores_in_registry(*code))
+            });
             root.imports.aliases.insert(plan.alias);
             root.imports.published.extend(public.keys().cloned());
             root.values.extend(public);

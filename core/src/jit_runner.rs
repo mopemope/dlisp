@@ -37,6 +37,7 @@ struct Bridge<'a, 'j> {
     temporary: Option<&'a Value>,
     other_callable: bool,
     allow_local: bool,
+    registry: bool,
     originals: std::collections::HashMap<*mut DlispValue, &'a Value>,
     roots: *mut DlispValue,
 }
@@ -107,6 +108,9 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut Bridge<'a, '_>) -> Option<*m
             Some(map)
         }
         Value::UserFunc { jit_code, env, .. } => {
+            // A shared-cell assignment can already hold the lexical frame
+            // mutably. Without a compiler we cannot adapt this value anyway.
+            syntax.jit.as_ref()?;
             // Lexical adapters can only be recovered during the same call.
             // A persistent standalone key needs a registered root definition.
             if let Some(global) = syntax.global
@@ -119,7 +123,10 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut Bridge<'a, '_>) -> Option<*m
             // A second callable could store the temporary adapter in a
             // closure, atom or channel. Multiple references to the same
             // callback (e.g. a Map key and its lookup argument) are safe.
-            if syntax.global.is_none() && !env.as_ref()?.borrow().has_loaded_module("clojure") {
+            if !syntax.registry
+                && syntax.global.is_none()
+                && !env.as_ref()?.borrow().has_loaded_module("clojure")
+            {
                 if (!syntax.allow_local && env.as_ref()?.borrow().parent.is_some())
                     || syntax.other_callable
                     || syntax.temporary.is_some_and(|f| f != value)
@@ -136,8 +143,19 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut Bridge<'a, '_>) -> Option<*m
             {
                 return Some(*ptr);
             }
-            let Value::Compiled(f) = syntax.jit.as_deref_mut()?.callable(value)? else {
-                return None;
+            let interpreter = syntax.jit.as_deref_mut()?;
+            let f = if syntax.registry {
+                interpreter.registry_callback(value)?
+            } else {
+                let linked = if syntax.global.is_some() {
+                    interpreter.global_callable(value)?
+                } else {
+                    interpreter.callable(value)?
+                };
+                let Value::Compiled(f) = linked else {
+                    return None;
+                };
+                f
             };
             // A helper such as identity can forward the same function,
             // including as a collection key. Preserve its lexical identity.
@@ -148,7 +166,13 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut Bridge<'a, '_>) -> Option<*m
         }
         Value::Compiled(f) => {
             if let Some(guard) = &f.1
-                && !guard.valid(f, &syntax.jit.as_deref()?.jit)
+                && (!guard.valid(f, &syntax.jit.as_deref()?.jit)
+                    || (syntax.registry
+                        && !syntax
+                            .jit
+                            .as_deref()?
+                            .jit
+                            .stable_registry_callback(guard.owner)))
             {
                 return None;
             }
@@ -482,6 +506,7 @@ pub(crate) async fn invoke_closure(
     args: Vec<Value>,
     env: &std::cell::RefCell<crate::environment::Environment>,
     concurrent: bool,
+    registry: bool,
 ) -> Result<JitCall, String> {
     let count = args.len() as i64;
     let input = if args.is_empty() {
@@ -491,6 +516,7 @@ pub(crate) async fn invoke_closure(
     };
     let mut syntax = Bridge {
         jit,
+        registry,
         ..Default::default()
     };
     unsafe {
@@ -583,13 +609,14 @@ pub(crate) unsafe fn invoke_with_adapters(
     if fixed_arity > args.len() || fixed_arity > slots.len() - usize::from(has_rest) {
         return JitCall::NotExecuted;
     }
-    let scope = env.map(|e| e.borrow());
     let mut syntax = Bridge {
+        registry: jit
+            .as_ref()
+            .is_some_and(|i| i.jit.stores_in_registry(code_ptr as usize)),
         allow_local: jit
             .as_ref()
             .is_some_and(|i| i.jit.accepts_temporary_callbacks(code_ptr as usize)),
         jit,
-        env: scope.as_deref(),
         ..Default::default()
     };
     let rest_value;
@@ -621,6 +648,8 @@ pub(crate) unsafe fn invoke_with_adapters(
     if result == dlisp_runtime::errors::dlisp_throw_sentinel() {
         return JitCall::Threw;
     }
+    let scope = env.map(|e| e.borrow());
+    syntax.env = scope.as_deref();
     let value = unsafe { decode(result, &syntax) };
     std::hint::black_box(syntax.roots);
     value.map_or(JitCall::UnsupportedReturn, JitCall::Returned)
