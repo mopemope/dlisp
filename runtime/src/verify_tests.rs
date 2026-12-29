@@ -207,6 +207,44 @@ mod tests {
     }
 
     #[test]
+    fn mapped_pages_retain_callback_results_across_collection() {
+        unsafe extern "C" fn indexed(
+            _env: *mut DlispValue,
+            i: *mut DlispValue,
+            x: *mut DlispValue,
+        ) -> *mut DlispValue {
+            unsafe extern "C" {
+                fn GC_gcollect();
+            }
+            unsafe {
+                if (*i).payload.int_val % 1024 == 0 {
+                    GC_gcollect();
+                }
+                crate::dlisp_add(i, x)
+            }
+        }
+        crate::task::with_gc_registered(|| unsafe {
+            let xs = dlisp_make_vector(0);
+            for i in 0..=4096 {
+                dlisp_vector_push(xs, dlisp_make_int(100 + i));
+            }
+            let f = crate::dlisp_make_closure(std::ptr::null_mut(), indexed as *const _);
+            let mapped = crate::dlisp_map_indexed(f, xs);
+            assert_eq!(unbox_int(dlisp_vector_count(mapped)), 4097);
+            for i in 0..=4096 {
+                let idx = dlisp_make_int(i);
+                assert_eq!(unbox_int(dlisp_vector_get(xs, idx)), 100 + i);
+                assert_eq!(unbox_int(dlisp_vector_get(mapped, idx)), 100 + 2 * i);
+            }
+            let list = crate::dlisp_vector_to_list(xs);
+            let out = crate::dlisp_map_indexed(f, list);
+            assert_eq!((*out).type_, ValueType::List);
+            assert_eq!(unbox_int(crate::dlisp_car(out)), 100);
+            assert_eq!(unbox_int(crate::dlisp_last(out)), 8292);
+        });
+    }
+
+    #[test]
     fn test_higher_order_supports_vectors() {
         dlisp_gc_init();
 

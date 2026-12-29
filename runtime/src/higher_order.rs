@@ -144,8 +144,10 @@ unsafe fn map_items(
             };
         }
 
-        // A callback can trigger collection, so store each result in a GC-owned vector.
-        let mapped = dlisp_make_vector(elems.len());
+        // Only this builder owns the GC-scanned pages during callbacks.
+        // Publish once so filling the result never copies a shared path.
+        let len = elems.len();
+        let mut pages = crate::pages::PageBuilder::new();
         let mut ticks = NativeLoop::default();
         for (index, item) in elems.into_iter().enumerate() {
             native_try!(ticks.step());
@@ -157,8 +159,12 @@ unsafe fn map_items(
             if is_throw_sentinel(out) {
                 return out; // propagate the callback's throw
             }
-            dlisp_vector_push(mapped, out);
+            pages.set(index, out);
         }
+        let mapped = dlisp_make_vector(len);
+        let data = (*mapped).payload.vector_val;
+        (*data).data = pages.finish();
+        (*data).len = len;
         // The input collection owns the values copied into the temporary Rust Vec.
         std::hint::black_box(coll);
         std::hint::black_box(func);

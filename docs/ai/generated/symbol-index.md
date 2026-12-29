@@ -269,7 +269,7 @@ Registered into the default environment.
 
 - `dlisp_add` — runtime/src/arith.rs:93
 - `dlisp_append` — runtime/src/lists.rs:123
-- `dlisp_apply` — runtime/src/higher_order.rs:382
+- `dlisp_apply` — runtime/src/higher_order.rs:388
 - `dlisp_args` — runtime/src/sys.rs:194
 - `dlisp_atom_deref` — runtime/src/concurrency.rs:730
 - `dlisp_atom_new` — runtime/src/concurrency.rs:710
@@ -302,16 +302,16 @@ Registered into the default environment.
 - `dlisp_eq` — runtime/src/cmp.rs:217
 - `dlisp_error_p` — runtime/src/errors.rs:131
 - `dlisp_error_value` — runtime/src/errors.rs:143
-- `dlisp_every` — runtime/src/higher_order.rs:330
+- `dlisp_every` — runtime/src/higher_order.rs:336
 - `dlisp_exit` — runtime/src/sys.rs:233
 - `dlisp_file_exists` — runtime/src/io.rs:27
-- `dlisp_filter` — runtime/src/higher_order.rs:182
+- `dlisp_filter` — runtime/src/higher_order.rs:188
 - `dlisp_filter_csv` — runtime/src/records.rs:214
 - `dlisp_filter_json_lines` — runtime/src/records.rs:162
 - `dlisp_filter_tsv` — runtime/src/records.rs:258
-- `dlisp_find` — runtime/src/higher_order.rs:343
+- `dlisp_find` — runtime/src/higher_order.rs:349
 - `dlisp_flatten` — runtime/src/lists.rs:341
-- `dlisp_for_each` — runtime/src/higher_order.rs:356
+- `dlisp_for_each` — runtime/src/higher_order.rs:362
 - `dlisp_gc_init` — runtime/src/gc.rs:65
 - `dlisp_gc_malloc` — runtime/src/gc.rs:72
 - `dlisp_generate_csv` — runtime/src/records.rs:225
@@ -394,7 +394,7 @@ Registered into the default environment.
 - `dlisp_read_line` — runtime/src/io.rs:367
 - `dlisp_read_stdin` — runtime/src/io.rs:381
 - `dlisp_record_location` — runtime/src/errors.rs:52
-- `dlisp_reduce` — runtime/src/higher_order.rs:220
+- `dlisp_reduce` — runtime/src/higher_order.rs:226
 - `dlisp_reduce_csv` — runtime/src/records.rs:192
 - `dlisp_reduce_json_lines` — runtime/src/records.rs:140
 - `dlisp_reduce_tsv` — runtime/src/records.rs:236
@@ -409,8 +409,8 @@ Registered into the default environment.
 - `dlisp_setenv` — runtime/src/sys.rs:137
 - `dlisp_sh` — runtime/src/os.rs:99
 - `dlisp_sleep` — runtime/src/task.rs:141
-- `dlisp_some` — runtime/src/higher_order.rs:317
-- `dlisp_sort_by` — runtime/src/higher_order.rs:459
+- `dlisp_some` — runtime/src/higher_order.rs:323
+- `dlisp_sort_by` — runtime/src/higher_order.rs:465
 - `dlisp_spawn` — runtime/src/task.rs:120
 - `dlisp_str` — runtime/src/strings.rs:10
 - `dlisp_string_append` — runtime/src/strings.rs:70
