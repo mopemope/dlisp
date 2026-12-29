@@ -94,6 +94,7 @@ pub struct Environment {
     pub(crate) loading_files: Rc<RefCell<HashSet<String>>>,
     pub source_dirs: Vec<PathBuf>,
     pub(crate) compilation_sources: Option<Rc<RefCell<BTreeSet<PathBuf>>>>,
+    pub(crate) interpret_library_definitions: bool,
     // Only unresolved defun bindings may join a forward compilation batch.
     pub(crate) pending_jit: PendingJit,
     // Allocate a permanent JIT slot only if compiled code needs this variable.
@@ -114,6 +115,7 @@ impl Environment {
             loading_files: Default::default(),
             source_dirs: Vec::new(),
             compilation_sources: None,
+            interpret_library_definitions: false,
             pending_jit: PendingJit::default(),
             jit_variables: HashSet::new(),
             function_sources: HashMap::new(),
