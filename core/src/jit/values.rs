@@ -136,6 +136,7 @@ impl JIT {
             .or_insert_with(|| Slot(dlisp_runtime::gc::jit_global_slot()))
             .0;
         slot.store(root.ptr(), Ordering::Release);
+        env.pending_jit.slot_changed(name);
         env.globals.insert(
             name.to_owned(),
             Global {
