@@ -122,6 +122,19 @@ impl JIT {
             .map_err(|e| e.to_string())?;
         self.codegen.global_variables.insert(name.to_owned(), id);
         self.script_io_bindings.globals.insert(name.to_owned());
+        self.bind_slot(name, root, env);
+        env.pending_jit.slot_changed(name);
+        Ok(())
+    }
+
+    // A method can capture this slot without changing how subsequent
+    // functions lower the builtin or track its effects.
+    fn bind_slot(
+        &self,
+        name: &str,
+        root: Root,
+        env: &mut Environment,
+    ) -> &'static AtomicPtr<DlispValue> {
         let slot = self
             .globals
             .lock()
@@ -130,7 +143,6 @@ impl JIT {
             .or_insert_with(|| Slot(dlisp_runtime::gc::jit_global_slot()))
             .0;
         slot.store(root.ptr(), Ordering::Release);
-        env.pending_jit.slot_changed(name);
         env.globals.insert(
             name.to_owned(),
             Global {
@@ -139,7 +151,7 @@ impl JIT {
                 linked: None,
             },
         );
-        Ok(())
+        slot
     }
 
     pub(crate) fn fresh_name(&mut self) -> String {
@@ -214,6 +226,78 @@ impl Environment {
 }
 
 impl crate::interpreter::Interpreter {
+    fn prepare_method_helper(
+        &mut self,
+        name: &str,
+        value: &Value,
+        root: &std::rc::Rc<std::cell::RefCell<Environment>>,
+        depth: usize,
+    ) -> Option<()> {
+        if let Value::UserFunc {
+            args,
+            rest_param,
+            body,
+            jit_code: Some(code),
+            env: Some(scope),
+        } = value
+            && std::rc::Rc::ptr_eq(scope, root)
+            && root.borrow().linked_code(name).is_none()
+        {
+            if !self.jit.stable_registry_callback(*code)
+                && let Some(callees) = self.jit.script_io_bindings.method_callees(*code)
+            {
+                // Bound recursive definitions before publishing any cycle.
+                let depth = depth.checked_sub(1)?;
+                for callee in callees {
+                    let function = root.borrow().get(&callee)?;
+                    self.prepare_method_helper(&callee, &function, root, depth)?;
+                }
+                let (f, linked) =
+                    self.link_registry_helper(args, rest_param.as_ref(), body, root)?;
+                self.jit.publish(name, f, &mut root.borrow_mut()).ok()?;
+                root.borrow_mut().globals.get_mut(name)?.linked = Some(linked);
+            } else if !root.borrow().published(name) {
+                // Library functions usually have a direct entry only.
+                // Publish it once so defun can retarget it on redefinition.
+                if !self.jit.has_compiled_binding(name, *code)
+                    || !self.jit.can_enter(*code, CallContext::Adapter)
+                {
+                    return None;
+                }
+                let f = self.jit.wide_adapter(*code)?;
+                self.jit.publish(name, f.0, &mut root.borrow_mut()).ok()?;
+            }
+        }
+        Some(())
+    }
+
+    pub(super) fn method_operator(
+        &mut self,
+        name: &str,
+        value: &Value,
+        root: &std::rc::Rc<std::cell::RefCell<Environment>>,
+    ) -> Option<Value> {
+        self.prepare_method_helper(name, value, root, 16)?;
+        let mut env = root.borrow_mut();
+        // SAFETY: bind_slot uses a GC-traced JIT global. The wrapper loads
+        // it on each call, so a later defun can replace the original target.
+        unsafe {
+            let slot = if let Some(global) = env.globals.get(name) {
+                global.slot
+            } else if matches!(value, Value::NativeFunc(_)) {
+                let root = Root::new(crate::jit_runner::value_to_runtime(value)?);
+                self.jit.bind_slot(name, root, &mut env)
+            } else {
+                return None;
+            };
+            let op = dlisp_runtime::builtin_values::method::operator(slot, name == "swap!");
+            Some(Value::Compiled(crate::ast::CompiledClosure(
+                Root::new(op),
+                None,
+            )))
+        }
+    }
+
     pub(crate) fn prepare_globals(
         &mut self,
         definition: &[Value],

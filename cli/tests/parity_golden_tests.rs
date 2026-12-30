@@ -457,6 +457,14 @@ fn clojure_dispatch_and_lazy_completion_match_aot() {
         (print [(show 4 6) (show "hi" "!") (satisfies? Show nil)
                 (try (extend-type :integer Show (show [x] 0)) (catch err :bad))
                 (show 5)])
+        (defvar counter-state (atom 0))
+        (defmulti counter-method identity)
+        (defmethod counter-method :inc [k]
+          (reset! counter-state (inc (deref counter-state)))
+          (deref counter-state))
+        (defmethod counter-method :read [k] (deref counter-state))
+        (print [(counter-method :inc) (reset! counter-state 41)
+                (counter-method :inc) (counter-method :read)])
         (defmulti describe identity :default :unknown)
         (defmethod describe :animal [x] :animal)
         (defmethod describe :cat [x] :cat)
@@ -500,6 +508,7 @@ fn clojure_dispatch_and_lazy_completion_match_aot() {
         compiled.stdout,
         concat!(
             "[4 4 20]\n:unsupported\n[10 hi! false :bad 5]\n",
+            "[1 41 42 42]\n",
             "[:cat :unknown true :cycle]\n:ambiguous\n:cat\n",
             "[[:kitten :cat] :pet]\n[:unknown 3]\n:missing\n",
             "[0 2 2 1 [2 3] 2]\n[:failed :failed false]\n",

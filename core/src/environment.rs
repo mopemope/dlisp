@@ -86,6 +86,8 @@ impl PendingJit {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Environment {
     pub parent: Option<Rc<RefCell<Environment>>>,
+    // The evaluator reuses this frame across iterations.
+    iteration: bool,
     pub(crate) live: crate::jit::LiveBindings,
     pub(crate) globals: HashMap<String, crate::jit::Global>,
     pub values: HashMap<String, Value>,
@@ -107,6 +109,7 @@ impl Environment {
     pub fn new(parent: Option<Rc<RefCell<Environment>>>) -> Self {
         Environment {
             parent,
+            iteration: false,
             live: Default::default(),
             globals: HashMap::new(),
             values: HashMap::new(),
@@ -120,6 +123,22 @@ impl Environment {
             jit_variables: HashSet::new(),
             function_sources: HashMap::new(),
         }
+    }
+
+    pub(crate) fn iteration(parent: Rc<RefCell<Self>>) -> Self {
+        Self {
+            iteration: true,
+            ..Self::new(Some(parent))
+        }
+    }
+
+    pub(crate) fn is_iteration_binding(&self, name: &str) -> bool {
+        if self.values.contains_key(name) {
+            return self.iteration;
+        }
+        self.parent
+            .as_ref()
+            .is_some_and(|p| p.borrow().is_iteration_binding(name))
     }
 
     // Only the root accepts imports. Resolve the namespace there even when

@@ -1150,7 +1150,7 @@ fn clojure_callbacks_share_global_state_and_function_rebindings() {
         (require "clojure")
         (defvar n (atom 0))
         (defmulti action identity)
-        (defmethod action :go [x] (swap! n inc))
+        (defmethod action :go [x] (reset! n (inc (deref n))) (deref n))
         (defprotocol Show (display [x]))
         (extend-type :integer Show (display [x] (inc x)))
         (defvar xf (map inc))

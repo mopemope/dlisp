@@ -107,6 +107,11 @@ pub extern "C" fn dlisp_thrown_pending() -> i64 {
     i64::from(THROWN_PENDING.with(Cell::get))
 }
 
+/// Inspect the payload without discarding the original throw location.
+pub(crate) fn pending_value() -> *mut DlispValue {
+    THROWN.with(Cell::get)
+}
+
 /// Fetches and clears the pending thrown value (null if none pending).
 #[unsafe(no_mangle)]
 pub extern "C" fn dlisp_take_thrown() -> *mut DlispValue {

@@ -50,7 +50,7 @@ impl SpecialForm for LoopForm {
         let args = args.to_vec();
         Box::pin(async move {
             let bindings = loop_bindings(&args).map_err(EvalFailure::message)?;
-            let mut loop_env = Environment::new(Some(env.clone()));
+            let mut loop_env = Environment::iteration(env.clone());
             for &(name, init) in &bindings {
                 let val = interp.eval(init.clone(), env).await?;
                 loop_env.set(name.clone(), val);

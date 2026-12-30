@@ -153,7 +153,7 @@ channel は FIFO で、容量を省略すると無制限。満杯のとき send 
 - 遅延列の生成と参照には `lazy-seq`, `lazy-cons`, `lazy-seq?`, `realized?`, `iterate`, `repeat`, `repeatedly`, `lazy-map`, `lazy-filter`, `seq`, `next`, `doall` を使う。`first`, `rest`, `cons`, `map`, `filter`, `take`, `drop`, `reduce` も遅延列を受け付ける。
 - `(map f)`, `(filter pred)`, `(take n)`, `(drop n)` はトランスデューサーを返す。`mapping`, `filtering`, `taking`, `dropping` も同じ変換を作る。`transduce`, `sequence`, `into` で適用し、`completing`, `reduced`, `reduced?`, `ensure-reduced`, `unreduced` で完了処理と途中終了を扱う。
 - `defprotocol`, `extend-type`, `extend-protocol` で型ごとの実装を登録し、`satisfies?`, `protocol-type` で確認する。
-- `defmulti`, `defmethod` で値ごとの処理を定義し、`methods`, `get-method`, `remove-method` で調査・削除する。`derive`, `underive`, `isa?`, `prefer-method` は親子関係と優先順位を扱う。
+- `defmulti`, `defmethod` で値ごとの処理を定義し、`methods`, `get-method`, `remove-method` で調査・削除する。JIT での `deref` の利用範囲は [マルチメソッド](spec.md#マルチメソッド) を参照。`derive`, `underive`, `isa?`, `prefer-method` は親子関係と優先順位を扱う。
 
 `(require "cluster")` で [ノード間 RPC と運用監視](spec.md#ノード間-rpc-と運用監視) を読み込む。
 

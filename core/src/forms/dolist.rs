@@ -44,7 +44,7 @@ pub async fn dolist_form(
     };
 
     let body = &args[1..];
-    let mut loop_env = Rc::new(RefCell::new(Environment::new(Some(env.clone()))));
+    let mut loop_env = Rc::new(RefCell::new(Environment::iteration(env.clone())));
 
     let mut ticks = 0;
     for elem in elements {
