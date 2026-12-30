@@ -21,7 +21,6 @@ pub(crate) fn is_codegen_special_form(name: &str) -> bool {
             | "let*"
             | "lambda"
             | "quote"
-            | "setq"
             | "defvar"
             | "progn"
             | "do"
@@ -124,17 +123,6 @@ pub(crate) fn analyzed_args<'a>(op: &str, args: &'a [Value]) -> &'a [Value] {
         {
             &[]
         }
-        "setq" => {
-            let (pairs, tail) = args.as_chunks::<2>();
-            if !tail.is_empty() {
-                return &[];
-            }
-            let valid = pairs
-                .iter()
-                .take_while(|[name, _]| matches!(name, Value::Symbol(_)))
-                .count();
-            &args[..2 * valid]
-        }
         "cond" => {
             let valid = args
                 .iter()
@@ -233,11 +221,9 @@ fn find_uncompiled_call<'a>(
                         op.as_str(),
                         "defvar" | "defun" | "recur" | "lambda" | "spawn"
                     ) || matches!(gate.env.get(op), Some(Value::Macro { .. }))
-                        || gate.env.with_imports(|imports| {
-                            imports
-                                .validate(op, &items[1..], |name| locals.iter().any(|n| n == name))
-                                .is_err()
-                        })
+                        || gate
+                            .env
+                            .with_imports(|imports| imports.validate(op, &items[1..]).is_err())
                     {
                         return Some(GateFailure::Unsupported(op));
                     }
@@ -942,12 +928,10 @@ mod tests {
     use crate::{interpreter::default_env, parser::parse};
 
     #[tokio::test]
-    async fn retry_follows_implicit_publication_and_reactivated_slots() {
+    async fn retry_follows_global_publication() {
         for source in [
-            "(defun f () n) (defvar n (lambda () (eval '(+ 2 3))))
-             (setq n 42) (defun use-n () n)",
-            "(defun init () n) (defvar n 1) (setq n (lambda () (undef)))
-             (defun f () n) (setq n 42) (defun unrelated () 1)",
+            "(defun f () n) (defvar n 42) (defun use-n () n)",
+            "(defun init () n) (defvar n 42) (defun f () n) (defun unrelated () 1)",
         ] {
             let mut env = default_env();
             let mut interpreter = Interpreter::new();
@@ -1198,16 +1182,16 @@ mod tests {
              (defun returned-closure () (choose 17 (lambda () 7)))
              (defun callback-number () (let ((f (lambda () 43))) (f)))
              (defun branch-return ()
-               (let ((v nil)) (if true (setq v (lambda () 7)) nil) v))
+               (let ((v (if true (lambda () 7) nil))) v))
              (defun captured-return ()
-               (let* ((x nil) (read-x (lambda () x))) (setq x (lambda () 7)) (read-x)))
+               (let* ((x (lambda () 7)) (read-x (lambda () x))) (read-x)))
              (defun branch-number ()
-               (let ((v 0)) (if true (setq v 53) (setq v 59)) v))
+               (let ((v (if true 53 59))) v))
              (defun captured-number ()
-               (let* ((x nil) (ignored (setq x 61)) (read-x (lambda () x))) (read-x)))
+               (let* ((x 61) (read-x (lambda () x))) (read-x)))
              (defun shadowed-number ()
                (let* ((x 67) (read-x (lambda () x)))
-                 (let ((x nil)) (if true (setq x (lambda () 7)) nil) (read-x))))
+                 (let ((x (lambda () 7))) (read-x))))
              (defun condition-number () (cond ((lambda () 7) 37)))
              (defun loop-number ()
                (loop [value 0 ignored nil n 0]
@@ -1258,8 +1242,8 @@ mod tests {
         interpreter
             .eval(
                 parse(
-                    "(defun updated-number ()
-                          (let* ((x nil) (read-x (lambda () x))) (setq x 73) (read-x)))",
+                    "(defun shadowed-capture ()
+                          (let* ((x 73) (read-x (lambda () x)) (x 0)) (read-x)))",
                 )
                 .unwrap()
                 .remove(0),
@@ -1270,9 +1254,9 @@ mod tests {
         let Some(Value::UserFunc {
             jit_code: Some(code),
             ..
-        }) = env.borrow().get("updated-number")
+        }) = env.borrow().get("shadowed-capture")
         else {
-            panic!("updated-number must compile");
+            panic!("shadowed-capture must compile");
         };
         assert!(!interpreter.jit.returns_closure(code));
     }

@@ -29,7 +29,7 @@ Currently represented compiled builtins include:
 - JSON: `json-parse`, `json-stringify`
 
 Compiled special forms include:
-- Binding/functions: `let`, `let*`, `setq`, `defvar`, `lambda`
+- Binding/functions: `let`, `let*`, `local-cell`, `defvar`, `lambda`
 - Control: `if`, `progn`, `do`, `when`, `unless`, `and`, `or`, `cond`,
   `while`, `dotimes`, `dolist`, `loop` / `recur`. Evaluate all recur operands
   before rebinding. The back edge ends the block, so enclosing expressions
@@ -78,7 +78,7 @@ check dispatch after registration changes via `core/src/jit/values.rs` and
 `cli/tests/explain_jit_tests.rs`. Top-level declarations still bind evaluator
 names. The hierarchy and method registry use shared, GC-traced slots.
 
-For standalone scripts, test shared `defvar` slots before and after `setq`,
+For standalone scripts, test shared `defvar` slots across function redefinitions,
 including declarations that unblock pending functions. Only unresolved
 `defun` bindings enter the retry batch. Calls beyond eight ABI slots use
 the generated closure adapter. Check both empty and nonempty `&rest`.
@@ -318,11 +318,10 @@ interpreter. Fixed false positives, pinned by
 
 Compiled lambdas scan `let*` initializers with the preceding bindings in scope
 and `let` initializers in the enclosing scope. This keeps the Map `match`
-expansion's temporary bindings local to the lambda. Captured `let` and `let*`
-bindings targeted by `setq` share a GC-managed slot with the defining scope and
-other closures. Slot reads and writes are atomic when compiled code runs on
-worker threads. `lambda_binding_parity_tests` covers these cases in the core
-and CLI crates.
+expansion's temporary bindings local to the lambda. Closures capture immutable
+bindings by value. Only captured loop variables need a shared iteration slot.
+Check shared state through explicit `atom` or `local-cell` values, including
+the evaluator boundary for cells that retain callbacks.
 
 ## Builtin name shadowing
 AOT registers forward signatures for names in `TRACKED_COMPILED_BUILTINS`.

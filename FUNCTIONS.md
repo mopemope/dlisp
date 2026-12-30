@@ -12,7 +12,7 @@
 ## Special forms
 
 定義と束縛:
-- `defun`, `defvar`, `setq`, `lambda`, `let`, `let*`
+- `defun`, `defvar`, `lambda`, `let`, `let*`
 - 初期化式のスコープ、リストの分割束縛と &rest の扱いは [束縛の仕様](spec.md#let--let) を参照。
 
 制御:
@@ -41,8 +41,8 @@
 
 補足:
 - `defmacro` は registry ではなく evaluator 側で特別扱いされる
-- `defun` は標準ライブラリを読み込まずに、9 個以上の引数、トップレベルの `defvar` の参照・更新、クロージャーの受け渡しを JIT で扱える。トップレベルの関数を Map のキーとして保存でき、再束縛後も関数引数やコレクションから選択する呼び出し先を検証できれば JIT を使う。
-- `lambda` で共有するローカル変数の `setq` による更新は、JIT と評価器のどちらからも参照できる。
+- `defun` は標準ライブラリを読み込まずに、9 個以上の引数、トップレベルの `defvar` の参照、クロージャーの受け渡しを JIT で扱える。トップレベルの関数を Map のキーとして保存でき、再束縛後も関数引数やコレクションから選択する呼び出し先を検証できれば JIT を使う。
+- 束縛には再代入できない。共有する状態の扱いは [束縛と状態の更新](spec.md#束縛と状態の更新) を参照。
 - `defun` の JIT は、ヘルパーの引数を経由して変換できない関数値を返すと判定した呼び出しを本体の実行前に interpreter へ切り替える。詳細は spec.md の `defun` の節。
 
 ## Builtins
@@ -197,7 +197,7 @@ channel は FIFO で、容量を省略すると無制限。満杯のとき send 
 `core` module:
 - `with-task` は本体を抜ける際に子をキャンセルして終了を待つ。`sleep-until`, `after-ms`, `every-ms` は期限待ち、遅延実行、定期実行に使う
 - `union`, `intersection`, `difference` は集合の和・積・差を返す
-- `swap!` は Atom を関数で更新する。`dosync` は複数の Ref の更新をまとめて確定する。低水準の `transact!` とあわせて [並行実行](spec.md#並行実行) を参照
+- `swap!` は Atom を関数で更新する。`dosync` は複数の Ref の更新をまとめて確定する。`(name ref)` で読み取り、`(name ref cell)` で更新用のセルも束縛する。低水準の `transact!` とあわせて [並行実行](spec.md#並行実行) を参照
 - `inc`, `dec`, `identity`, `constantly`, `second`, `third`
 - `comp`, `partial`, `complement`, `juxt`, `fnil` は関数の合成、部分適用、判定の反転、複数の結果の収集、欠損引数の補完に使う
 - `for` は内包表記で Vector を作る。`doseq` は同じ束縛と条件で副作用を順に実行する。[注文集計の例](example-lisp/order_totals.lisp)を参照

@@ -422,10 +422,10 @@ fn collection_nth_uncaught_errors_exit_one() {
 }
 
 #[test]
-fn dotimes_counts_and_assignments_match_across_execution_modes() {
+fn dotimes_counts_and_shadowing_match_across_execution_modes() {
     run_case_in_modes(
         r#"(print (dotimes (i (progn (print "once") 3))
-                    (print i) (setq i 10) (print i)))
+                    (print i) (let ((i 10)) (print i))))
            (print (dotimes (i 0) (print "never")))
            (try (dotimes (i -1) (print "never")) (catch e (print (error-value e))))
            (dolist (bad [1.5 nil "abc" false])
@@ -444,20 +444,26 @@ fn dotimes_counts_and_assignments_match_across_execution_modes() {
 }
 
 #[test]
-fn captured_loop_variables_follow_writes_and_iteration() {
+fn captured_loop_variables_follow_cell_updates_and_iteration() {
     run_case_in_modes(
-        r#"(dotimes (i 2)
-             (let ((read-i (lambda () i))) (setq i 5) (print (read-i))))
-           (dolist (i [1 2])
-             (let ((write-i (lambda () (setq i 6)))) (write-i) (print i)))
-           (let ((saved nil))
-             (loop [i 0]
-               (if (= i 0)
-                   (progn (setq saved (lambda () i)) (recur 1))
-                   (print (saved)))))
-           (let ((saved nil))
-             (dotimes (i 2)
-               (if (= i 0) (setq saved (lambda () i)) (print (saved)))))"#,
+        r#"(try
+             (do
+               (dotimes (i 2)
+                 (let* ((state (atom i)) (read-i (lambda () (deref state))))
+                   (reset! state 5) (print (read-i))))
+               (dolist (i [1 2])
+                 (let* ((state (atom i)) (write-i (lambda () (reset! state 6))))
+                   (write-i) (print (deref state))))
+               (let ((saved (local-cell nil)))
+                 (loop [i 0]
+                   (if (= i 0)
+                       (progn (saved (lambda () i)) (recur 1))
+                       (print ((saved))))))
+               (let ((saved (local-cell nil)))
+                 (dotimes (i 2)
+                   (if (= i 0) (saved (lambda () i)) (print ((saved))))))
+               nil)
+             (catch e (print :unexpected)))"#,
         "5\n5\n6\n6\n1\n1\n",
         0,
         &["interpreter", "checked-jit", "aot", "aot-release"],
@@ -1417,12 +1423,12 @@ fn closures_see_global_updates_without_losing_shadowed_locals() {
         let source = dir.path().join("globals.lisp");
         fs::write(
             &source,
-            r#"(defvar v 3)
-               (let ((readv (lambda () v)) (writev (lambda (x) (setq v x))))
-                 (setq v 9)
+            r#"(defvar v (atom 3))
+               (let ((readv (lambda () (deref v))) (writev (lambda (x) (reset! v x))))
+                 (reset! v 9)
                  (print (readv))
                  (writev 11)
-                 (print v)
+                 (print (deref v))
                  (let* ((v 42)
                         (make (lambda () (lambda () v)))
                         (reader (make)))
@@ -1507,12 +1513,12 @@ fn map_closure_keys_follow_body_and_environment_identity() {
 fn map_lookup_compares_shared_key_subtrees_once() {
     // Compiled vectors can share children. The interpreter clones them.
     run_case_in_modes(
-        r#"(let ((a 1) (b 1) (c 2))
-             (dotimes (i 30)
-               (setq a (vector a a) b (vector b b) c (vector c c)))
-             (let ((m (hash-map a 7)))
-               (print (get m b :absent))
-               (print (get m c :absent))))"#,
+        r#"(loop [i 0 a 1 b 1 c 2]
+             (if (< i 30)
+               (recur (+ i 1) (vector a a) (vector b b) (vector c c))
+               (let ((m (hash-map a 7)))
+                 (print (get m b :absent))
+                 (print (get m c :absent)))))"#,
         "7\n:absent\n",
         0,
         &["jit", "aot", "aot-release"],
@@ -3546,7 +3552,7 @@ fn collection_builtin_values_survive_global_rebinding() {
     let body = r#"(defvar original +)
                   (defvar + (progn (print :never) (lambda (a b) 99)))
                   (print (reduce + 2 [3]))
-                  (setq + *)
+                  (defun + (x y) (* x y))
                   (print [(original 2 3) (+ 2 3) (reduce + 2 [3])])"#;
     for mode in ["jit", "aot", "aot-release"] {
         let dir = TempDir::new().unwrap();
@@ -4635,19 +4641,20 @@ fn persistent_data_and_transactions_across_execution_modes() {
                   (= (difference s #{1}) #{2}) (count s)])
           (print [(conj v 3) v (cons 0 xs) xs])
           (print (swap! counter + 2))
-          (print (dosync ((x a) (y b))
-                    (setq x (update x :qty - 3))
-                    (setq y (+ y 3))
-                    [(get x :qty) y]))
-          (print (try (dosync ((x a) (y b))
-                        (setq x nil) (setq y 0) (throw :cancel))
+          (print (dosync ((x a set-x) (y b set-y))
+                    (set-x (update x :qty - 3))
+                    (set-y (+ y 3))
+                    [(get x :qty) y (get (set-x) :qty) (set-y)]))
+          (print (try (dosync ((x a set-x) (y b set-y))
+                        (set-x nil) (set-y 0) (throw :cancel))
                       (catch e (error-value e))))
           (print [(get (deref a) :qty) (deref b) (deref counter)])
           (print (try (dosync ((outer b))
-                         (dosync ((inner b)) (setq inner 99))
+                         (dosync ((inner b write-inner)) (write-inner 99))
                          (throw :invalid))
                       (catch e (error-value e))))
-          (print (dosync ((vector b)) (setq vector (+ vector 1)) vector)))"#;
+          (print (dosync ((x b do)) x))
+          (print (dosync ((vector b write)) (write (+ vector 1)) (write))))"#;
     for mode in ["interpreter", "checked-jit", "aot", "aot-release"] {
         let dir = TempDir::new().unwrap();
         let source = dir.path().join("stm.lisp");
@@ -4673,7 +4680,7 @@ fn persistent_data_and_transactions_across_execution_modes() {
         }
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
-            "[true true true 2]\n[[1 2 3] [1 2] (0 1 2) (1 2)]\n2\n[7 8]\n:cancel\n[7 8 2]\nnested transactions are not supported\n9\n",
+            "[true true true 2]\n[[1 2 3] [1 2] (0 1 2) (1 2)]\n2\n[10 5 7 8]\n:cancel\n[7 8 2]\nnested transactions are not supported\n8\n9\n",
             "{mode}"
         );
     }
@@ -4720,9 +4727,9 @@ fn reverse_order_transfers_and_atomic_increments_survive_contention() {
     let program = r#"(require "core")
 (defun worker (a b counter done)
   (dotimes (i 100)
-    (dosync ((x a) (y b))
-      (setq x (- x 1))
-      (setq y (+ y 1)))
+    (dosync ((x a set-x) (y b set-y))
+      (set-x (- x 1))
+      (set-y (+ y 1)))
     (swap! counter inc))
   (send done true))
 (defun main ()
@@ -4792,10 +4799,10 @@ fn dotimes_preserves_wide_counts_and_private_counter() {
                   (let ((read-index (lambda () i)))
                     (print (read-index))
                     (if (= i 2) (throw "done"))
-                    (setq i "changed")
+                    (let ((i "changed")) (print i))
                     (print (read-index))))
                 (catch err (print (error-value err))))"#,
-        "0\nchanged\n1\nchanged\n2\ndone\n",
+        "0\nchanged\n0\n1\nchanged\n1\n2\ndone\n",
         0,
         &["interpreter", "checked-jit", "aot", "aot-release"],
     );

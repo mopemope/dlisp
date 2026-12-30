@@ -49,12 +49,6 @@ impl Global {
         self.original = None;
         self.slot.store(std::ptr::null_mut(), Ordering::Release);
     }
-
-    pub(crate) fn store(&mut self, value: Root) {
-        self.linked = None;
-        self.slot.store(value.ptr(), Ordering::Release);
-        self.original = Some(value);
-    }
 }
 
 pub(super) type Slots = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Slot>>>;
@@ -274,7 +268,7 @@ impl crate::interpreter::Interpreter {
                 continue;
             }
             // A method can call this code long after the bridge has gone.
-            // Use the same traced slots as setq and defun, including for
+            // Use the same traced slots as defun, including for
             // builtins, rather than embedding today's target in a lambda.
             if registry
                 && let Some(
@@ -329,7 +323,6 @@ impl crate::interpreter::Interpreter {
         let used = super::script_io::dependencies(args, rest, body);
         if body.is_empty()
             || used.may_save_callback
-            || used.writes_free_variable
             || used.stores_in_registry
             || used.streams_records
         {
@@ -379,8 +372,6 @@ impl crate::interpreter::Interpreter {
         Some(unsafe { Root::new(ptr) })
     }
 
-    // A later setq (including a function inside a collection) must obey
-    // the same linking rules as the first publication of a global alias.
     pub(crate) fn global_callable(&mut self, value: &Value) -> Option<Value> {
         if let Value::UserFunc {
             args,
@@ -471,7 +462,6 @@ impl crate::interpreter::Interpreter {
                 let uses = super::script_io::dependencies(args, rest_param.as_ref(), body);
                 if !crate::forms::defun::can_compile_adapter(&self.jit, &scope, &lambda(), false)
                     || uses.may_save_callback
-                    || uses.writes_free_variable
                     || uses.names.iter().any(|n| {
                         standalone
                             && !matches!(scope.get(n), Some(Value::NativeFunc(_)))
@@ -532,7 +522,7 @@ impl crate::interpreter::Interpreter {
         };
         let body = std::slice::from_ref(&expr);
         // Never snapshot a lexical variable. The evaluator owns those
-        // bindings and a compiled copy could lose a subsequent setq.
+        // bindings and a compiled copy could miss an iteration update.
         for name in crate::codegen::forms::binding_uses::free_variables(body, &[]) {
             if scope.has_local_binding(&name)
                 || (standalone

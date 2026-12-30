@@ -53,23 +53,23 @@
 
 ;; Map entries are matched recursively. A failed guard releases its bindings.
 (defun map-pattern-probe ()
-  (let ((x 42) (subjects 0) (guards 0) (bodies 0))
+  (let ((x 42) (subjects (atom 0)) (guards (atom 0)) (bodies (atom 0)))
     (let ((result
-           (match (progn (setq subjects (+ subjects 1)) {:v 1 :extra 2})
+           (match (progn (swap! subjects inc) {:v 1 :extra 2})
              ({:v 2} :bad-literal)
              ({:missing nil} :bad-missing)
-             (({:v x} :when (progn (setq guards (+ guards 1)) false))
-              (setq bodies (+ bodies 1))
+             (({:v x} :when (progn (swap! guards inc) false))
+              (swap! bodies inc)
               :bad-guard)
-             (_ (setq bodies (+ bodies 1)) x))))
-      [result subjects guards bodies
+             (_ (swap! bodies inc) x))))
+      [result (deref subjects) (deref guards) (deref bodies)
        (match {:v nil} ({:v nil} :present))
        (match {:v :dlisp-match-missing} ({:v :dlisp-match-missing} :present))
        (match {:v {:items [1 2]}} ({:v {:items [1 3]}} :bad-nested)
                                  ({:v {:items [1 y]}} y))
        (match {:v 1} ({:v 2} :bad-literal))
        (match {:v 1}
-         (({:v x} :when (progn (setq x (+ x 1)) true)) x))
+         (({:v x} :when (= x 1)) (+ x 1)))
        (match {:v 1} (({:v x} :when true) nil) (_ :bad-nil))
        (try (match {:v 1}
               (({:v x} :when (throw x)) :bad-guard)
@@ -81,30 +81,30 @@
            (_ n)))])))
 
 (defun map-pattern-key-probe ()
-  [(let ((n 0))
+  [(let ((n (atom 0)))
      [(match {:a 1}
-        ({(progn (setq n (+ n 1)) (if (= n 1) :a :b)) nil} :bad)
+        ({(if (= (swap! n inc) 1) :a :b) nil} :bad)
         (_ :ok))
-      n])
-   (let ((n 0))
+      (deref n)])
+   (let ((n (atom 0)))
      [(match {:a {:v [1 7]} :b {:v [1 99]}}
-        ({(progn (setq n (+ n 1)) (if (= n 1) :a :b)) {:v [1 x]}} x))
-      n])
-   (let ((n 0))
-     [(match 1 ({(progn (setq n (+ n 1)) :a) _} :bad) (_ :ok))
+        ({(if (= (swap! n inc) 1) :a :b) {:v [1 x]}} x))
+      (deref n)])
+   (let ((n (atom 0)))
+     [(match 1 ({(progn (swap! n inc) :a) _} :bad) (_ :ok))
       (match {:a 1}
-        ({:missing {(progn (setq n (+ n 1)) :a) _}} :bad)
+        ({:missing {(progn (swap! n inc) :a) _}} :bad)
         (_ :ok))
       (match [0 {:a 1}]
-        ([1 {(progn (setq n (+ n 1)) :a) _}] :bad)
+        ([1 {(progn (swap! n inc) :a) _}] :bad)
         (_ :ok))
-      n])
-   (let ((order 0))
+      (deref n)])
+   (let ((order (atom 0)))
      [(match [{:a 1} {:b 2}]
-        ([{(progn (setq order (+ (* order 10) 1)) :a) a}
-          {(progn (setq order (+ (* order 10) 2)) :b) b}]
+        ([{(progn (reset! order (+ (* (deref order) 10) 1)) :a) a}
+          {(progn (reset! order (+ (* (deref order) 10) 2)) :b) b}]
          (+ a b)))
-      order])
+      (deref order)])
    (try (match {:a 1}
           ({(throw :key-error) _} :bad)
           (_ :bad))

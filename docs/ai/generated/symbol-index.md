@@ -9,58 +9,57 @@ Lookup table for AI agents: jump straight to the definition instead of grepping.
 
 Registered in the evaluator registry.
 
-- `and` — core/src/forms/registry.rs:662
-- `apply` — core/src/forms/registry.rs:701
-- `cond` — core/src/forms/registry.rs:661
+- `and` — core/src/forms/registry.rs:648
+- `apply` — core/src/forms/registry.rs:687
+- `cond` — core/src/forms/registry.rs:647
 - `defmacro` — core/src/interpreter.rs:344
-- `defun` — core/src/forms/registry.rs:650
-- `defvar` — core/src/forms/registry.rs:656
-- `do` — core/src/forms/registry.rs:660
-- `dolist` — core/src/forms/registry.rs:709
-- `dotimes` — core/src/forms/registry.rs:708
-- `eval` — core/src/forms/registry.rs:700
-- `every` — core/src/forms/registry.rs:692
-- `export` — core/src/forms/registry.rs:714
-- `filter` — core/src/forms/registry.rs:665
-- `filter-csv` — core/src/forms/registry.rs:685
-- `filter-tsv` — core/src/forms/registry.rs:689
-- `find` — core/src/forms/registry.rs:693
-- `for-each` — core/src/forms/registry.rs:694
-- `generate-csv` — core/src/forms/registry.rs:686
-- `generate-tsv` — core/src/forms/registry.rs:690
-- `if` — core/src/forms/registry.rs:651
-- `import` — core/src/forms/registry.rs:713
-- `lambda` — core/src/forms/registry.rs:655
-- `let` — core/src/forms/registry.rs:652
-- `let*` — core/src/forms/registry.rs:653
-- `load` — core/src/forms/registry.rs:711
-- `loop` — core/src/forms/registry.rs:704
-- `macroexpand` — core/src/forms/registry.rs:710
-- `map` — core/src/forms/registry.rs:664
-- `map-csv` — core/src/forms/registry.rs:684
-- `map-indexed` — core/src/forms/registry.rs:695
-- `map-keys` — core/src/forms/registry.rs:698
-- `map-tsv` — core/src/forms/registry.rs:688
-- `map-vals` — core/src/forms/registry.rs:699
-- `or` — core/src/forms/registry.rs:663
-- `progn` — core/src/forms/registry.rs:659
-- `quote` — core/src/forms/registry.rs:657
-- `recur` — core/src/forms/registry.rs:705
-- `reduce` — core/src/forms/registry.rs:666
-- `reduce-csv` — core/src/forms/registry.rs:683
-- `reduce-tsv` — core/src/forms/registry.rs:687
-- `require` — core/src/forms/registry.rs:712
-- `setq` — core/src/forms/registry.rs:658
-- `some` — core/src/forms/registry.rs:691
-- `sort-by` — core/src/forms/registry.rs:696
-- `spawn` — core/src/forms/registry.rs:654
-- `throw` — core/src/forms/registry.rs:716
-- `try` — core/src/forms/registry.rs:715
-- `txn-apply` — core/src/forms/registry.rs:702
-- `unless` — core/src/forms/registry.rs:707
-- `update` — core/src/forms/registry.rs:697
-- `when` — core/src/forms/registry.rs:706
-- `while` — core/src/forms/registry.rs:703
+- `defun` — core/src/forms/registry.rs:637
+- `defvar` — core/src/forms/registry.rs:643
+- `do` — core/src/forms/registry.rs:646
+- `dolist` — core/src/forms/registry.rs:695
+- `dotimes` — core/src/forms/registry.rs:694
+- `eval` — core/src/forms/registry.rs:686
+- `every` — core/src/forms/registry.rs:678
+- `export` — core/src/forms/registry.rs:700
+- `filter` — core/src/forms/registry.rs:651
+- `filter-csv` — core/src/forms/registry.rs:671
+- `filter-tsv` — core/src/forms/registry.rs:675
+- `find` — core/src/forms/registry.rs:679
+- `for-each` — core/src/forms/registry.rs:680
+- `generate-csv` — core/src/forms/registry.rs:672
+- `generate-tsv` — core/src/forms/registry.rs:676
+- `if` — core/src/forms/registry.rs:638
+- `import` — core/src/forms/registry.rs:699
+- `lambda` — core/src/forms/registry.rs:642
+- `let` — core/src/forms/registry.rs:639
+- `let*` — core/src/forms/registry.rs:640
+- `load` — core/src/forms/registry.rs:697
+- `loop` — core/src/forms/registry.rs:690
+- `macroexpand` — core/src/forms/registry.rs:696
+- `map` — core/src/forms/registry.rs:650
+- `map-csv` — core/src/forms/registry.rs:670
+- `map-indexed` — core/src/forms/registry.rs:681
+- `map-keys` — core/src/forms/registry.rs:684
+- `map-tsv` — core/src/forms/registry.rs:674
+- `map-vals` — core/src/forms/registry.rs:685
+- `or` — core/src/forms/registry.rs:649
+- `progn` — core/src/forms/registry.rs:645
+- `quote` — core/src/forms/registry.rs:644
+- `recur` — core/src/forms/registry.rs:691
+- `reduce` — core/src/forms/registry.rs:652
+- `reduce-csv` — core/src/forms/registry.rs:669
+- `reduce-tsv` — core/src/forms/registry.rs:673
+- `require` — core/src/forms/registry.rs:698
+- `some` — core/src/forms/registry.rs:677
+- `sort-by` — core/src/forms/registry.rs:682
+- `spawn` — core/src/forms/registry.rs:641
+- `throw` — core/src/forms/registry.rs:702
+- `try` — core/src/forms/registry.rs:701
+- `txn-apply` — core/src/forms/registry.rs:688
+- `unless` — core/src/forms/registry.rs:693
+- `update` — core/src/forms/registry.rs:683
+- `when` — core/src/forms/registry.rs:692
+- `while` — core/src/forms/registry.rs:689
 
 ## Builtins
 
@@ -474,20 +473,20 @@ Lisp-level definitions loaded by `(require "core")` or `(require "clojure")`.
 
 - `->` — stdlib/src/core.lisp:47 (defmacro)
 - `->>` — stdlib/src/core.lisp:53 (defmacro)
-- `after-ms` — stdlib/src/core.lisp:630 (defun)
+- `after-ms` — stdlib/src/core.lisp:638 (defun)
 - `ancestors-in` — stdlib/src/clojure.lisp:422 (defun)
 - `as->` — stdlib/src/core.lisp:59 (defmacro)
 - `assoc-in` — stdlib/src/core.lisp:380 (defun)
 - `assoc-in-at` — stdlib/src/core.lisp:373 (defun)
-- `call-with-task` — stdlib/src/core.lisp:646 (defun)
+- `call-with-task` — stdlib/src/core.lisp:654 (defun)
 - `callable?` — stdlib/src/clojure.lisp:13 (defun)
 - `check-seq-count` — stdlib/src/clojure.lisp:94 (defun)
 - `clojure-op` — stdlib/src/clojure.lisp:8 (defmacro)
-- `comp` — stdlib/src/core.lisp:663 (defun)
-- `complement` — stdlib/src/core.lisp:678 (defun)
+- `comp` — stdlib/src/core.lisp:671 (defun)
+- `complement` — stdlib/src/core.lisp:686 (defun)
 - `completing` — stdlib/src/clojure.lisp:158 (defun)
-- `cond->` — stdlib/src/core.lisp:711 (defmacro)
-- `cond->>` — stdlib/src/core.lisp:714 (defmacro)
+- `cond->` — stdlib/src/core.lisp:719 (defmacro)
+- `cond->>` — stdlib/src/core.lisp:722 (defmacro)
 - `cons` — stdlib/src/clojure.lisp:86 (defun)
 - `constantly` — stdlib/src/core.lisp:10 (defun)
 - `count-while` — stdlib/src/core.lisp:190 (defun)
@@ -501,18 +500,18 @@ Lisp-level definitions loaded by `(require "core")` or `(require "clojure")`.
 - `distinct` — stdlib/src/core.lisp:304 (defun)
 - `distinct-by` — stdlib/src/core.lisp:277 (defun)
 - `doall` — stdlib/src/clojure.lisp:215 (defun)
-- `doseq` — stdlib/src/core.lisp:775 (defmacro)
+- `doseq` — stdlib/src/core.lisp:783 (defmacro)
 - `dosync` — stdlib/src/core.lisp:610 (defmacro)
-- `doto` — stdlib/src/core.lisp:717 (defmacro)
+- `doto` — stdlib/src/core.lisp:725 (defmacro)
 - `drop` — stdlib/src/clojure.lisp:273 (defun)
 - `drop-while` — stdlib/src/core.lisp:197 (defun)
 - `dropping` — stdlib/src/clojure.lisp:193 (defun)
 - `empty-list?` — stdlib/src/core.lisp:28 (defun)
 - `ensure-reduced` — stdlib/src/clojure.lisp:136 (defun)
 - `error-data` — stdlib/src/core.lisp:154 (defun)
-- `every-ms` — stdlib/src/core.lisp:636 (defun)
-- `expand-comprehension` — stdlib/src/core.lisp:726 (defun)
-- `expand-conditional-thread` — stdlib/src/core.lisp:700 (defun)
+- `every-ms` — stdlib/src/core.lisp:644 (defun)
+- `expand-comprehension` — stdlib/src/core.lisp:734 (defun)
+- `expand-conditional-thread` — stdlib/src/core.lisp:708 (defun)
 - `expand-defmethod` — stdlib/src/clojure.lisp:535 (defun)
 - `expand-defmulti` — stdlib/src/clojure.lisp:522 (defun)
 - `expand-defprotocol` — stdlib/src/clojure.lisp:349 (defun)
@@ -530,8 +529,8 @@ Lisp-level definitions loaded by `(require "core")` or `(require "clojure")`.
 - `filtering` — stdlib/src/clojure.lisp:172 (defun)
 - `find-index` — stdlib/src/core.lisp:180 (defun)
 - `first` — stdlib/src/clojure.lisp:75 (defun)
-- `fnil` — stdlib/src/core.lisp:686 (defun)
-- `for` — stdlib/src/core.lisp:779 (defmacro)
+- `fnil` — stdlib/src/core.lisp:694 (defun)
+- `for` — stdlib/src/core.lisp:787 (defmacro)
 - `frequencies` — stdlib/src/core.lisp:325 (defun)
 - `frequencies-by` — stdlib/src/core.lisp:271 (defun)
 - `get-in` — stdlib/src/core.lisp:369 (defun)
@@ -552,7 +551,7 @@ Lisp-level definitions loaded by `(require "core")` or `(require "clojure")`.
 - `iterate` — stdlib/src/clojure.lisp:91 (defun)
 - `json-lines-parse` — stdlib/src/core.lisp:228 (defun)
 - `json-lines-stringify` — stdlib/src/core.lisp:241 (defun)
-- `juxt` — stdlib/src/core.lisp:681 (defun)
+- `juxt` — stdlib/src/core.lisp:689 (defun)
 - `keep` — stdlib/src/core.lisp:169 (defun)
 - `keep-indexed` — stdlib/src/core.lisp:172 (defun)
 - `lazy-cons` — stdlib/src/clojure.lisp:66 (defun)
@@ -579,7 +578,7 @@ Lisp-level definitions loaded by `(require "core")` or `(require "clojure")`.
 - `negative?` — stdlib/src/core.lisp:25 (defun)
 - `next` — stdlib/src/clojure.lisp:83 (defun)
 - `not-empty` — stdlib/src/core.lisp:207 (defun)
-- `partial` — stdlib/src/core.lisp:673 (defun)
+- `partial` — stdlib/src/core.lisp:681 (defun)
 - `partition` — stdlib/src/core.lisp:395 (defun)
 - `positive?` — stdlib/src/core.lisp:22 (defun)
 - `prefer-method` — stdlib/src/clojure.lisp:552 (defmacro)
@@ -610,7 +609,7 @@ Lisp-level definitions loaded by `(require "core")` or `(require "clojure")`.
 - `seq-reduce` — stdlib/src/clojure.lisp:142 (defun)
 - `seq-step` — stdlib/src/clojure.lisp:49 (defun)
 - `sequence` — stdlib/src/clojure.lisp:229 (defun)
-- `sleep-until` — stdlib/src/core.lisp:626 (defun)
+- `sleep-until` — stdlib/src/core.lisp:634 (defun)
 - `some->` — stdlib/src/core.lisp:65 (defmacro)
 - `some->>` — stdlib/src/core.lisp:101 (defmacro)
 - `split-at` — stdlib/src/core.lisp:204 (defun)
@@ -636,7 +635,7 @@ Lisp-level definitions loaded by `(require "core")` or `(require "clojure")`.
 - `update-in-at` — stdlib/src/core.lisp:384 (defun)
 - `when-let` — stdlib/src/core.lisp:31 (defmacro)
 - `when-some` — stdlib/src/core.lisp:97 (defmacro)
-- `with-task` — stdlib/src/core.lisp:656 (defmacro)
+- `with-task` — stdlib/src/core.lisp:664 (defmacro)
 - `write-json-lines` — stdlib/src/core.lisp:259 (defun)
 - `zero?` — stdlib/src/core.lisp:19 (defun)
 - `zipmap` — stdlib/src/core.lisp:291 (defun)

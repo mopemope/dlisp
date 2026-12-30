@@ -52,27 +52,12 @@ impl Imports {
                 .split_once('/')
                 .is_some_and(|(a, _)| self.aliases.contains(a))
     }
-    pub(crate) fn validate(
-        &self,
-        op: &str,
-        args: &[Value],
-        is_local: impl Fn(&str) -> bool,
-    ) -> Result<(), String> {
-        if self.aliases.is_empty() {
-            return Ok(());
-        }
-        let stride = match op {
-            "setq" => 2,
-            "defun" | "defvar" | "defmacro" => args.len().max(1),
-            _ => return Ok(()),
-        };
-        for target in args.iter().step_by(stride) {
-            if let Value::Symbol(key) = target
-                && self.reserved(key)
-                && !(op == "setq" && is_local(key))
-            {
-                return Err(format!("cannot redefine imported name '{key}'"));
-            }
+    pub(crate) fn validate(&self, op: &str, args: &[Value]) -> Result<(), String> {
+        if matches!(op, "defun" | "defvar" | "defmacro")
+            && let Some(Value::Symbol(key)) = args.first()
+            && self.reserved(key)
+        {
+            return Err(format!("cannot redefine imported name '{key}'"));
         }
         Ok(())
     }
@@ -416,7 +401,7 @@ pub fn check_imports(
             }
             env.imports.aliases.insert(plan.alias);
         } else {
-            env.imports.validate(op, args, |_| false).map_err(at_form)?;
+            env.imports.validate(op, args).map_err(at_form)?;
             if matches!(op, "defun" | "defvar" | "defmacro")
                 && let [Value::Symbol(key), _, ..] = args
             {

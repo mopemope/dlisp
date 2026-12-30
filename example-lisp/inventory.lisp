@@ -2,14 +2,15 @@
 
 ;; Both stock records change together. An exception leaves both untouched.
 (defmacro transfer (source target amount)
-  (let ((from (gensym)) (to (gensym)) (n (gensym)))
+  (let ((from (gensym)) (to (gensym)) (n (gensym))
+        (debit (gensym)) (credit (gensym)))
     `(let ((,n ,amount))
-       (dosync ((,from ,source) (,to ,target))
+       (dosync ((,from ,source ,debit) (,to ,target ,credit))
          (if (or (< ,n 0) (> ,n (get ,from :qty)))
              (throw :invalid-quantity)
-             (do (setq ,from (update ,from :qty - ,n))
-                 (setq ,to (update ,to :qty + ,n))
-                 [(get ,from :qty) (get ,to :qty)]))))))
+             (do (,debit (update ,from :qty - ,n))
+                 (,credit (update ,to :qty + ,n))
+                 [(get (,debit) :qty) (get (,credit) :qty)]))))))
 
 (defun main ()
   (let* ((item {:qty 10 :tags #{:sale :gift}})

@@ -147,9 +147,9 @@ fn core_comprehensions_and_computed_calls_keep_lexical_scope() {
         &source,
         r#"(require "core")
            (defun make ()
-             (let ((saved nil))
-               (((lambda () (lambda () (setq saved (lambda () 42))))))
-               saved))
+             (let ((saved (local-cell nil)))
+               (((lambda () (lambda () (saved (lambda () 42))))))
+               (saved)))
            (defun main ()
              (print ((make)))
              (let ((slot (local-cell false)))
@@ -182,7 +182,7 @@ fn closure_arguments_match_cli_and_aot_output() {
     fs::write(
         &source,
         r#"(defun pass-through (x) x)
-           (defun pass-branch (x) (let ((v nil)) (if true (setq v x) nil) v))
+           (defun pass-branch (x) (let ((v (local-cell nil))) (if true (v x) nil) (v)))
            (defun make-probe () (print "once") (pass-branch (lambda () 7)))
            (defun call-it (f x) (f x))
            (defun make-indirect () (call-it pass-through (lambda () 13)))
@@ -223,8 +223,8 @@ fn cli_returns_closure_from_updated_capture() {
         &source,
         r#"(defun make ()
              (print "once")
-             (let* ((x nil) (read-x (lambda () x)))
-               (setq x (lambda () 7))
+             (let* ((x (local-cell nil)) (read-x (lambda () (x))))
+               (x (lambda () 7))
                (read-x)))
            (let ((f (make))) (print (f)))"#,
     )
@@ -244,8 +244,8 @@ fn map_uses_callback_before_evaluating_input() {
     fs::write(
         &source,
         r#"(defun make ()
-             (let ((f (lambda (x) (lambda () 7))))
-               (map f (progn (print "once") (setq f (lambda (x) x)) [1]))))
+             (let ((f (local-cell (lambda (x) (lambda () 7)))))
+               (map (f) (progn (print "once") (f (lambda (x) x)) [1]))))
            (let ((g (nth (make) 0))) (print (g)))"#,
     )
     .unwrap();
@@ -269,11 +269,11 @@ fn merge_with_uses_call_arguments_once() {
         &source,
         r#"(require "core")
            (defun make ()
-             (let ((f 0) (tmp (lambda () 7)) (src (lambda () 7)))
-               (merge-with (progn (print "callback") (setq f tmp src 0) (lambda (a b) a))
-                           (progn (print "input") (setq tmp src) {:k 1})
+             (let ((f (local-cell 0)) (tmp (local-cell (lambda () 7))) (src (local-cell (lambda () 7))))
+               (merge-with (progn (print "callback") (f (tmp)) (src 0) (lambda (a b) a))
+                           (progn (print "input") (tmp (src)) {:k 1})
                            {:k 2})
-               f))
+               (f)))
            (let ((g (make))) (print (g)))"#,
     )
     .unwrap();
@@ -478,10 +478,10 @@ fn clojure_dispatch_and_lazy_completion_match_aot() {
         (print [((get-method describe :kitten) nil) (count (methods describe))])
         (remove-method describe :unknown)
         (print (try (describe :kitten) (catch e :missing)))
-        (let* ((seen 0)
+        (let* ((seen (atom 0))
                (xf (comp (map inc) (take 2)))
-               (xs (sequence xf (repeatedly (lambda () (setq seen (inc seen)))))))
-          (print [seen (first xs) (first xs) seen (doall xs) seen]))
+               (xs (sequence xf (repeatedly (lambda () (reset! seen (inc (deref seen))))))))
+          (print [(deref seen) (first xs) (first xs) (deref seen) (doall xs) (deref seen)]))
         (let ((xs (sequence (comp (take 1) (map (lambda (x) (throw :failed)))) [2 3])))
           (print [(try (first xs) (catch e (error-value e)))
                   (try (first xs) (catch e (error-value e))) (realized? xs)]))
@@ -557,13 +557,13 @@ fn collection_helpers_survive_rebound_map_operations() {
     fs::write(
         &source,
         r#"(require "core")
-        (setq get (lambda (m k) nil))
+        (defun get (m k) nil)
         (print (distinct [1 2 1]))
-        (setq contains? (lambda (m k) true))
+        (defun contains? (m k) true)
         (print (distinct [1 2 1]))
         (print (partition 2 [1 2 3]))
         (print (try (partition 2.0 [1]) (catch e :size)))
-        (setq contains? (lambda (m k) false))
+        (defun contains? (m k) false)
         (print (partition 2 [1 2 3]))"#,
     )
     .unwrap();
@@ -583,19 +583,19 @@ fn partition_and_distinct_respect_rebound_functions() {
     let source = dir.path().join("rebound.lisp");
     fs::write(
         &source,
-        r#"(setq hash-map (lambda (&rest xs) (throw :unexpected)))
+        r#"(defun hash-map (&rest xs) (throw :unexpected))
         (require "core")
         (print (distinct [1 2 1]))
-        (setq + -)
+        (defun + (a b) (- a b))
         (print (partition 2 [1 2 3]))
-        (setq = (lambda (a b) true))
+        (defun = (a b) true)
         (print (try (partition 2.0 [1 2 3]) (catch e :size)))
         (print (try (partition 2.0 []) (catch e :size)))
         (print (partition 2 [1 2 3]))
         (print (distinct [1 2 3]))
-        (setq = (lambda (a b) (throw :compared)))
+        (defun = (a b) (throw :compared))
         (print (try (distinct [1 2]) (catch e (error-value e))))
-        (setq member? (lambda (x seen) false))
+        (defun member? (x seen) false)
         (print (distinct [1 1 1]))"#,
     )
     .unwrap();
@@ -616,7 +616,7 @@ fn distinct_uses_the_active_comparison_even_if_changed_before_require() {
     let source = dir.path().join("early.lisp");
     fs::write(
         &source,
-        r#"(setq = (lambda (a b) true))
+        r#"(defun = (a b) true)
         (require "core")
         (print (distinct [1 2 3]))"#,
     )
@@ -632,15 +632,15 @@ fn distinct_uses_the_active_comparison_even_if_changed_before_require() {
 }
 
 #[test]
-fn distinct_respects_conditional_assignment_before_require() {
+fn distinct_respects_function_definition_before_require() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("conditional.lisp");
     fs::write(
         &source,
-        r#"(if true (setq = (lambda (a b) true)))
+        r#"(defun = (a b) true)
         (require "core")
         (print (distinct [1 2]))
-        (setq = +)"#,
+        (defun = (a b) (+ a b))"#,
     )
     .unwrap();
     cargo_bin_cmd!("dlisp")
@@ -662,7 +662,7 @@ fn vector_search_mapping_and_reduction_match_in_jit_and_aot() {
         concat!(
             include_str!("../../core/tests/fixtures/sequence_paths.lisp"),
             "\n(print (probe))\n",
-            "(setq + (lambda (x y) (- x y)))\n",
+            "(defun + (x y) (- x y))\n",
             "(print (reduce + 0 [2 4]))\n"
         ),
     )

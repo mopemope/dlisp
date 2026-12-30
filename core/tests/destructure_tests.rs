@@ -176,41 +176,18 @@ async fn test_defmacro_rest_invocation() {
     assert_eq!(res.unwrap(), Value::Integer(3));
 }
 
-// --- setq edge cases ---
-
 #[tokio::test]
-async fn test_setq_returns_last_value() {
+async fn destructured_cells_share_updates_but_shadowed_names_do_not() {
     let (mut i, mut e) = setup();
-    let res = eval_str("(let ((a 0) (b 0)) (setq a 10 b 20))", &mut i, &mut e).await;
-    assert_eq!(res.unwrap(), Value::Integer(20));
-}
-
-#[tokio::test]
-async fn test_setq_empty_args_error() {
-    let (mut i, mut e) = setup();
-    let exprs = parse("(setq)").unwrap();
-    let res = i.eval(exprs[0].clone(), &mut e).await;
-    assert!(res.is_err());
-    assert!(
-        res.unwrap_err()
-            .to_string()
-            .contains("pairs of (symbol value)")
-    );
-}
-
-#[tokio::test]
-async fn test_setq_non_symbol_error() {
-    let (mut i, mut e) = setup();
-    let exprs = parse("(setq 42 10)").unwrap();
-    let res = i.eval(exprs[0].clone(), &mut e).await;
-    assert!(res.is_err());
-    assert!(res.unwrap_err().to_string().contains("must be symbols"));
-}
-
-#[tokio::test]
-async fn test_setq_sequential_eval() {
-    let (mut i, mut e) = setup();
-    // Second value expression can reference the updated first variable
-    let res = eval_str("(let ((x 1) (y 0)) (setq x 10 y x) y)", &mut i, &mut e).await;
-    assert_eq!(res.unwrap(), Value::Integer(10));
+    let result = eval_str(
+        "(let* ((a (local-cell 1)) ((b c) (list a (local-cell 0))))
+           (b 10)
+           (let ((a 42)) (c a))
+           [(a) (b) (c)])",
+        &mut i,
+        &mut e,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.to_string(), "[10 10 42]");
 }

@@ -6,7 +6,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Default)]
 struct VariableUse {
-    written: bool,
     captured: bool,
 }
 
@@ -16,12 +15,10 @@ struct VariableUse {
 // can turn an unresolved free name into an external linker symbol.
 #[derive(Default)]
 pub(crate) struct AotUses {
-    /// Free reads, calls and writes since the last initializer.
+    /// Free reads and calls since the last initializer.
     pub references: HashSet<String>,
     pub values: HashSet<String>,
     pub eval_names: BTreeSet<String>,
-    pub writes: BTreeSet<String>,
-    pub eval_writes: BTreeSet<String>,
     pub eval_calls: BTreeSet<String>,
 }
 
@@ -67,19 +64,11 @@ pub(crate) struct Symbols {
     pub may_save_callback: bool,
     pub creates_closure: bool,
     pub spawns: bool,
-    pub writes_free_variable: bool,
     pub stores_in_registry: bool,
 }
 
 pub(crate) fn free_variables(body: &[Value], args: &[String]) -> Vec<String> {
     symbols(body, args).names
-}
-
-/// Includes conditional assignments that do not declare a global on their own.
-pub(crate) fn writes_free_name(body: &[Value], name: &str) -> bool {
-    let mut uses = Uses::default();
-    visit_body(body, &HashSet::new(), false, &mut uses);
-    uses.variables.get(name).is_some_and(|usage| usage.written)
 }
 
 pub(crate) fn symbols(body: &[Value], args: &[String]) -> Symbols {
@@ -96,9 +85,8 @@ pub(super) fn lambda_symbols(
         ..Default::default()
     };
     visit_body(body, &args.iter().cloned().collect(), false, &mut uses);
-    // An escaped closure cannot re-check a free name after a later setq.
+    // An escaped closure cannot re-check a free name after a redefinition.
     uses.lambda_needs_scope |= uses.variables.values().any(|v| v.captured);
-    let writes_free_variable = uses.variables.values().any(|v| v.written);
     let mut names: Vec<_> = uses.variables.into_keys().collect();
     names.sort();
     Symbols {
@@ -109,62 +97,18 @@ pub(super) fn lambda_symbols(
         may_save_callback: uses.creates_closure || uses.throws,
         creates_closure: uses.creates_closure,
         spawns: uses.spawns,
-        writes_free_variable,
         stores_in_registry: uses.stores_in_registry,
     }
 }
 
-/// Names from an enclosing scope whose value is both captured and assigned.
-pub(in crate::codegen) fn shared_names(body: &[Value]) -> HashSet<String> {
-    captured_names(body, false)
-}
-
-/// Iteration itself assigns to loop variables, even without an explicit setq.
+/// Only iteration bindings are updated implicitly across iterations.
 pub(super) fn loop_captures(body: &[Value]) -> HashSet<String> {
-    captured_names(body, true)
-}
-
-fn captured_names(body: &[Value], implicitly_written: bool) -> HashSet<String> {
     let mut uses = Uses::default();
     visit_body(body, &HashSet::new(), false, &mut uses);
     uses.variables
         .into_iter()
-        .filter_map(|(name, usage)| {
-            ((implicitly_written || usage.written) && usage.captured).then_some(name)
-        })
+        .filter_map(|(name, usage)| usage.captured.then_some(name))
         .collect()
-}
-
-/// Finds the bindings that need shared storage in each binding pattern.
-pub(super) fn mutable_captures(
-    bindings: &[Value],
-    body: &[Value],
-    sequential: bool,
-) -> Vec<HashSet<String>> {
-    let bound = HashSet::new();
-    let mut uses = Uses::default();
-    visit_body(body, &bound, false, &mut uses);
-
-    let mut shared = vec![HashSet::new(); bindings.len()];
-    for (binding, shared) in bindings.iter().zip(&mut shared).rev() {
-        if let Value::List(pair) = binding
-            && let [pattern, init] = pair.as_slice()
-        {
-            let mut names = Vec::new();
-            collect_binding_names(pattern, &mut names);
-            // A binding shadows every later use of its name. In let*, its
-            // own initializer can still use an earlier binding of that name.
-            shared.extend(names.into_iter().filter(|name| {
-                uses.variables
-                    .remove(name)
-                    .is_some_and(|usage| usage.written && usage.captured)
-            }));
-            if sequential {
-                visit_expr(init, &bound, false, &mut uses);
-            }
-        }
-    }
-    shared
 }
 
 fn visit_body(body: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &mut Uses) {
@@ -346,25 +290,6 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
             }
             visit_body(&args[1..], &inner_bound, in_lambda, uses);
         }
-        ("setq", args) => {
-            for [target, value] in args.as_chunks::<2>().0 {
-                if let Value::Symbol(name) = target
-                    && !bound.contains(name)
-                {
-                    if let Some(aot) = &mut uses.aot {
-                        if uses.quoted {
-                            aot.eval_writes.insert(name.clone());
-                        } else {
-                            aot.writes.insert(name.clone());
-                        }
-                    }
-                    let usage = uses.variables.entry(name.clone()).or_default();
-                    usage.written = true;
-                    usage.captured |= in_lambda;
-                }
-                visit_expr(value, bound, in_lambda, uses);
-            }
-        }
         ("try", args) => {
             if let Some((Value::List(clause), body)) = args.split_last()
                 && let [Value::Symbol(catch), Value::Symbol(name), handler @ ..] = clause.as_slice()
@@ -404,22 +329,12 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
 
 #[cfg(test)]
 mod tests {
-    use super::{Value, free_variables, symbols};
+    use super::free_variables;
     use crate::parser::parse;
 
     #[test]
     fn defvar_only_visits_its_initializer() {
         let body = parse("(defvar name init doc)").unwrap();
         assert_eq!(free_variables(&body, &[]), ["init"]);
-    }
-
-    #[test]
-    fn assignment_to_a_private_name_is_still_a_global_write() {
-        let expr = Value::list(vec![
-            Value::Symbol("setq".into()),
-            Value::Symbol("dlisp.mod.7.clojure.state.*hierarchy*.".into()),
-            Value::Symbol("f".into()),
-        ]);
-        assert!(symbols(&[expr], &[]).writes_free_variable);
     }
 }

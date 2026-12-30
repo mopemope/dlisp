@@ -1,8 +1,8 @@
 (defun probe ()
-  (let ((calls 0))
+  (let ((calls (atom 0)))
     [(last []) (last [1 nil]) (take 1 [nil 2]) (take 4 [3])
-     (some (lambda (x) (setq calls (+ calls 1)) (if x :hit nil)) [nil false 0 3 4])
-     calls
+     (some (lambda (x) (reset! calls (+ (deref calls) 1)) (if x :hit nil)) [nil false 0 3 4])
+     (deref calls)
      (find (lambda (x) (if (= x 5) :yes (throw :late))) [5 6])
      (every (lambda (x) (if (= x 5) false (throw :late))) [5 6])
      (try (some (lambda (x) (throw x)) [6 7]) (catch e (error-value e)))

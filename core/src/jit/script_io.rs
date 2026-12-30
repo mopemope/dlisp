@@ -32,7 +32,6 @@ struct Dependencies {
     lambda_needs_scope: bool,
     may_save_callback: bool,
     spawns: bool,
-    writes_free_variable: bool,
     stores_in_registry: bool,
     module: bool,
     exported: bool,
@@ -89,7 +88,6 @@ impl Dependencies {
         self.user_cell |= nested.user_cell;
         self.spawns |= nested.spawns;
         self.touches_globals |= nested.touches_globals;
-        self.writes_free_variable |= nested.writes_free_variable;
         self.stores_in_registry |= nested.stores_in_registry;
         // Effects and library use are transitive. Function names must be
         // resolved in the lexical environment of each direct caller.
@@ -231,7 +229,6 @@ impl ScriptIoBindings {
                     lambda_needs_scope: symbols.lambda_needs_scope,
                     may_save_callback: symbols.may_save_callback,
                     spawns: symbols.spawns,
-                    writes_free_variable: symbols.writes_free_variable,
                     stores_in_registry: symbols.stores_in_registry,
                     module: name.starts_with(prefix),
                     ..Dependencies::default()
@@ -278,7 +275,6 @@ impl ScriptIoBindings {
                     || used.lambda_needs_scope != previous.lambda_needs_scope
                     || used.may_save_callback != previous.may_save_callback
                     || used.spawns != previous.spawns
-                    || used.writes_free_variable != previous.writes_free_variable
                     || used.stores_in_registry != previous.stores_in_registry
                     || used.module != previous.module
                     || used.builtins.len() > previous.builtins.len()
@@ -315,9 +311,6 @@ impl ScriptIoBindings {
 
         // Check each edge in the environment where the call was compiled.
         // Visit each callee body once, including mutually recursive groups.
-        if used.user_cell && used.writes_free_variable {
-            return Some(Fallback::ClosureStorage);
-        }
         // A cell may be supplied through a global instead of an argument.
         // Registry calls already use persistent adapters with live bindings.
         // Only temporary adapters must be kept out of reachable cells.
@@ -329,7 +322,6 @@ impl ScriptIoBindings {
         // retain a function read from a global, even through a helper.
         let registry_write = retained || used.stores_in_registry;
         let may_retain_global = used.retains_in_runtime() && standalone;
-        let writes = used.writes_free_variable && standalone;
         let mut seen = HashSet::from([code]);
         let mut pending = Vec::new();
         let mut enqueue = |used: &Dependencies, env: &Environment, pending: &mut Vec<_>| {
@@ -337,18 +329,6 @@ impl ScriptIoBindings {
             // even if the caller also loaded its own copy of clojure.
             let foreign_registry = registry_write && !used.module;
             if foreign_registry && !used.direct_builtins.is_empty() {
-                return Some(Fallback::ClosureStorage);
-            }
-            // A function returning nil can still export a lambda via setq.
-            // Recheck this on every edge, including indirect callers.
-            let may_store =
-                used.writes_free_variable && !used.live && !env.has_loaded_module("clojure");
-            if may_store && (used.lambda_needs_scope || !used.functions.is_empty()) {
-                return Some(Fallback::ClosureStorage);
-            }
-            // The caller may store a closure returned by a helper whose
-            // captures (e.g. shared cells) cannot be recovered at all.
-            if writes && !used.live && used.may_save_callback {
                 return Some(Fallback::ClosureStorage);
             }
             for name in &used.globals {
@@ -388,7 +368,6 @@ impl ScriptIoBindings {
                                 if registry
                                     .get(&code)
                                     .is_some_and(|f| f.user_mutable_callback())
-                                    || may_store
                                     || may_retain_global
                                     || (foreign_registry
                                         && !registry

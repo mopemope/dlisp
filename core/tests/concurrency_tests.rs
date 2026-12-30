@@ -321,7 +321,7 @@ async fn pmap_callbacks_preserve_rebindings_in_returned_and_thrown_closures() {
     for body in [
         "(nth (pmap 1 (lambda (x) (lambda () (val))) [0]) 0)",
         "(try (pmap 1 (lambda (x) (throw (lambda () (val)))) [0]) (catch e (error-value e)))",
-        "(let ((f nil)) (pmap 1 (lambda (x) (setq f (lambda () (val)))) [0]) f)",
+        "(let ((f (local-cell nil))) (pmap 1 (lambda (x) (f (lambda () (val)))) [0]) (f))",
     ] {
         let (mut i, mut e) = setup();
         let program = format!(

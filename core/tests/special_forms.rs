@@ -152,31 +152,15 @@ async fn test_spawn_with_arguments() {
         .run_until(async move {
             let env = default_env();
 
-            // Set up a global variable to track side-effects
-            env.borrow_mut()
-                .set("counter".to_string(), Value::Integer(0));
-
             let mut interpreter = default_interpreter();
-
-            // (defun increment_counter (amount) (setq counter (+ counter amount)))
-            let defun_expr = Value::list(vec![
-                Value::Symbol("defun".to_string()),
-                Value::Symbol("increment_counter".to_string()),
-                Value::list(vec![Value::Symbol("amount".to_string())]),
-                Value::list(vec![
-                    Value::Symbol("setq".to_string()),
-                    Value::Symbol("counter".to_string()),
-                    Value::list(vec![
-                        Value::Symbol("+".to_string()),
-                        Value::Symbol("counter".to_string()),
-                        Value::Symbol("amount".to_string()),
-                    ]),
-                ]),
-            ]);
-            interpreter
-                .eval(defun_expr, &mut env.clone())
-                .await
-                .unwrap();
+            for expr in dlisp_core::parser::parse(
+                "(defvar counter (atom 0))
+                 (defun increment_counter (amount) (reset! counter (+ (deref counter) amount)))",
+            )
+            .unwrap()
+            {
+                interpreter.eval(expr, &mut env.clone()).await.unwrap();
+            }
 
             // (spawn increment_counter 10)
             let spawn_expr = Value::list(vec![
@@ -192,7 +176,9 @@ async fn test_spawn_with_arguments() {
             tokio::time::sleep(tokio::time::Duration::from_millis(15)).await;
 
             // Validate that the spawned task executed with the argument and updated 'counter'
-            let get_counter_expr = Value::Symbol("counter".to_string());
+            let get_counter_expr = dlisp_core::parser::parse("(deref counter)")
+                .unwrap()
+                .remove(0);
             let current_counter = interpreter
                 .eval(get_counter_expr, &mut env.clone())
                 .await
@@ -250,48 +236,14 @@ async fn test_apply_form() {
 
 #[tokio::test]
 async fn test_while_form() {
-    let env = default_env();
+    let mut env = default_env();
     let mut interpreter = default_interpreter();
-
-    // Define a variable x = 0
-    let defvar_expr = Value::list(vec![
-        Value::Symbol("defvar".to_string()),
-        Value::Symbol("x".to_string()),
-        Value::Integer(0),
-    ]);
-    interpreter
-        .eval(defvar_expr, &mut env.clone())
-        .await
-        .unwrap();
-
-    // (while (< x 3) (setq x (+ x 1))) -> nil or last result
-    let while_expr = Value::list(vec![
-        Value::Symbol("while".to_string()),
-        Value::list(vec![
-            Value::Symbol("<".to_string()),
-            Value::Symbol("x".to_string()),
-            Value::Integer(3),
-        ]),
-        Value::list(vec![
-            Value::Symbol("setq".to_string()),
-            Value::Symbol("x".to_string()),
-            Value::list(vec![
-                Value::Symbol("+".to_string()),
-                Value::Symbol("x".to_string()),
-                Value::Integer(1),
-            ]),
-        ]),
-    ]);
-
-    interpreter
-        .eval(while_expr, &mut env.clone())
-        .await
-        .unwrap();
-
-    // Check x is 3
-    let get_x = Value::Symbol("x".to_string());
+    let form =
+        dlisp_core::parser::parse("(let ((x (local-cell 0))) (while (< (x) 3) (x (+ (x) 1))) (x))")
+            .unwrap()
+            .remove(0);
     assert_eq!(
-        interpreter.eval(get_x, &mut env.clone()).await.unwrap(),
+        interpreter.eval(form, &mut env).await.unwrap(),
         Value::Integer(3)
     );
 }

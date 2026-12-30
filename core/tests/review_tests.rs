@@ -121,13 +121,17 @@ async fn test_arithmetic_edges() {
 async fn test_logic_short_circuit_with_side_effects() {
     let (mut i, mut e) = setup();
 
-    // (and nil (setq x 1)) -> should not set x
-    eval_str("(defvar x 0)", &mut i, &mut e).await;
-    eval_str("(and nil (setq x 1))", &mut i, &mut e).await;
-    assert_eq!(eval_str("x", &mut i, &mut e).await, Value::Integer(0));
+    eval_str("(defvar x (atom 0))", &mut i, &mut e).await;
+    eval_str("(and nil (reset! x 1))", &mut i, &mut e).await;
+    assert_eq!(
+        eval_str("(deref x)", &mut i, &mut e).await,
+        Value::Integer(0)
+    );
 
-    // (or true (setq y 1)) -> should not set y
-    eval_str("(defvar y 0)", &mut i, &mut e).await;
-    eval_str("(or 1 (setq y 1))", &mut i, &mut e).await;
-    assert_eq!(eval_str("y", &mut i, &mut e).await, Value::Integer(0));
+    eval_str("(defvar y (atom 0))", &mut i, &mut e).await;
+    eval_str("(or 1 (reset! y 1))", &mut i, &mut e).await;
+    assert_eq!(
+        eval_str("(deref y)", &mut i, &mut e).await,
+        Value::Integer(0)
+    );
 }

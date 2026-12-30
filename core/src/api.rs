@@ -15,7 +15,6 @@ pub fn usage(name: &str) -> &'static str {
         "defun" | "defmacro" => "name (params...) body...",
         "lambda" => "(params...) body...",
         "defvar" => "name [init [doc-string]]",
-        "setq" => "name value ...",
         "let" | "let*" => "((name value) ...) body...",
         "if" => "condition then [else]",
         "cond" => "(test body...) ...",

@@ -12,6 +12,7 @@ fn catalog_is_filtered_and_distinguishes_execution_paths() {
     assert_eq!(data["version"], 1);
     let entries = data["functions"].as_array().unwrap();
     assert!(entries.len() > 200);
+    assert!(!entries.iter().any(|item| item["name"] == "setq"));
     assert!(entries
         .windows(2)
         .all(|pair| pair[0]["name"].as_str() < pair[1]["name"].as_str()));

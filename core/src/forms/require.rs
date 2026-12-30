@@ -103,11 +103,11 @@ pub(crate) fn located_module_forms(module: &str) -> Result<Vec<LocatedForm>, Str
 pub(crate) const DISTINCT_OPS: &str = "*distinct-ops*";
 
 /// A comparison that was replaced before require must never be recorded as
-/// the default. The AOT compiler also tracks assignments not yet evaluated.
+/// the default. The AOT compiler also tracks definitions not yet evaluated.
 pub(crate) fn library_forms(
     module: &str,
     env: &Environment,
-    assigned: impl Fn(&str) -> bool,
+    redefined: impl Fn(&str) -> bool,
 ) -> Result<Vec<LocatedForm>, String> {
     let mut forms = located_module_forms(module)?;
     if module == "core"
@@ -115,7 +115,7 @@ pub(crate) fn library_forms(
             .iter()
             .any(|(name, original)| {
                 matches!(*name, "=" | "+" | "get" | "assoc")
-                    && (assigned(name) || env.get(name) != Some(Value::NativeFunc(*original)))
+                    && (redefined(name) || env.get(name) != Some(Value::NativeFunc(*original)))
             })
     {
         for form in &mut forms {

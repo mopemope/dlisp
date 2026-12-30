@@ -167,7 +167,7 @@ fn reports_script_io_boundary_choices_without_repeating_side_effects() {
 #[test]
 fn changed_user_functions_relink_direct_and_transitive_jit_calls() {
     let dir = TempDir::new().unwrap();
-    for replacement in ["(setq answer (lambda () 2))", "(defun answer () 2)"] {
+    for replacement in ["(defun answer () (+ 1 1))", "(defun answer () 2)"] {
         let source = format!(
             "(defun outer () (print :once) (middle))
              (defun middle () (answer))
@@ -198,7 +198,7 @@ fn transitive_dependencies_follow_the_callees_lexical_scope() {
     let source = "(defun answer () 1)
                   (defun middle () (answer))
                   (defvar saved answer)
-                  (setq answer (lambda () 2))
+                  (defun answer () 2)
                   (let ((answer saved))
                     (defun outer () (middle))
                     (print [(middle) (outer)]))";
@@ -329,7 +329,7 @@ fn stale_function_signatures_do_not_make_aliases_compilable() {
     for prior in ["missing", "8"] {
         let source = format!(
             "(defun inc (x) (+ x 1)) (defun next (x) {prior})
-             (setq next inc)
+             (defun next (x) (inc x))
              (defun through-map () (map next [1 2]))
              (defun direct () (next 2))
              (print [(through-map) (direct)])"
@@ -753,9 +753,9 @@ fn transducer_atoms_keep_lexical_reducers_in_the_same_frame() {
     let output = run(
         &dir,
         r#"(require "clojure")
-           (let* ((x 0)
-                  (rf (lambda (acc n) (setq x (+ x n)) (conj acc n))))
-             (print [(transduce (take 1) (completing rf) [] [3 4]) x]))
+           (let* ((x (atom 0))
+                  (rf (lambda (acc n) (reset! x (+ (deref x) n)) (conj acc n))))
+             (print [(transduce (take 1) (completing rf) [] [3 4]) (deref x)]))
            (let* ((x (local-cell 0))
                   (rf (lambda (acc n) (x (+ (x) n)) (conj acc n))))
              (print [(transduce (take 1) (completing rf) [] [3 4]) (x)]))
@@ -774,7 +774,7 @@ fn transducer_atoms_keep_lexical_reducers_in_the_same_frame() {
 #[test]
 fn spliced_nil_predicate_preserves_argument_effects() {
     for body in [
-        "(let ((f nil)) (probe (setq f (lambda (x) x))) f)",
+        "(let ((f (local-cell nil))) (probe (f (lambda (x) x))) (f))",
         "(try (probe (throw (lambda (x) x))) (catch e (error-value e)))",
     ] {
         let dir = TempDir::new().unwrap();
@@ -786,7 +786,12 @@ fn spliced_nil_predicate_preserves_argument_effects() {
         let run = run(&dir, &program, &["--explain-jit"], &[]);
         assert!(run.status.success(), "{body}: {run:?}");
         assert_eq!(run.stdout, b"42\n");
-        assert_eq!(run.stderr, b"JIT make: compiled\n");
+        let expected = if body.contains("local-cell") {
+            "JIT make: compiled (interpreter boundary: closure-bearing return)\n"
+        } else {
+            "JIT make: compiled\n"
+        };
+        assert_eq!(run.stderr, expected.as_bytes());
     }
 }
 
@@ -820,9 +825,9 @@ fn streaming_json_lines_track_closures_from_earlier_records() {
     for (source, name) in [
         (
             r#"(defun saved ()
-              (let ((out nil))
-                (reduce-json-lines (lambda (acc row) (setq out acc) (lambda () row)) nil "in")
-                out))
+              (let ((out (local-cell nil)))
+                (reduce-json-lines (lambda (acc row) (out acc) (lambda () row)) nil "in")
+                (out)))
             (print ((saved)))"#,
             "saved",
         ),
@@ -837,74 +842,74 @@ fn streaming_json_lines_track_closures_from_earlier_records() {
         ),
         (
             r#"(defun called ()
-              (let ((out nil))
+              (let ((out (local-cell nil)))
                 (reduce-json-lines
                   (lambda (acc row)
-                    (if (= row 2) (acc) (lambda () (setq out (lambda () row)))))
+                    (if (= row 2) (acc) (lambda () (out (lambda () row)))))
                   nil "in")
-                out))
+                (out)))
             (print ((called)))"#,
             "called",
         ),
         (
             r#"(defun initial ()
-              (let ((out nil))
+              (let ((out (local-cell nil)))
                 (reduce-json-lines (lambda (acc row) (acc) acc)
-                  (lambda () (setq out (lambda () 1))) "in")
-                out))
+                  (lambda () (out (lambda () 1))) "in")
+                (out)))
             (print ((initial)))"#,
             "initial",
         ),
         (
             r#"(defun nested ()
-              (let ((out nil))
+              (let ((out (local-cell nil)))
                 (let ((g (lambda ()
-                           (reduce-json-lines (lambda (acc row) (setq out acc) (lambda () row)) nil "in")
+                           (reduce-json-lines (lambda (acc row) (out acc) (lambda () row)) nil "in")
                            0)))
                   (try (g) (catch e nil))
-                  out)))
+                  (out))))
             (print ((nested)))"#,
             "nested",
         ),
         (
             r#"(defun collect (f) (reduce-json-lines f nil "in") nil)
                (defun indirect ()
-                 (let ((out nil))
-                   (try (collect (lambda (acc row) (setq out acc) (lambda () row))) (catch e nil))
-                   out))
+                 (let ((out (local-cell nil)))
+                   (try (collect (lambda (acc row) (out acc) (lambda () row))) (catch e nil))
+                   (out)))
                (print ((indirect)))"#,
             "indirect",
         ),
         (
             r#"(defun selected (flag)
-                 (let ((out nil))
+                 (let ((out (local-cell nil)))
                    (let* ((g (lambda ()
                                (reduce-json-lines
-                                 (lambda (acc row) (setq out acc) (lambda () row)) nil "in")
+                                 (lambda (acc row) (out acc) (lambda () row)) nil "in")
                                0))
                           (run (if flag g (lambda () 7))))
                      (run)
-                     out)))
+                     (out))))
                (print ((selected true)))"#,
             "selected",
         ),
         (
             r#"(defun dynamic (flag)
-                 (let ((out nil))
+                 (let ((out (local-cell nil)))
                    (let ((run (if flag (lambda (cb) (reduce-json-lines cb nil "in"))
                                        (lambda (cb) 0))))
-                     (try (run (lambda (acc row) (setq out acc) (lambda () row))) (catch e nil))
-                     out)))
+                     (try (run (lambda (acc row) (out acc) (lambda () row))) (catch e nil))
+                     (out))))
                (print ((dynamic true)))"#,
             "dynamic",
         ),
         (
             r#"(defun collect (f) (reduce-json-lines f nil "in") nil)
                (defun selected-helper (flag)
-                 (let ((out nil))
+                 (let ((out (local-cell nil)))
                    (let ((run (if flag collect (lambda (cb) 0))))
-                     (try (run (lambda (acc row) (setq out acc) (lambda () row))) (catch e nil))
-                     out)))
+                     (try (run (lambda (acc row) (out acc) (lambda () row))) (catch e nil))
+                     (out))))
                (print ((selected-helper true)))"#,
             "selected-helper",
         ),
@@ -931,9 +936,9 @@ fn streaming_delimited_io_and_closure_accumulators_use_safe_jit_boundaries() {
         let source = r#"
             (defun emit () (generate-EXT (lambda (i) [i]) 2 "rows"))
             (defun saved ()
-              (let ((out nil))
-                (reduce-EXT (lambda (acc row) (setq out acc) (lambda () (nth row 0))) nil "rows")
-                out))
+              (let ((out (local-cell nil)))
+                (reduce-EXT (lambda (acc row) (out acc) (lambda () (nth row 0))) nil "rows")
+                (out)))
             (let ((done (chan)))
               (spawn (lambda () (send done 1)))
               (print (emit))
@@ -964,10 +969,10 @@ fn streaming_conversion_predicate_can_replace_a_closure_factory() {
         fs::write(dir.path().join("rows"), "a,b\n1,2\n3,4\n").unwrap();
         let source = r#"
             (defun changed ()
-              (let ((x INIT))
+              (let ((x (local-cell INIT)))
                 (convert-records :csv :tsv "rows" "out" :filter
-                  (lambda (r) (setq x (lambda () (lambda () (nth r 0)))) false))
-                (x)))
+                  (lambda (r) (x (lambda () (lambda () (nth r 0)))) false))
+                ((x))))
             (print ((changed)))"#
             .replace("INIT", init);
         let output = run(&dir, &source, &["--explain-jit"], &[]);
@@ -988,14 +993,14 @@ fn streaming_conversion_tracks_assigned_predicates_and_thrown_closures() {
         &dir,
         r#"
         (defun capture ()
-          (let ((cb nil) (saved nil))
+          (let ((cb (local-cell nil)) (saved (local-cell nil)))
             (convert-records :csv :tsv "rows" "out" :filter
-              (setq cb (lambda (r) (setq saved (lambda () (nth r 0))) false)))
-            saved))
+              (cb (lambda (r) (saved (lambda () (nth r 0))) false)))
+            (saved)))
         (defun escape ()
-          (let ((cb nil) (f convert-records))
+          (let ((cb (local-cell nil)) (f convert-records))
             (apply f :csv :tsv "rows" "out"
-              [:filter (setq cb (lambda (r) (throw (lambda () (nth r 0)))))])))
+              [:filter (cb (lambda (r) (throw (lambda () (nth r 0)))))])))
         (print ((capture)))
         (print ((try (escape) (catch e (error-value e)))))"#,
         &["--explain-jit"],
@@ -1022,10 +1027,10 @@ fn streaming_conversion_tracks_predicate_effects_without_disabling_ordinary_jit(
         &dir,
         r#"
         (defun capture (option)
-          (let ((saved nil))
+          (let ((saved (local-cell nil)))
             (convert-records :csv :jsonl "rows" "out" option
-              (lambda (r) (setq saved (lambda () (nth r 0))) false))
-            saved))
+              (lambda (r) (saved (lambda () (nth r 0))) false))
+            (saved)))
         (defun ordinary ()
           (convert-records :csv :tsv "rows" "tab" :columns [1]
             :filter (lambda (r) (= (nth r 0) "1"))))
@@ -1105,9 +1110,8 @@ fn clojure_compiled_sequences_and_live_dispatch_do_not_fall_back() {
         (print (report {:kind :temp :value 4}))
         (print ((partial + 40) 2))
         (print (transduce (map inc) + 0 [1 2]))
-        (let ((seen 0))
-          (let ((rf (completing (lambda (a x) (setq seen (+ x seen)) (+ a x)))))
-            (print [(transduce (map inc) rf 0 [1 2]) seen])))
+        (let ((rf (completing (lambda (a x) [(+ (nth a 0) x) (+ (nth a 1) x)]))))
+          (print (transduce (map inc) rf [0 0] [1 2])))
     "#;
     let out = run(&dir, source, &["--explain-jit"], &[]);
     let log = String::from_utf8(out.stderr).unwrap();
@@ -1144,18 +1148,18 @@ fn clojure_callbacks_share_global_state_and_function_rebindings() {
         &dir,
         r#"
         (require "clojure")
-        (defvar n 0)
+        (defvar n (atom 0))
         (defmulti action identity)
-        (defmethod action :go [x] (setq n (inc n)) n)
+        (defmethod action :go [x] (swap! n inc))
         (defprotocol Show (display [x]))
-        (extend-type :integer Show (display [x] (+ n x)))
+        (extend-type :integer Show (display [x] (inc x)))
         (defvar xf (map inc))
-        (print (transduce xf (completing (lambda (a x) (setq n (+ x n)) (+ a x))) 0 [1 2]))
-        (print [n (action :go) (display 1) n])
+        (print (transduce xf (completing (lambda (a x) (reset! n (+ x (deref n))) (+ a x))) 0 [1 2]))
+        (print [(deref n) (action :go) (display (deref n)) (deref n)])
         (defvar f (partial + 2))
         (defun use-f () (f 5))
         (print (use-f))
-        (setq f inc)
+        (defun f (x) (inc x))
         (print (use-f))
         (defun f (x) (+ 10 x))
         (print [(f 5) (use-f)])
@@ -1209,22 +1213,22 @@ fn clojure_global_slots_respect_lexical_scope_and_cooperative_tasks() {
     let out = run(
         &dir,
         r#"
-        (defvar n 42)
+        (defvar n (atom 42))
         (require "clojure")
         (defvar f (partial + 1))
         (defvar both {:helper inc :xf (partial + 2)})
         (let ((f (partial + 2)))
           (defun lexical (x) (f x))
           (print [(f 1) (lexical 1) ((get both :helper) 3)]))
-        (defmulti select-n (lambda (x) n))
-        (defmethod select-n 42 [x] n)
+        (defmulti select-n (lambda (x) (deref n)))
+        (defmethod select-n 42 [x] (deref n))
         (print (select-n 0))
-        (defun read-n () n)
+        (defun read-n () (deref n))
         (defvar ch (chan))
         (defun stream (ch) (lazy-seq (list (recv ch))))
         (defvar xs (stream ch))
-        (spawn (lambda () (setq n 17) (send ch 42)))
-        (print [(first xs) (read-n) n])
+        (spawn (lambda () (reset! n 17) (send ch 42)))
+        (print [(first xs) (read-n) (deref n)])
     "#,
         &[],
         &[],
@@ -1247,12 +1251,12 @@ fn clojure_avoids_stale_or_blocking_global_callbacks() {
         (defun tester (x) (f x))
         (defun f (x) (eval '(+ 1 2)))
         (print [(f 1) (tester 1)])
-        (defvar temp nil)
-        (defun reset-temp () (setq temp inc) nil)
+        (defvar temp (local-cell nil))
+        (defun reset-temp () (temp inc) nil)
         (reset-temp)
-        (print (contains? (hash-map inc 1) temp))
-        (setq temp (lambda (x) (eval x)))
-        (print (temp '(+ 1 2)))
+        (print (contains? (hash-map inc 1) (temp)))
+        (temp (lambda (x) (eval x)))
+        (print ((temp) '(+ 1 2)))
         (defvar r recv)
         (defun reader (ch) (r ch))
         (defvar ch (chan))
@@ -1289,18 +1293,18 @@ fn saved_methods_and_lazy_steps_observe_new_definitions() {
         (defvar xs (lazy-seq (list (helper 10))))
         (defun helper (x) (+ x 2))
         (print [(helper 10) (action :x) (first xs)])
-        (defvar m {})
-        (defun init () (setq m (hash-map inc 1)) nil)
+        (defvar m (local-cell {}))
+        (defun init () (m (hash-map inc 1)) nil)
         (init)
-        (print (contains? m inc))
+        (print (contains? (m) inc))
         (defvar f (partial + 1))
         (defvar items (lazy-seq (list (f 10))))
-        (setq f (lambda (x) (eval x)))
+        (defun f (x) (eval x))
         (print [(f 10) (try (first items) (catch err :unsupported))])
-        (defvar r nil)
-        (defun set-r () (setq r recv) nil)
+        (defvar r (atom nil))
+        (defun set-r () (reset! r recv) nil)
         (set-r)
-        (defun reader (ch) (r ch))
+        (defun reader (ch) ((deref r) ch))
         (defun forward (ch) (reader ch))
         (defvar ch (chan))
         (spawn (lambda () (send ch 42)))
@@ -1326,15 +1330,15 @@ fn standalone_functions_use_jit_for_callbacks_globals_and_wide_calls() {
         (defun via (f x) (f x))
         (defun nine (a b c d e f g h i) (+ a i))
         (defun many (a b c d e f g h &rest more) [a h more])
-        (defun read-n () n)
-        (defvar n 7)
-        (defun bump () (setq n (+ 1 n)) n)
+        (defun read-n () (deref n))
+        (defvar n (atom 7))
+        (defun bump () (reset! n (+ 1 (deref n))) (deref n))
         (defvar f (maker 40))
         (defun test-f () (+ (f) 2))
         (print [(via (lambda (n) (+ n 2)) (f)) (via (lambda (x) (+ x 2)) 40)
                 (nine 1 2 3 4 5 6 7 8 9) (many 1 2 3 4 5 6 7 8 9 10)
-                (many 1 2 3 4 5 6 7 8) (read-n) (bump) n (test-f)])
-        (setq n 50)
+                (many 1 2 3 4 5 6 7 8) (read-n) (bump) (deref n) (test-f)])
+        (reset! n 50)
         (print (read-n))
     "#,
         &["--explain-jit"],
@@ -1365,14 +1369,14 @@ fn escaping_closures_keep_late_bindings_and_interpreted_arguments() {
         (defvar x 1)
         (defun read-later () (lambda () x))
         (defvar read-x (read-later))
-        (setq x (lambda () (eval 42)))
+        (defun x () (eval 42))
         (print ((read-x)))
         (defun a () 1)
         (defun maker (cb) (lambda () (cb)))
         (defvar f (maker (lambda () (a))))
         (defvar alias (lambda () (a)))
         (defun caller () (alias))
-        (setq a (lambda () 3))
+        (defun a () 3)
         (print [(f) (caller)])
     "#,
         &["--explain-jit"],
@@ -1387,11 +1391,11 @@ fn late_module_load_keeps_global_writes_and_lexical_shadowing() {
     let output = run(
         &TempDir::new().unwrap(),
         r#"
-        (defvar n 1)
-        (defun update-n () (setq n 3))
+        (defvar n (atom 1))
+        (defun update-n () (reset! n 3))
         (update-n)
         (require "clojure")
-        (defun read-n () n)
+        (defun read-n () (deref n))
         (let ((n 8)) (print [(read-n) n]))
     "#,
         &["--explain-jit"],
@@ -1416,15 +1420,15 @@ fn standalone_callbacks_preserve_identity_and_rebinding() {
         (defvar f (make))
         (defvar g (lambda (x) (+ x 1)))
         (defun caller () (g 1))
-        (defvar x 1)
-        (defun save (f) (setq x f))
+        (defvar x (local-cell 1))
+        (defun save (f) (x f))
         (save g)
         (defun wrap (f) (lambda () f))
         (defvar saved (wrap g))
         (defun call (f) (f))
         (defvar returned (call (lambda () (lambda (n) (+ n 1)))))
-        (setq + (lambda (a b) 100))
-        (print [(f 1) (caller) (g 1) (x 1) ((saved) 1) (returned 1)])
+        (defun + (a b) 100)
+        (print [(f 1) (caller) (g 1) ((x) 1) ((saved) 1) (returned 1)])
         (defun factory () (lambda (f) f))
         (let ((n 42)) (print (((factory) (lambda () n)))))
     "#,
@@ -1461,17 +1465,17 @@ fn retry_errors_are_isolated_from_other_forward_references() {
 }
 
 #[test]
-fn globals_resume_jit_after_an_interpreter_only_assignment() {
+fn globals_resume_jit_after_an_interpreter_only_definition() {
     let output = run(
         &TempDir::new().unwrap(),
         r#"
         (defvar v 12)
         (defun read-v () v)
-        (setq v (lambda () (eval 42)))
+        (defun v () (macroexpand 42))
         (print ((read-v)))
-        (setq v 13)
-        (defun again () v)
-        (print [(read-v) (again)])
+        (defun v () 13)
+        (defun again () (v))
+        (print [((read-v)) (again)])
     "#,
         &["--explain-jit"],
         &[],
@@ -1487,13 +1491,12 @@ fn globals_resume_jit_after_an_interpreter_only_assignment() {
 }
 
 #[test]
-fn global_writes_and_indirect_calls_keep_the_original_evaluator_scope() {
+fn returned_callbacks_and_indirect_calls_keep_the_original_evaluator_scope() {
     let output = run(
         &TempDir::new().unwrap(),
         r#"
-        (defvar stored 0)
-        (defun save () (setq stored (lambda (x) (+ x 1))) nil)
-        (save)
+        (defun save () (lambda (x) (+ x 1)))
+        (defvar stored (save))
         (defun via (f x) (f x))
         (defun make (v) (lambda () v))
         (defvar saved (via make (lambda (x) (+ x 1))))
@@ -1501,11 +1504,10 @@ fn global_writes_and_indirect_calls_keep_the_original_evaluator_scope() {
         (defun inc (x) (+ x 1))
         (defvar callbacks [inc])
         (defun call () ((nth callbacks 0) 1))
-        (setq + (lambda (a b) 100))
+        (defun + (a b) 100)
         (print [(stored 1) ((saved) 1) (call)])
-        (defun save-id () (setq stored (lambda (f) f)) nil)
-        (save-id)
-        (let ((n 42)) (print ((stored (lambda () n)))))
+        (defun save-id () (lambda (f) f))
+        (let ((n 42) (stored (save-id))) (print ((stored (lambda () n)))))
     "#,
         &["--explain-jit"],
         &[],
@@ -1517,25 +1519,22 @@ fn global_writes_and_indirect_calls_keep_the_original_evaluator_scope() {
 }
 
 #[test]
-fn global_writes_preserve_named_functions_through_aliases_and_helpers() {
+fn global_bindings_preserve_named_functions_through_aliases_and_helpers() {
     let output = run(
         &TempDir::new().unwrap(),
         r#"
         (defun inc (x) (+ x 1))
         (defvar alias inc)
-        (defvar callbacks [])
-        (defvar target 0)
-        (defvar nested [])
-        (defun write () (setq callbacks [alias] target alias) nil)
-        (defun store (cb) (setq nested [cb]) nil)
+        (defun store (cb) [cb])
         (defun forward () (store inc))
-        (write)
-        (forward)
+        (defvar callbacks [alias])
+        (defvar target alias)
+        (defvar nested (forward))
         (defun call () ((nth callbacks 0) 1))
         (defun indirect () ((nth nested 0) 1))
-        (setq + (lambda (a b) 100))
+        (defun + (a b) 100)
         (print [(call) (indirect)])
-        (setq alias nil inc nil)
+        (defun alias (x) nil) (defun inc (x) nil)
         (print (target 1))
     "#,
         &["--explain-jit"],
@@ -1546,16 +1545,16 @@ fn global_writes_preserve_named_functions_through_aliases_and_helpers() {
 }
 
 #[test]
-fn captured_rest_assignment_is_local_even_with_a_global_of_the_same_name() {
+fn captured_rest_update_is_local_even_with_a_global_of_the_same_name() {
     let output = run(
         &TempDir::new().unwrap(),
         r#"
         (defvar xs 42)
         (defun read-xs () xs)
         (defun consume (&rest xs)
-          (let ((advance (lambda () (setq xs (rest xs)))))
+          (let* ((state (atom xs)) (advance (lambda () (reset! state (rest (deref state))))))
             (advance)
-            (first xs)))
+            (first (deref state))))
         (print [(consume 1 2) (read-xs)])
     "#,
         &["--explain-jit"],
@@ -1574,31 +1573,28 @@ fn live_bindings_and_function_keys_use_jit_before_and_after_rebinding() {
     let output = run(
         &TempDir::new().unwrap(),
         r#"
-        (defvar n 1)
+        (defvar n (atom 1))
         (defun inc (x) (+ x 1))
-        (defun step () (setq n (inc n)))
+        (defun step () (reset! n (inc (deref n))))
         (defvar f (lambda (x) (+ x 2)))
         (defvar dict {f 5 inc 6})
         (defun lookup (g) (get dict g))
-        (defvar saved nil)
-        (defun save (g) (setq saved [g]) nil)
-        (defun use-saved (x) ((nth saved 0) x))
-        (defun start () (save inc))
+        (defun save (g) [g])
+        (defun use-saved (saved x) ((nth saved 0) x))
+        (defun start (f) (save f))
         (defun make (offset) (lambda (x) (+ x offset)))
         (defvar add (make 10))
         (defun use-add (x) (add x))
         (defun factory () (lambda (fn) (fn 1)))
-        (defun install () (setq saved [(lambda (x) (+ x 3))]) nil)
+        (defun install () [(lambda (x) (+ x 3))])
         (print [(step) (lookup f) (lookup inc) (use-add 2)])
-        (start)
-        (print (use-saved 2))
-        (save f)
-        (print (use-saved 2))
-        (install)
-        (print (use-saved 2))
+        (print (use-saved (start inc) 2))
+        (print (use-saved (save f) 2))
+        (defvar saved (install))
+        (print (use-saved saved 2))
         (let ((k 7)) (print ((factory) (lambda (n) (+ k n)))))
-        (setq + (lambda (a b) 100))
-        (print [(use-saved 2) (use-add 2) (add 2) (inc 2)])
+        (defun + (a b) 100)
+        (print [(use-saved saved 2) (use-add 2) (add 2) (inc 2)])
     "#,
         &["--explain-jit"],
         &[],
@@ -1636,9 +1632,9 @@ fn returned_nested_captured_and_thrown_functions_follow_live_bindings() {
             (defvar saved {call})
             (defun via-saved (x) (saved x))
             (print [(saved 2) (via-saved 2)])
-            (setq + (lambda (x y) (- x y)))
+            (defun + (x y) (- x y))
             (print [(saved 8) (via-saved 8)])
-            (setq + (lambda (x y) (eval 100)))
+            (defun + (x y) (eval 100))
             (print [(saved 2) (via-saved 2)])
         "#
         );
@@ -1680,13 +1676,12 @@ fn root_callbacks_saved_after_loading_core_keep_their_definition() {
         (require "core")
         (defvar f (lambda (x) (+ x 1)))
         (defvar d {f 42})
-        (defvar saved nil)
-        (defun save (g) (setq saved [g]) nil)
+        (defun save (g) [g])
         (defun stash (g) (atom g))
         (print (try (stash f) (catch e :failed)))
-        (save f)
+        (defvar saved (save f))
         (print (get d (nth saved 0)))
-        (setq + (lambda (x y) 100))
+        (defun + (x y) 100)
         (print ((nth saved 0) 1))
     "#,
         &["--explain-jit"],
@@ -1750,7 +1745,7 @@ fn redefinition_keeps_old_keys_and_compiles_the_new_definition() {
         (defun lookup (f) (get d f))
         (defun a (x) 7)
         (print [(b 2) (original 2) (lookup original) (lookup a)])
-        (setq + -)
+        (defun + (x y) (- x y))
         (print (original 2))
     "#,
         &["--explain-jit"],
@@ -1771,10 +1766,10 @@ fn condition_only_cond_does_not_export_a_private_relink_adapter() {
         &TempDir::new().unwrap(),
         r#"
         (defun bar () (cond (+)))
-        (setq + (lambda (a b) (- a b)))
+        (defun + (a b) (- a b))
         (defvar z (bar))
         (print (get {+ 42} z))
-        (setq - (lambda (a b) 100))
+        (defun - (a b) 100)
         (print (z 2 1))
     "#,
         &["--explain-jit"],
@@ -1801,19 +1796,17 @@ fn indirect_runtime_sinks_and_unguarded_helpers_stay_in_the_evaluator() {
                 (try (store-nested [atom]) (catch e :failed))
                 (try (stash f) (catch e :failed))
                 (try (indirect atom (mk)) (catch e :failed))])
-        (defvar saved nil)
         (defun foo (x) (+ x 1))
         (defun wrapper () (lambda (x) (foo x)))
-        (defun install () (setq saved (wrapper)) nil)
-        (install)
-        (setq foo (lambda (x) 100))
+        (defvar saved (wrapper))
+        (defun foo (x) 100)
         (print (saved 2))
-        (defun counter (n) (lambda (x) (setq n (+ n x))))
-        (defun reset-counter () (setq saved (counter 1)) nil)
-        (reset-counter)
-        (print (saved 2))
-        (setq + (lambda (x y) 100))
-        (print (saved 2))
+        (defun counter (n)
+          (let ((state (atom n))) (lambda (x) (reset! state (+ (deref state) x)))))
+        (defvar count-next (counter 1))
+        (print (count-next 2))
+        (defun + (x y) 100)
+        (print (count-next 2))
     "#,
         &["--explain-jit"],
         &[],
@@ -1826,7 +1819,7 @@ fn indirect_runtime_sinks_and_unguarded_helpers_stay_in_the_evaluator() {
 }
 
 #[test]
-fn direct_links_are_retired_when_a_definition_gets_a_slot() {
+fn direct_links_are_retired_after_repeated_redefinitions() {
     let out = run(
         &TempDir::new().unwrap(),
         r#"
@@ -1834,8 +1827,9 @@ fn direct_links_are_retired_when_a_definition_gets_a_slot() {
         (defvar original f)
         (defun call (x) (f x))
         (defun f (x) 6)
-        (setq f original)
-        (defun replace () (setq f (lambda (x) 77)) (call 1))
+        (defun f (x) (original x))
+        (defun replace () (call 1))
+        (defun f (x) 77)
         (print [(replace) (f 1) (call 1)])
     "#,
         &["--explain-jit"],
@@ -1852,10 +1846,7 @@ fn redefined_arity_uses_a_fresh_entry_even_on_retry() {
             "(defun f (x y) (later x y)) (defun later (x y) (+ x y))",
             "compiled after retry",
         ),
-        (
-            "(setq f (lambda (n) 7)) (defun f (x y) (+ x y))",
-            "compiled",
-        ),
+        ("(defun f (n) 7) (defun f (x y) (+ x y))", "compiled"),
     ] {
         let src = format!("(defun f (x) x) (defvar old f) {replacement} (print [(f 2 3) (old 4)])");
         let out = run(&TempDir::new().unwrap(), &src, &["--explain-jit"], &[]);
@@ -1871,10 +1862,10 @@ fn jit_assigned_native_alias_cannot_retain_a_callback() {
     let out = run(
         &TempDir::new().unwrap(),
         r#"
-        (defvar a nil)
-        (defun set-op () (setq a atom) nil)
+        (defvar a (atom nil))
+        (defun set-op () (reset! a atom) nil)
         (defvar f (lambda (x) (+ x 1)))
-        (defun stash () (a f))
+        (defun stash () ((deref a) f))
         (set-op)
         (print (try (stash) (catch e :failed)))
     "#,
@@ -1919,17 +1910,19 @@ fn shared_counter_instances_survive_rebinding_and_evaluator_calls() {
         &TempDir::new().unwrap(),
         r#"
         (defun pair (n)
-          [(lambda (d) (setq n (+ n d))) (lambda () n) (lambda (v) (setq n v))])
+          (let ((state (atom n)))
+            [(lambda (d) (reset! state (+ (deref state) d)))
+             (lambda () (deref state)) (lambda (v) (reset! state v))]))
         (defvar p (pair 2))
         (defvar q (pair 100))
         (defun bump (d) ((nth p 0) d))
         (defun read-count () ((nth p 1)))
         (print [(bump 3) (read-count) ((nth q 0) 2)])
-        (setq + (lambda (x y) (- x y)))
+        (defun + (x y) (- x y))
         (print [(bump 2) (read-count) ((nth p 0) 1) ((nth q 1))])
-        (setq + (lambda (x y) (eval 40)))
+        (defun + (x y) (eval 40))
         (print [(bump 8) (read-count)])
-        (setq + (lambda (x y) (* x y)))
+        (defun + (x y) (* x y))
         (print [(bump 2) (read-count)])
     "#,
         &["--explain-jit"],
@@ -1953,9 +1946,9 @@ fn indirect_calls_revalidate_their_targets_before_execution() {
         (defun select-op (k x) ((get dict k) x))
         (defun call (f x) (f x))
         (print [(through 1 10) (select-op :add 10) (call inc 10)])
-        (setq + (lambda (x y) (- x y)))
+        (defun + (x y) (- x y))
         (print [(through 0 10) (through 1 10) (select-op :add 10) (call inc 10)])
-        (setq + (lambda (x y) (* x y)))
+        (defun + (x y) (* x y))
         (print [(through 1 10) (select-op :add 10) (call inc 10)])
     "#,
         &["--explain-jit"],
@@ -1970,19 +1963,21 @@ fn indirect_calls_revalidate_their_targets_before_execution() {
 }
 
 #[test]
-fn shared_slots_preserve_evaluator_only_values_and_resume_without_replaying_writes() {
+fn local_cells_preserve_evaluator_only_values_without_replaying_writes() {
     let out = run(
         &TempDir::new().unwrap(),
         r#"
-        (defun mk (n) [(lambda (v) (setq n v)) (lambda () n)
-                       (lambda (x) (setq n (+ n x)) (throw n))])
+        (defun mk (n)
+          (let ((state (local-cell n)))
+            [(lambda (v) (state v)) (lambda () (state))
+             (lambda (x) (state (+ (state) x)) (throw (state)))]))
         (defvar p (mk 1))
         (defvar ids {(nth p 1) 42})
         ((nth p 0) (lambda () (eval 17)))
         (print (((nth p 1))))
         ((nth p 0) 3)
         (print (try ((nth p 2) 2) (catch e (error-value e))))
-        (setq + (lambda (a b) (- a b)))
+        (defun + (a b) (- a b))
         (print (try ((nth p 2) 1) (catch e (error-value e))))
         (print [((nth p 1)) (get ids (nth p 1))])
     "#,
@@ -1993,7 +1988,7 @@ fn shared_slots_preserve_evaluator_only_values_and_resume_without_replaying_writ
     assert_eq!(out.stdout, b"17\n5\n4\n[4 42]\n");
     assert!(String::from_utf8(out.stderr)
         .unwrap()
-        .contains("JIT mk: compiled\n"));
+        .contains("JIT mk: compiled (interpreter boundary: closure-bearing return)\n"));
 }
 
 #[test]
@@ -2006,9 +2001,9 @@ fn indirect_relink_does_not_export_private_targets_or_override_shadowed_selector
         (defun retrieve () (nth ops 0))
         (defun shadow (nth x) ((nth ops 0) x))
         (defun via (x) (apply (nth ops 0) [x]))
-        (setq + (lambda (a b) (- a b)))
+        (defun + (a b) (- a b))
         (print [(via 5) (get {f 42} (retrieve)) (shadow (lambda (v k) (lambda (y) 100)) 1)])
-        (setq + (lambda (a b) (eval 77)))
+        (defun + (a b) (eval 77))
         (print [(via 5) ((retrieve) 5)])
     "#,
         &["--explain-jit"],
@@ -2019,12 +2014,14 @@ fn indirect_relink_does_not_export_private_targets_or_override_shadowed_selector
 }
 
 #[test]
-fn relink_follows_the_nearest_shared_binding_across_evaluator_scopes() {
+fn local_cells_respect_shadowing_across_evaluator_scopes() {
     let out = run(
         &TempDir::new().unwrap(),
         r#"
-        (defun mk (n) [(lambda (x) (setq n x)) (lambda () (lambda () n))
-                       (lambda () (let ((n 21)) (lambda () n)))])
+        (defun mk (initial)
+          (let ((n (local-cell initial)))
+            [(lambda (x) (n x)) (lambda () (lambda () (n)))
+             (lambda () (let ((n 21)) (lambda () n)))]))
         (defvar p (mk 1))
         ((nth p 0) (lambda () (eval 17)))
         (defvar read ((nth p 1)))
@@ -2039,7 +2036,10 @@ fn relink_follows_the_nearest_shared_binding_across_evaluator_scopes() {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(out.stdout, b"[1 7 7 21]\n");
     let log = String::from_utf8(out.stderr).unwrap();
-    assert!(log.contains("JIT demo: compiled\n"), "{log}");
+    assert!(
+        log.contains("JIT demo: compiled (interpreter boundary: unsupported arguments or arity)\n"),
+        "{log}"
+    );
 }
 
 #[test]
@@ -2047,7 +2047,7 @@ fn evaluator_only_slot_values_outlive_siblings_without_pinning_discarded_slots()
     let out = run(
         &TempDir::new().unwrap(),
         r#"
-        (defun mk (n) [(lambda (x) (setq n x)) (lambda () n)])
+        (defun mk (n) (let ((state (local-cell n))) [(lambda (x) (state x)) (lambda () (state))]))
         (defun use (p x) ((nth p 0) x) nil)
         (defvar p (mk 1))
         (use p (lambda () (eval 17)))
@@ -2063,11 +2063,11 @@ fn evaluator_only_slot_values_outlive_siblings_without_pinning_discarded_slots()
 }
 
 #[test]
-fn unreachable_self_references_release_handles_on_both_paths() {
+fn unreachable_self_references_release_handles_after_fallback() {
     for prefix in ["", "(eval 1)"] {
         let source = format!(
             r#"
-            (defun mk (n) {prefix} [(lambda (x) (setq n x)) (lambda () n)])
+            (defun mk (n) {prefix} (let ((state (local-cell n))) [(lambda (x) (state x)) (lambda () (state))]))
             (defun use (p x)
               ((nth p 0) (lambda (n) (if (= n 0) (deref x) (((nth p 1)) (- n 1)))))
               nil)
@@ -2075,10 +2075,9 @@ fn unreachable_self_references_release_handles_on_both_paths() {
               (eval 1)
               (let ((p (mk x))) (use p (atom x)) (nth p 1)))
             (defvar start (gc-root-count))
-            (defvar read (make 17))
-            (dotimes (i 500) (use (mk 42) (atom i)))
-            (print ((read) 4))
-            (setq read nil)
+            (let ((read (make 17)))
+              (dotimes (i 500) (use (mk 42) (atom i)))
+              (print ((read) 4)))
             (dotimes (i 500) (use (mk 42) (atom i)))
             (print (< (- (gc-root-count) start) 32))
         "#
@@ -2087,7 +2086,7 @@ fn unreachable_self_references_release_handles_on_both_paths() {
         assert!(out.status.success(), "{out:?}");
         let log = String::from_utf8(out.stderr).unwrap();
         assert_eq!(
-            log.contains("JIT mk: compiled\n"),
+            log.contains("JIT mk: compiled (interpreter boundary: closure-bearing return)\n"),
             prefix.is_empty(),
             "{log}"
         );
@@ -2100,7 +2099,7 @@ fn completed_local_tasks_release_recursive_environments() {
     let out = run(
         &TempDir::new().unwrap(),
         r#"
-        (defun mk (f handle) (eval 1) (setq f (lambda () (if f handle 42))) nil)
+        (defun mk (f handle) (eval 1) (let ((cell (local-cell f))) (cell (lambda () (if (cell) handle 42)))) nil)
         (defvar before (gc-root-count))
         (dotimes (i 100) (await (task mk nil (atom i))))
         (print (< (- (gc-root-count) before) 10))

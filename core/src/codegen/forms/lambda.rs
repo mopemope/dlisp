@@ -124,7 +124,7 @@ pub fn compile_lambda<M: Module>(
                 conditional_globals: ctx.conditional_globals,
             };
 
-            trans_ctx.bind_parameters(entry_block, &arg_names, rest_param.as_ref(), body);
+            trans_ctx.bind_parameters(entry_block, &arg_names, rest_param.as_ref());
             result_val = super::control::compile_body(&mut trans_ctx, body)?;
             nested = trans_ctx.closure_forms;
         }

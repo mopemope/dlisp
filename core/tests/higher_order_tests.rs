@@ -322,16 +322,16 @@ async fn test_find_basic() {
 async fn test_for_each_basic() {
     let (mut i, mut e) = setup();
     // Use for-each to update a global variable side-effectfully
-    eval_str("(defvar *sum* 0)", &mut i, &mut e).await;
+    eval_str("(defvar *sum* (atom 0))", &mut i, &mut e).await;
     let res = eval_str(
-        "(for-each (lambda (x) (setq *sum* (+ *sum* x))) '(1 2 3))",
+        "(for-each (lambda (x) (reset! *sum* (+ (deref *sum*) x))) '(1 2 3))",
         &mut i,
         &mut e,
     )
     .await;
     assert_eq!(res, Value::Nil);
 
-    let sum = eval_str("*sum*", &mut i, &mut e).await;
+    let sum = eval_str("(deref *sum*)", &mut i, &mut e).await;
     assert_eq!(sum, Value::Integer(6));
 }
 
@@ -550,14 +550,14 @@ async fn test_find_with_named_func() {
 #[tokio::test]
 async fn test_for_each_vector() {
     let (mut i, mut e) = setup();
-    eval_str("(defvar *items* '())", &mut i, &mut e).await;
+    eval_str("(defvar *items* (atom '()))", &mut i, &mut e).await;
     eval_str(
-        "(for-each (lambda (x) (setq *items* (append *items* (list x)))) [10 20 30])",
+        "(for-each (lambda (x) (reset! *items* (append (deref *items*) (list x)))) [10 20 30])",
         &mut i,
         &mut e,
     )
     .await;
-    let items = eval_str("*items*", &mut i, &mut e).await;
+    let items = eval_str("(deref *items*)", &mut i, &mut e).await;
     assert_eq!(
         items,
         Value::list(vec![
@@ -709,14 +709,14 @@ async fn map_vals_keeps_shared_input_intact_on_success_and_throw() {
         r#"(let* ((m {:a 1 :b 2 :c 3})
                   (alias m)
                   (updated (map-vals (lambda (x) (+ x (get m :a))) m))
-                  (calls 0)
+                  (calls (atom 0))
                   (failed (try (map-vals (lambda (x)
-                                           (setq calls (+ calls 1))
-                                           (if (= calls 2) (throw :stop) 0))
+                                           (reset! calls (+ (deref calls) 1))
+                                           (if (= (deref calls) 2) (throw :stop) 0))
                                          m)
                                (catch ex (error-value ex)))))
              [(get alias :a) (get m :b) (get m :c)
-              (get updated :a) (get updated :b) (get updated :c) failed calls])"#,
+              (get updated :a) (get updated :b) (get updated :c) failed (deref calls)])"#,
         &mut i,
         &mut e,
     )

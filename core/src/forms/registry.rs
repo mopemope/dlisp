@@ -215,19 +215,6 @@ impl SpecialForm for QuoteForm {
     }
 }
 
-/// Special form: `(setq name value)` assigns to an existing binding.
-pub struct SetQForm;
-impl SpecialForm for SetQForm {
-    fn call<'a>(
-        &self,
-        interpreter: &'a mut Interpreter,
-        args: &'a [Value],
-        env: &'a mut Rc<RefCell<Environment>>,
-    ) -> LocalBoxFuture<'a, Result<Option<Value>, EvalFailure>> {
-        Box::pin(crate::forms::setq::setq(interpreter, args, env))
-    }
-}
-
 /// Special form: `(progn body...)` / `(do body...)` evaluates sequentially and returns the last value.
 pub struct PrognForm;
 impl SpecialForm for PrognForm {
@@ -655,7 +642,6 @@ pub fn standard_registry() -> FormRegistry {
     reg.register("lambda", LambdaForm);
     reg.register("defvar", DefVarForm);
     reg.register("quote", QuoteForm);
-    reg.register("setq", SetQForm);
     reg.register("progn", PrognForm);
     reg.register("do", PrognForm);
     reg.register("cond", CondForm);

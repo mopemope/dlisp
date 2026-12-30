@@ -65,7 +65,6 @@ impl Expansion {
                 Binding::Function(_, _, helper) => helper.as_ref().clone(),
             };
             let mut scope = self.scope.borrow_mut();
-            // Assignment may change a shadowing local, never a declaration.
             scope.imports.aliases.insert(key.clone());
             scope.set(key.clone(), value);
         }

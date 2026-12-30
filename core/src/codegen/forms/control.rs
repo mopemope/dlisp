@@ -339,7 +339,7 @@ pub fn compile_dotimes<M: Module>(
     )?;
     let count_val = ctx.escape_on_thrown(checked)?;
     // Validation guarantees a non-negative Int. Keep the limit and the
-    // private counter unboxed even when the Lisp variable is reassigned.
+    // private counter unboxed.
     let limit = ctx.builder.ins().load(
         types::I64,
         MemFlagsData::new(),
@@ -351,7 +351,6 @@ pub fn compile_dotimes<M: Module>(
     let counter = ctx.builder.declare_var(types::I64);
     ctx.builder.def_var(counter, zero);
 
-    // Assigning to the Lisp binding only affects the current iteration.
     ctx.push_scope(HashMap::new());
     let captured = super::binding_uses::loop_captures(&list[2..]);
     let binding_var = ctx.bind_local(var_name, zero_val, captured.contains(var_name));
@@ -557,7 +556,7 @@ pub fn compile_recur<M: Module>(
         ctx.assign_local(var, val);
     }
     ctx.builder.ins().jump(frame.header_block, &[]);
-    // Keep enclosing expressions (including setq) off the back edge.
+    // Keep enclosing expressions off the back edge.
     ensure_open_block(ctx);
     ctx.make_nil()
 }

@@ -279,18 +279,6 @@ impl Scope<'_> {
                 }
                 .body(items.iter_mut().skip(2));
             }
-            "setq" => {
-                if args.is_empty() || !args.len().is_multiple_of(2) {
-                    return Err("setq requires pairs of (symbol value) arguments".into());
-                }
-                for target in args.iter().step_by(2) {
-                    let name = local_name(target)?;
-                    if !self.locals.contains(name) {
-                        return Err(format!("cannot assign non-local module name '{name}'"));
-                    }
-                }
-                return self.body(items.iter_mut().skip(2).step_by(2));
-            }
             "cond" => {
                 for clause in items.iter_mut().skip(1) {
                     let Value::List(parts) = clause else {
