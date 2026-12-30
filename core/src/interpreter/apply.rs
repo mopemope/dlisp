@@ -160,6 +160,18 @@ pub(super) async fn apply_with_source(
         Value::NativeFunc(_) if func == Value::NativeFunc(jobs::await_job) => {
             jobs::await_result(interpreter, &args).await
         }
+        Value::NativeFunc(f) if func == Value::NativeFunc(crate::builtins::concurrency::deref) => {
+            let value = f(&args).await.map_err(EvalFailure::from)?;
+            if let Value::Compiled(closure) = &value {
+                // Use the same scope-aware conversion as a compiled reader
+                // so a function can still be used as its original Map key.
+                // SAFETY: value roots this runtime closure during decoding.
+                if let Some(original) = unsafe { decode_global(closure.0.ptr(), &env.borrow()) } {
+                    return Ok(original);
+                }
+            }
+            Ok(value)
+        }
         Value::NativeFunc(f) => f(&args).await.map_err(EvalFailure::from),
         Value::UserFunc {
             args: param_names,

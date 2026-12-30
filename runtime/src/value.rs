@@ -63,7 +63,14 @@ pub struct ClosureData {
 impl ClosureData {
     pub fn key(&self) -> (u64, *const std::ffi::c_void, *const std::ffi::c_void) {
         if self.key_form == 0 {
-            (0, self.func_ptr, self.env.cast())
+            // A relinked named function keeps the original entry as its
+            // key. Calls always use the current typed and list entries.
+            let identity = if self.key_scope.is_null() {
+                self.func_ptr
+            } else {
+                self.key_scope
+            };
+            (0, identity, self.env.cast())
         } else {
             (self.key_form, std::ptr::null(), self.key_scope)
         }
