@@ -52,6 +52,8 @@ struct Uses<'a> {
     streams_records: bool,
     lambda_needs_scope: bool,
     creates_closure: bool,
+    indirect_call: bool,
+    free_calls: HashSet<String>,
     throws: bool,
     spawns: bool,
 }
@@ -63,6 +65,8 @@ pub(crate) struct Symbols {
     pub lambda_needs_scope: bool,
     pub may_save_callback: bool,
     pub creates_closure: bool,
+    pub indirect_call: bool,
+    pub free_calls: HashSet<String>,
     pub spawns: bool,
     pub stores_in_registry: bool,
 }
@@ -96,6 +100,8 @@ pub(super) fn lambda_symbols(
         lambda_needs_scope: uses.lambda_needs_scope,
         may_save_callback: uses.creates_closure || uses.throws,
         creates_closure: uses.creates_closure,
+        indirect_call: uses.indirect_call,
+        free_calls: uses.free_calls,
         spawns: uses.spawns,
         stores_in_registry: uses.stores_in_registry,
     }
@@ -120,6 +126,8 @@ fn visit_body(body: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
 fn visit_expr(expr: &Value, bound: &HashSet<String>, in_lambda: bool, uses: &mut Uses) {
     match expr {
         Value::Symbol(name) if !bound.contains(name) => {
+            // Passing deref itself as a value can hide a reader behind an alias.
+            uses.indirect_call |= name == "deref";
             if let Some(aot) = &mut uses.aot {
                 aot.values.insert(name.clone());
                 if uses.quoted {
@@ -176,6 +184,7 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
     };
     uses.stores_in_registry |= crate::forms::modules::stores_in_registry(head);
     let Value::Symbol(op) = head else {
+        uses.indirect_call = true;
         uses.lambda_needs_scope |= in_lambda;
         visit_body(list, bound, in_lambda, uses);
         return;
@@ -306,14 +315,15 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
         _ => {
             // A returned lambda can receive an evaluator-only callback
             // long after we have chosen how to build its environment.
-            uses.lambda_needs_scope |= in_lambda
-                && (bound.contains(op)
-                    || op == "pmap"
-                    || crate::forms::defun::is_callback_form(op));
+            let indirect =
+                bound.contains(op) || op == "pmap" || crate::forms::defun::is_callback_form(op);
+            uses.indirect_call |= indirect;
+            uses.lambda_needs_scope |= in_lambda && indirect;
             if !is_codegen_special_form(op)
                 && !is_interpreter_only_special_form(op)
                 && !bound.contains(op)
             {
+                uses.free_calls.insert(op.clone());
                 uses.variables.entry(op.clone()).or_default().captured |= in_lambda;
                 if let Some(aot) = &mut uses.aot
                     && uses.quoted

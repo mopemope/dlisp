@@ -5,7 +5,7 @@ use crate::forms::defun::ClosureReturnRegistry;
 use cranelift_jit::{JITBuilder, JITModule};
 
 mod live;
-pub(crate) use live::{Candidates, Factory, Guard, LiveBindings};
+pub(crate) use live::{Candidates, Factory, Guard, LinkMode, LiveBindings};
 mod script_io;
 mod values;
 use script_io::{CallContext, ScriptIoBindings};

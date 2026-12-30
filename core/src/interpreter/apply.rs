@@ -100,6 +100,13 @@ async fn apply_compiled(
         }
         return Box::pin(apply(interpreter, original, args, env)).await;
     }
+    let mut args = args;
+    if let [_, method @ Value::UserFunc { .. }] = args.as_mut_slice()
+        && env.borrow().is_method_installer(&f)
+        && let Some(compiled) = interpreter.method_callback(method)
+    {
+        *method = Value::Compiled(compiled);
+    }
     let library = env.borrow().library_lambda(&f);
     let saved = library.as_ref().map(|_| args.clone());
     let call =

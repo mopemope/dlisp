@@ -218,6 +218,7 @@ struct Registry {
     anonymous: HashMap<Value, usize>,
     lambdas: HashMap<usize, Rc<Guard>>,
     library_lambdas: HashMap<usize, Rc<Guard>>,
+    method_installer: Option<usize>,
     shared: HashMap<String, SharedSlot>,
     pending: HashMap<u64, Pending>,
 }
@@ -323,6 +324,16 @@ impl Environment {
             .or_else(|| self.parent.as_ref()?.borrow().library_lambda(f))
     }
 
+    pub(crate) fn is_method_installer(&self, f: &CompiledClosure) -> bool {
+        // SAFETY: f roots the decoded closure and its immutable entry.
+        let entry = unsafe { (*(*f.0.ptr()).payload.closure_val).func_ptr } as usize;
+        self.live.0.borrow().method_installer == Some(entry)
+            || self
+                .parent
+                .as_ref()
+                .is_some_and(|p| p.borrow().is_method_installer(f))
+    }
+
     pub(crate) fn guard(&self, entry: usize) -> Option<Rc<Guard>> {
         self.live
             .0
@@ -402,6 +413,26 @@ impl JIT {
             if !self.can_enter(code, CallContext::Direct) {
                 return;
             }
+        }
+        // Identify the actual setter returned by the bundled make-multifn.
+        // Its only use of the method argument is to store it in the table.
+        // Never grant this privilege based on a caller's spelling of :install.
+        if library
+            && name == "make-multifn"
+            && let Value::UserFunc { body, .. } = def
+            && let Some(Value::List(map)) = tail_expression(body)
+            && let Some((_, entries)) = map.split_first()
+            && let Some([_, Value::List(method)]) = entries
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .find(|pair| matches!(&pair[0], Value::Keyword(k) if k == "install"))
+            && let Some(form) = forms
+                .iter()
+                .find(|f| f.form.as_slice() == method.as_slice())
+        {
+            env.live.0.borrow_mut().method_installer =
+                Some(self.module.get_finalized_function(form.entry) as usize);
         }
         let direct_lambdas = returns_all_lambdas(def, &forms);
         let mut guards = Vec::new();
@@ -535,6 +566,13 @@ impl CalleeUse<'_> {
             _ => true,
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum LinkMode {
+    Temporary,
+    Registry,
+    Method,
 }
 
 // The layout belongs to this exact factory entry. The captured values
@@ -675,7 +713,7 @@ impl crate::interpreter::Interpreter {
     /// factory by syntax, never the captured targets. No user body runs
     /// until the complete chain has passed the lexical and effect checks.
     fn relink(&mut self, function: &Value, budget: &mut usize) -> Option<CompiledClosure> {
-        self.link_callback(function, budget, false)
+        self.link_callback(function, budget, LinkMode::Temporary)
     }
 
     pub(crate) fn registry_callback(&mut self, function: &Value) -> Option<CompiledClosure> {
@@ -712,15 +750,27 @@ impl crate::interpreter::Interpreter {
             root = parent;
         }
         self.publish_callback_names(names, &root).ok()?;
-        self.link_callback(function, &mut 1, true)
+        self.link_callback(function, &mut 1, LinkMode::Registry)
+    }
+
+    pub(crate) fn method_callback(&mut self, method: &Value) -> Option<CompiledClosure> {
+        let compiled = self.link_callback(method, &mut 1, LinkMode::Method)?;
+        // The method may return or throw an argument without calling any
+        // operator. Never expose temporary arguments or live operator slots.
+        // SAFETY: compiled roots the finalized entry during construction.
+        unsafe {
+            let checked = dlisp_runtime::builtin_values::method::checked(compiled.0.ptr());
+            Some(CompiledClosure(Root::new(checked), None))
+        }
     }
 
     fn link_callback(
         &mut self,
         function: &Value,
         budget: &mut usize,
-        persistent: bool,
+        mode: LinkMode,
     ) -> Option<CompiledClosure> {
+        let persistent = mode == LinkMode::Registry;
         use crate::builtins::TRACKED_COMPILED_BUILTINS;
         *budget = budget.checked_sub(1)?;
         let Value::UserFunc {
@@ -733,12 +783,24 @@ impl crate::interpreter::Interpreter {
         else {
             return None;
         };
-        let scope = scope.borrow();
         let uses = super::script_io::dependencies(args, rest_param.as_ref(), body);
+        let owner = scope;
+        let scope = owner.borrow();
+        let mut operators = Vec::new();
+        if mode == LinkMode::Method
+            && (uses.indirect_call
+                || uses.stores_in_registry
+                || !uses.names.iter().any(|n| n == "deref")
+                || scope.has_local_binding("deref")
+                || scope.get("deref")
+                    != Some(Value::NativeFunc(crate::builtins::concurrency::deref)))
+        {
+            return None;
+        }
         // A throw can escape a temporary bridge. A retained callback has
         // no temporary captures, but still cannot create nested closures.
         if uses.creates_closure
-            || (!persistent && uses.may_save_callback)
+            || (mode == LinkMode::Temporary && uses.may_save_callback)
             || uses.streams_records
             || body.is_empty()
         {
@@ -756,6 +818,37 @@ impl crate::interpreter::Interpreter {
             // Iteration slots are live. A relink must not snapshot one.
             if scope.shared_binding(&name).is_some() {
                 return None;
+            }
+            if mode == LinkMode::Method {
+                // Keep globals live and copy only immutable local data or
+                // the handle itself. The contents are read at dispatch.
+                if scope.has_local_binding(&name) {
+                    if scope.is_iteration_binding(&name)
+                        || (!scalar(&value) && !matches!(value, Value::Atom(_) | Value::Ref(_)))
+                    {
+                        return None;
+                    }
+                } else if matches!(value, Value::NativeFunc(_)) {
+                    let (builtin, _) = TRACKED_COMPILED_BUILTINS
+                        .iter()
+                        .find(|(_, f)| value == Value::NativeFunc(*f))?;
+                    if super::retains_callback(builtin) && *builtin != "reset!" {
+                        return None;
+                    }
+                    operators.push(values.len());
+                } else if matches!(value, Value::UserFunc { .. } | Value::Compiled(_)) {
+                    // A live helper can be replaced with a writer later.
+                    operators.push(values.len());
+                } else if uses.free_calls.contains(&name) {
+                    // A non-function global may be rebound to a writer later.
+                    // Its direct call would bypass the checked operator.
+                    return None;
+                } else {
+                    continue;
+                }
+                captures.push(name);
+                values.push(value);
+                continue;
             }
             if persistent {
                 // A retained callback may never capture the current value of
@@ -802,7 +895,7 @@ impl crate::interpreter::Interpreter {
         }
         // A temporary factory may have been built before the live global
         // slots existed. Never reuse its direct links for a saved method.
-        let key = (persistent, syntax);
+        let key = (mode, syntax);
         if !self.relinks.contains_key(&key) {
             let name = self.jit.fresh_name();
             let (code, mut forms) = self
@@ -810,7 +903,7 @@ impl crate::interpreter::Interpreter {
                 .compile_definition(&name, &captures, None, &factory_body)
                 .ok()?;
             let form = forms.pop()?;
-            if !persistent && !form.lexical {
+            if mode == LinkMode::Temporary && !form.lexical {
                 return None;
             }
             if persistent {
@@ -832,6 +925,21 @@ impl crate::interpreter::Interpreter {
         {
             return None;
         }
-        factory.instantiate(&values)
+        drop(scope);
+        if !operators.is_empty() {
+            // Do not publish names while probing unrelated methods, or
+            // before validating the complete body and all lexical captures.
+            let mut root = owner.clone();
+            while let Some(parent) = {
+                let env = root.borrow();
+                env.parent.clone()
+            } {
+                root = parent;
+            }
+            for index in operators {
+                values[index] = self.method_operator(&captures[index], &values[index], &root)?;
+            }
+        }
+        self.relinks.get(&key)?.instantiate(&values)
     }
 }

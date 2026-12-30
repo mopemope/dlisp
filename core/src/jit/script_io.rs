@@ -179,6 +179,26 @@ impl ScriptIoBindings {
         })
     }
 
+    // Recompile pure helpers from their callees outwards. A pre-existing
+    // direct edge (e.g. bump -> inc -> +) must not survive registration.
+    pub(super) fn method_callees(&self, code: usize) -> Option<Vec<String>> {
+        let registry = self.by_address.lock();
+        let used = registry.get(&code)?;
+        if used.may_save_callback
+            || used.stores_in_registry
+            || used.streams_records
+            || used.retains_in_runtime()
+        {
+            return None;
+        }
+        Some(
+            used.functions
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect(),
+        )
+    }
+
     pub(super) fn has_stable_links(&self, code: usize) -> bool {
         let registry = self.by_address.lock();
         // A returned lambda cannot refresh a directly linked, redefined

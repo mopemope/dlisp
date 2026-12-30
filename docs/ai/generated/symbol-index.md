@@ -12,7 +12,7 @@ Registered in the evaluator registry.
 - `and` — core/src/forms/registry.rs:648
 - `apply` — core/src/forms/registry.rs:687
 - `cond` — core/src/forms/registry.rs:647
-- `defmacro` — core/src/interpreter.rs:344
+- `defmacro` — core/src/interpreter.rs:345
 - `defun` — core/src/forms/registry.rs:637
 - `defvar` — core/src/forms/registry.rs:643
 - `do` — core/src/forms/registry.rs:646
@@ -275,7 +275,7 @@ Registered into the default environment.
 - `dlisp_atom_new` — runtime/src/concurrency.rs:710
 - `dlisp_atom_p` — runtime/src/concurrency.rs:780
 - `dlisp_atom_reset` — runtime/src/concurrency.rs:748
-- `dlisp_builtin_function` — runtime/src/builtin_values.rs:452
+- `dlisp_builtin_function` — runtime/src/builtin_values.rs:453
 - `dlisp_butlast` — runtime/src/lists.rs:214
 - `dlisp_call_closure` — runtime/src/constructors.rs:125
 - `dlisp_call_user_main` — runtime/src/task.rs:166
@@ -301,8 +301,8 @@ Registered into the default environment.
 - `dlisp_div` — runtime/src/arith.rs:114
 - `dlisp_drop` — runtime/src/lists.rs:412
 - `dlisp_eq` — runtime/src/cmp.rs:217
-- `dlisp_error_p` — runtime/src/errors.rs:147
-- `dlisp_error_value` — runtime/src/errors.rs:159
+- `dlisp_error_p` — runtime/src/errors.rs:152
+- `dlisp_error_value` — runtime/src/errors.rs:164
 - `dlisp_every` — runtime/src/higher_order.rs:355
 - `dlisp_exit` — runtime/src/sys.rs:233
 - `dlisp_file_exists` — runtime/src/io.rs:27
@@ -364,7 +364,7 @@ Registered into the default environment.
 - `dlisp_make_compiled_closure` — runtime/src/constructors.rs:82
 - `dlisp_make_cons` — runtime/src/constructors.rs:173
 - `dlisp_make_empty_list` — runtime/src/constructors.rs:156
-- `dlisp_make_error` — runtime/src/errors.rs:134
+- `dlisp_make_error` — runtime/src/errors.rs:139
 - `dlisp_make_float` — runtime/src/constructors.rs:212
 - `dlisp_make_int` — runtime/src/constructors.rs:9
 - `dlisp_make_keyword` — runtime/src/constructors.rs:37
@@ -434,7 +434,7 @@ Registered into the default environment.
 - `dlisp_substring` — runtime/src/strings.rs:32
 - `dlisp_symbol_p` — runtime/src/predicates.rs:44
 - `dlisp_take` — runtime/src/lists.rs:369
-- `dlisp_take_thrown` — runtime/src/errors.rs:112
+- `dlisp_take_thrown` — runtime/src/errors.rs:117
 - `dlisp_tcp_accept` — runtime/src/net.rs:925
 - `dlisp_tcp_close` — runtime/src/net.rs:1121
 - `dlisp_tcp_connect` — runtime/src/net.rs:911
@@ -445,7 +445,7 @@ Registered into the default environment.
 - `dlisp_tcp_write` — runtime/src/net.rs:1107
 - `dlisp_tcp_write_bytes` — runtime/src/net.rs:1100
 - `dlisp_tcp_write_line` — runtime/src/net.rs:1114
-- `dlisp_throw` — runtime/src/errors.rs:121
+- `dlisp_throw` — runtime/src/errors.rs:126
 - `dlisp_throw_sentinel` — runtime/src/errors.rs:100
 - `dlisp_thrown_pending` — runtime/src/errors.rs:106
 - `dlisp_tls_listen` — runtime/src/net.rs:1070

@@ -99,6 +99,7 @@ macro_rules! custom {
 }
 
 pub mod extra;
+pub mod method;
 use extra::*;
 
 // AOT embeds these indices. Append new entries so a separately built

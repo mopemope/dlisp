@@ -47,7 +47,8 @@ pub(crate) struct LocalSession {
 pub struct Interpreter {
     pub jit: JIT,
     pub(crate) script_batch: Option<Vec<crate::ast::FuncDef>>,
-    pub(crate) relinks: std::collections::HashMap<(bool, Value), crate::jit::Factory>,
+    pub(crate) relinks:
+        std::collections::HashMap<(crate::jit::LinkMode, Value), crate::jit::Factory>,
     pub(crate) factories: std::collections::HashMap<Value, (String, usize)>,
     pub forms: FormRegistry,
     pub last_error: Option<Value>,

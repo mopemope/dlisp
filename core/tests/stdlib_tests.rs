@@ -1756,3 +1756,171 @@ stdlib_test!(dosync_does_not_invoke_syntax_named_like_a_cell, async {
     )
     .await;
 });
+
+stdlib_test!(compiled_methods_deref_live_atoms_and_refs, async {
+    let (mut i, mut e) = setup();
+    eval_str(
+        r#"(require "clojure")
+           (defvar state (atom 10))
+           (defvar stock (ref 4))
+           (defmulti action identity)
+           (defmethod action :read [x] (deref state))
+           (defmethod action :inc [x]
+             (reset! state (inc (deref state)))
+             (deref state))
+           (defmethod action :stock [x] (deref stock))
+           (defmethod action :swap [x] (swap! state inc) (deref state))
+           (defun run-action (k) (action k))"#,
+        &mut i,
+        &mut e,
+    )
+    .await;
+    for key in [":read", ":inc", ":stock", ":swap"] {
+        assert!(matches!(
+            eval_str(&format!("(get-method action {key})"), &mut i, &mut e).await,
+            Value::Compiled(_)
+        ));
+    }
+    {
+        let mut root = e.borrow_mut();
+        let Some(Value::UserFunc { jit_code, body, .. }) = root.values.get_mut("run-action") else {
+            panic!("missing caller");
+        };
+        assert!(jit_code.is_some());
+        body.clear();
+    }
+    let result = eval_str(
+        r#"[(run-action :read) (run-action :inc) (deref state)
+            (reset! state 41) (run-action :inc) (action :read)
+            (run-action :stock) (dosync ((x stock write)) (write (+ x 3))) (action :stock) (run-action :swap)]"#,
+        &mut i,
+        &mut e,
+    )
+    .await;
+    assert_eq!(result.to_string(), "[10 11 11 41 42 42 4 7 7 43]");
+});
+
+stdlib_test!(method_deref_never_publishes_temporary_callbacks, async {
+    let (mut i, mut e) = setup();
+    eval_str(
+        r#"(require "clojure")
+           (defvar op (atom reset!))
+           (defvar late-writer nil)
+           (defvar sink (atom nil))
+           (defun fail-helper (x) (throw reset!))
+           (defun write-helper (g out f) (g out f))
+           (defmulti save (lambda (k f) k))
+           (defmethod save :run [k f] :original)"#,
+        &mut i,
+        &mut e,
+    )
+    .await;
+    for body in [
+        "(deref sink) (late-writer sink f)",
+        "((deref op) sink f)",
+        "(let ((writer (deref op))) (writer sink f))",
+        "(apply (deref op) [sink f])",
+        "(deref op) (reset! sink (lambda () 42))",
+    ] {
+        let got = eval_str(
+            &format!("(try (defmethod save :run [k f] {body}) (catch e :rejected))"),
+            &mut i,
+            &mut e,
+        )
+        .await;
+        assert_eq!(got.to_string(), ":rejected", "{body}");
+    }
+    let got = eval_str(
+        "(defun late-writer (a x) (reset! a x)) [(save :run 42) (deref sink)]",
+        &mut i,
+        &mut e,
+    )
+    .await;
+    assert_eq!(got.to_string(), "[:original nil]");
+    let got = eval_str(
+        r#"(defun plus () (+ 5 3))
+           (defvar number (atom 1))
+           (defvar nested (atom {:writer [reset!]}))
+           (defmethod save :read [k f] (deref op))
+           (defmethod save :operator [k f] (deref number) inc)
+           (defmethod save :return [k f] (deref number) f)
+           (defmethod save :throw [k f] (deref number) (throw f))
+           (defmethod save :fail [k f] (fail-helper (deref number)))
+           (defmethod save :swap [k f] (deref number) (swap! sink (constantly f)))
+           (defmethod save :via [k f] (write-helper (deref op) sink f))
+           (defmethod save :nested [k f] (deref nested))
+           (defmethod save :write [k f] (deref number) (reset! sink f))
+           (defmethod save :wrapped [k f] (reset! sink [f (deref number)]))
+           (defun via (f) ((save :read nil) sink f))
+           (defun store-result (f) (reset! sink (save :return f)))
+           (defun store-error (f) (try (save :throw f) (catch e (reset! sink (error-value e)))))
+           [(try (save :operator nil) (catch e :blocked))
+            (try (store-result plus) (catch e :blocked))
+            (string? (store-error plus))
+            (reset! sink nil)
+            (try (via plus) (catch e :blocked))
+            (try (try (save :fail nil) (catch e ((error-value e) sink plus))) (catch e :blocked))
+            (try (save :swap plus) (catch e :blocked))
+            (try (save :via plus) (catch e :blocked))
+            (try (save :nested nil) (catch e :blocked))
+            (try (save :write plus) (catch e :blocked))
+            (try (save :wrapped plus) (catch e :blocked))
+            (deref sink) (save :write 42) (deref sink)]"#,
+        &mut i,
+        &mut e,
+    )
+    .await;
+    assert_eq!(
+        got.to_string(),
+        "[:blocked :blocked true nil :blocked :blocked :blocked :blocked :blocked :blocked :blocked nil 42 42]"
+    );
+});
+
+stdlib_test!(method_deref_reloads_bindings_and_lexical_handles, async {
+    let (mut i, mut e) = setup();
+    let got = eval_str(
+        r#"(require "clojure")
+           (defvar state (atom 5))
+           (defmulti read-it identity)
+           (defun bump (v) (inc v))
+           (defmethod read-it :bump [k] (bump (deref state)))
+           (defmethod read-it :inc [k] (inc (deref state)))
+           (defmethod read-it :global [k] (+ (deref state) 2))
+           (let ((state (atom 13)))
+             (defmethod read-it :one [k] (deref state))
+             (reset! state 14))
+           (let ((state (atom 23))) (defmethod read-it :two [k] (deref state)))
+           (defvar first-read [(read-it :inc) (read-it :global) (read-it :one) (read-it :two)])
+           (defun + (x y) (- x y))
+           (defvar after-add [(read-it :inc) (read-it :bump)])
+           (defun inc (x) 42)
+           (defvar second-read [(read-it :inc) (read-it :bump) (read-it :global)])
+           (defun deref (x) 71)
+           [first-read after-add second-read (read-it :global) (read-it :one)]"#,
+        &mut i,
+        &mut e,
+    )
+    .await;
+    assert_eq!(got.to_string(), "[[6 7 14 23] [4 4] [42 42 3] 69 71]");
+});
+
+stdlib_test!(method_deref_does_not_snapshot_iteration_bindings, async {
+    let (mut i, mut e) = setup();
+    let got = eval_str(
+        r#"(require "clojure")
+           (defvar state (atom 11))
+           (defmulti action identity)
+           (defmethod action 0 [k] :original)
+           (defvar result
+             (try (dotimes (i 3) (defmethod action i [k] [(deref state) i]))
+                  (catch e :rejected)))
+           (dotimes (i 2)
+             (let ((copy i))
+               (defmethod action (+ i 1) [k] [(deref state) copy])))
+           [result (action 0) (action 1) (action 2)]"#,
+        &mut i,
+        &mut e,
+    )
+    .await;
+    assert_eq!(got.to_string(), "[:rejected :original [11 0] [11 1]]");
+});
