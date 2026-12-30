@@ -94,21 +94,16 @@
           (throw "expected [options function args...]"))
         (supervisor-settings (assoc (nth spec 0) :name name) (nth spec 1))))
     (keys specs))
-  ;; The synchronous callback shares a local binding with the cleanup
-  ;; handler. No task reads or updates the group while it is being built.
-  (let ((group {}))
-    (try
-      (progn
-        (for-each
-          (lambda (name)
-            (let* ((spec (get specs name))
-                   (job (apply supervise (assoc (nth spec 0) :name name) (drop 1 spec))))
-              (setq group (assoc group name job))))
-          (keys specs))
-        group)
-      (catch e
-        (supervisor-stop group)
-        (throw (error-value e))))))
+  ;; On a failed launch, stop only the siblings already started.
+  (reduce (lambda (group name)
+            (try
+              (let* ((spec (get specs name))
+                     (job (apply supervise (assoc (nth spec 0) :name name) (drop 1 spec))))
+                (assoc group name job))
+              (catch e
+                (supervisor-stop group)
+                (throw (error-value e)))))
+          {} (keys specs)))
 
 ;; Callers opt in to retrying a particular error. Never replay a write merely
 ;; because a timeout left its outcome unknown.

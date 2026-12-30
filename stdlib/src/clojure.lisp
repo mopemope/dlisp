@@ -106,6 +106,8 @@
     (let ((step (seq-step xs)))
       (when step (lazy-cons (f (nth step 0)) (lazy-map f (nth step 1)))))))
 
+;; Keep user callbacks in the caller's recur scope. A loop around pred,
+;; rf or a lazy thunk would intercept cross-function recur in the evaluator.
 (defun lazy-filter (pred xs)
   (lazy-seq
     (let ((step (seq-step xs)))
@@ -213,22 +215,24 @@
         (when out (lazy-cons (car out) (lazy-pull pull)))))))
 
 (defun sequence (xf xs)
-  (let ((rf (xf (completing conj))) (pending nil) (done false))
+  ;; The cursor holds the unread input, buffered output and completion flag.
+  ;; As in seq-reduce, while leaves the caller's recur target intact.
+  (let ((rf (xf (completing conj))) (cursor [xs nil false]))
     (lazy-pull
       (lambda ()
-        (while (and (empty? pending) (not done))
-          (let ((step (seq-step xs)))
-            (if step
-                (let ((out (rf [] (nth step 0))))
-                  (setq xs (nth step 1))
-                  (if (reduced? out)
-                      (setq done true pending (append (rf (unreduced out))))
-                      (setq pending (append out))))
-                (setq done true pending (append (rf []))))))
-        (unless (empty? pending)
-          (let ((out pending))
-            (setq pending (cdr pending))
-            out))))))
+        (while (and (empty? (nth cursor 1)) (not (nth cursor 2)))
+          (let ((step (seq-step (nth cursor 0))))
+            (setq cursor
+                  (if step
+                      (let ((out (rf [] (nth step 0))))
+                        (if (reduced? out)
+                            [nil (append (rf (unreduced out))) true]
+                            [(nth step 1) (append out) false]))
+                      [nil (append (rf [])) true]))))
+        (let ((pending (nth cursor 1)))
+          (unless (empty? pending)
+            (setq cursor [(nth cursor 0) (cdr pending) (nth cursor 2)])
+            pending))))))
 
 (clojure-op :map (f xs)
   (if (lazy-seq? xs)
@@ -262,10 +266,10 @@
         ((vector? (car inputs)) (into [] (dropping n) (car inputs)))
         ((lazy-seq? (car inputs)) (sequence (dropping n) (car inputs)))
         ((list? (car inputs))
-          (let ((xs (car inputs)))
-            (while (and (> n 0) xs)
-              (setq xs (cdr xs) n (dec n)))
-            (if (nil? xs) (list) xs)))
+          (loop [tail (car inputs) left n]
+            (if (and (> left 0) tail)
+                (recur (cdr tail) (dec left))
+                (if (nil? tail) (list) tail))))
         (true (throw "drop expects a list, vector, nil or lazy sequence"))))
 
 (clojure-op :mapping (f) (mapping f))
@@ -332,22 +336,26 @@
 
 (defun expand-defprotocol (name methods)
   (unless (and (symbol? name) methods) (throw "defprotocol requires a name and methods"))
-  (let ((signatures []) (definitions []) (seen {}))
-    (dolist (method methods)
-      (unless (and (list? method) (symbol? (car method)) (cdr method)
-                   (/= name (car method)) (not (contains? seen (car method))))
-        (throw "expected a distinct protocol method with parameter lists"))
-      (let ((m (car method)))
-        (setq seen (assoc seen m true))
-        (dolist (params (cdr method))
-          (unless (and (or (vector? params) (list? params)) (> (count params) 0)
-                       (every symbol? params) (not (member? '&rest params)))
-            (throw "each protocol signature requires a receiver and fixed parameters"))
-          (let ((key [m (count params)]))
-            (when (member? key signatures) (throw "duplicate protocol arity"))
-            (setq signatures (conj signatures key))))
-        (setq definitions (conj definitions `(defvar ,m (protocol-fn ,name ',m))))))
-    `(do (defvar ,name (make-protocol ',signatures)) ,@definitions)))
+  (loop [remaining methods signatures [] definitions [] seen {}]
+    (if (empty? remaining)
+        `(do (defvar ,name (make-protocol ',signatures)) ,@definitions)
+        (let ((method (car remaining)))
+          (unless (and (list? method) (symbol? (car method)) (cdr method)
+                       (/= name (car method)) (not (contains? seen (car method))))
+            (throw "expected a distinct protocol method with parameter lists"))
+          (let* ((m (car method))
+                 (add-signature
+                  (lambda (sigs params)
+                    (unless (and (or (vector? params) (list? params)) (> (count params) 0)
+                                 (every symbol? params) (not (member? '&rest params)))
+                      (throw "each protocol signature requires a receiver and fixed parameters"))
+                    (let ((key [m (count params)]))
+                      (when (member? key sigs) (throw "duplicate protocol arity"))
+                      (conj sigs key)))))
+            (recur (cdr remaining)
+                   (reduce add-signature signatures (cdr method))
+                   (conj definitions `(defvar ,m (protocol-fn ,name ',m)))
+                   (assoc seen m true)))))))
 
 (defmacro defprotocol (name &rest methods)
   (expand-defprotocol name methods))
@@ -357,40 +365,42 @@
 
 (defun expand-extend-type (ops kind groups)
   (unless groups (throw "extend-type requires a protocol"))
-  (let ((type-name (gensym "#type-")) (calls []))
-    (while groups
-      (let ((protocol (car groups)) (pairs []) (seen {}))
-        (unless (symbol? protocol) (throw "expected a protocol name"))
-        (setq groups (cdr groups))
-        (while (and groups (list? (car groups)))
-          (let* ((method (car groups)) (m (car method)) (params (second method))
-                 (body (cdr (cdr method))))
-            (unless (and (symbol? m) (or (vector? params) (list? params))
-                         (> (count params) 0) (every symbol? params)
-                         (not (member? '&rest params)) body)
-              (throw "expected a protocol implementation with fixed parameters and a body"))
-            (let ((key [m (count params)]))
-              (when (contains? seen key) (throw "duplicate protocol implementation"))
-              (setq seen (assoc seen key true))
-              (setq pairs (conj pairs (list 'quote key)))
-              (setq pairs (conj pairs `(lambda ,(append params) ,@body)))))
-          (setq groups (cdr groups)))
-        (setq calls (conj calls `(,(get ops :extend) ,protocol ,type-name ,@pairs)))))
-    `(let ((,type-name ,kind)) ,@calls)))
+  (let ((type-name (gensym "#type-")))
+    (loop [remaining groups calls []]
+      (if (empty? remaining)
+          `(let ((,type-name ,kind)) ,@calls)
+          (let ((protocol (car remaining)))
+            (unless (symbol? protocol) (throw "expected a protocol name"))
+            (let ((impls
+                   (loop [forms (cdr remaining) pairs [] seen {}]
+                     (if (and forms (list? (car forms)))
+                         (let* ((method (car forms)) (m (car method))
+                                (params (second method)) (body (cdr (cdr method))))
+                           (unless (and (symbol? m) (or (vector? params) (list? params))
+                                        (> (count params) 0) (every symbol? params)
+                                        (not (member? '&rest params)) body)
+                             (throw "expected a protocol implementation with fixed parameters and a body"))
+                           (let ((key [m (count params)]))
+                             (when (contains? seen key) (throw "duplicate protocol implementation"))
+                             (recur (cdr forms)
+                                    (conj (conj pairs (list 'quote key)) `(lambda ,(append params) ,@body))
+                                    (assoc seen key true))))
+                         [forms pairs]))))
+              (recur (nth impls 0)
+                     (conj calls `(,(get ops :extend) ,protocol ,type-name ,@(nth impls 1))))))))))
 
 (defmacro extend-type (kind &rest groups)
   (expand-extend-type *clojure-ops* kind groups))
 
 (defun expand-extend-protocol (protocol groups)
   (unless groups (throw "extend-protocol requires a type"))
-  (let ((calls []))
-    (while groups
-      (let ((kind (car groups)) (methods []))
-        (setq groups (cdr groups))
-        (while (and groups (list? (car groups)))
-          (setq methods (conj methods (car groups)) groups (cdr groups)))
-        (setq calls (conj calls `(extend-type ,kind ,protocol ,@methods)))))
-    `(do ,@calls)))
+  (loop [remaining groups calls []]
+    (if (empty? remaining)
+        `(do ,@calls)
+        (let* ((kind (car remaining))
+               (parts (split-with list? (cdr remaining)))
+               (methods (nth parts 0)))
+          (recur (nth parts 1) (conj calls `(extend-type ,kind ,protocol ,@methods)))))))
 
 (defmacro extend-protocol (protocol &rest groups)
   (expand-extend-protocol protocol groups))
@@ -398,22 +408,21 @@
 ;; Store direct parents only. Walk the graph with a work list, visiting
 ;; a shared ancestor once even when a type has several paths to it.
 (defun ancestors-in (graph child)
-  (let ((todo (list child)) (seen #{}))
-    (while todo
-      (let ((node (car todo)))
-        (setq todo (cdr todo))
-        (dolist (parent (set-items (get graph node #{})))
-          (unless (contains? seen parent)
-            (setq seen (conj seen parent) todo (cons parent todo))))))
-    seen))
+  (loop [todo (list child) seen #{}]
+    (if (empty? todo)
+        seen
+        (let* ((parents (set-items (get graph (car todo) #{})))
+               (fresh (filter (lambda (parent) (not (contains? seen parent))) parents)))
+          (recur (reduce (lambda (work parent) (cons parent work)) (cdr todo) fresh)
+                 (reduce conj seen fresh))))))
 
 (defun isa-in? (graph child parent)
   (cond ((= child parent) true)
         ((and (vector? child) (vector? parent) (= (count child) (count parent)))
-         (let ((i 0) (ok true))
-           (while (and ok (< i (count child)))
-             (setq ok (isa-in? graph (nth child i) (nth parent i)) i (inc i)))
-           ok))
+         (loop [i 0]
+           (cond ((>= i (count child)) true)
+                 ((isa-in? graph (nth child i) (nth parent i)) (recur (inc i)))
+                 (true false))))
         (true (contains? (ancestors-in graph child) parent))))
 
 (defun derive-in (graph child parent)

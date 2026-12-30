@@ -118,6 +118,87 @@ stdlib_test!(test_member_and_distinct, async {
     );
 });
 
+stdlib_test!(collection_loops_stop_and_keep_first_occurrences, async {
+    check_core_expression(
+        r#"(let ((seen []) (keys-seen []))
+             [(find-index (lambda (x)
+                            (setq seen (conj seen x))
+                            (if (= x :stop) true (if (= x :late) (throw x) false)))
+                          '(nil false 0 :stop :late))
+              seen (find-index nil (list)) (count-while nil [])
+              (distinct-by (lambda (x) (setq keys-seen (conj keys-seen x)) (abs x))
+                           '(1 -1 -2 2))
+              keys-seen (distinct-by nil nil) (distinct-by nil (list)) (distinct-by nil [])
+              (match {:k false} (({:k v} :when true) v) (_ (throw :unexpected)))])"#,
+        &["find-index", "count-while", "distinct-by"],
+        "[3 [nil false 0 :stop] nil 0 (1 -2) [1 -1 -2 2] nil () [] false]",
+    )
+    .await;
+});
+
+stdlib_test!(collection_callbacks_keep_the_callers_loop, async {
+    let (mut i, mut e) = setup();
+    // A recur crossing a function boundary is interpreter-only.
+    let result = eval_str(
+        r#"(require "clojure")
+           [(loop [x 0] (if x :found (find-index (lambda (v) (recur 1)) [5])))
+            (loop [x 0] (if x :stopped (reduce (lambda (a v) (recur 1)) 0 '(5))))
+            (loop [x 0] (if x :lazy (reduce (lambda (a v) (recur 1)) 0 (lazy-seq [5]))))
+            (loop [x 0] (if x :filtered (first (filter (lambda (v) (recur 1)) (lazy-seq [5])))))
+            (loop [x 0] (if x :mapped (first (sequence (map (lambda (v) (recur 1))) [5]))))]"#,
+        &mut i,
+        &mut e,
+    )
+    .await;
+    assert_eq!(
+        result,
+        parse("[:found :stopped :lazy :filtered :mapped]")
+            .unwrap()
+            .remove(0)
+    );
+});
+
+stdlib_test!(collection_traversal_survives_rebound_arithmetic, async {
+    let (mut i, mut e) = setup();
+    let result = eval_str(
+        r#"(setq + (lambda (i delta) i))
+           (let ((seen []))
+             [(find-index (lambda (x)
+                            (when (member? x seen) (throw :duplicate))
+                            (setq seen (conj seen x)) false) [1 2])
+              seen])"#,
+        &mut i,
+        &mut e,
+    )
+    .await;
+    assert_eq!(result, parse("[nil [1 2]]").unwrap().remove(0));
+    let (mut i, mut e) = setup();
+    let result = eval_str(
+        r#"(require "clojure")
+           (setq inc identity)
+           (reduce (lambda (acc x)
+                     (if (member? x acc) (throw :duplicate) (conj acc x)))
+                   [] [1 2])"#,
+        &mut i,
+        &mut e,
+    )
+    .await;
+    assert_eq!(result, parse("[1 2]").unwrap().remove(0));
+});
+
+stdlib_test!(range_prepends_before_advancing, async {
+    let (mut i, mut e) = setup();
+    let result = eval_str(
+        r#"(setq cons (lambda (x acc) (throw :prepend)))
+           (try (range 9223372036854775806 9223372036854775807 2)
+                (catch e (error-value e)))"#,
+        &mut i,
+        &mut e,
+    )
+    .await;
+    assert_eq!(result, parse(":prepend").unwrap().remove(0));
+});
+
 stdlib_test!(test_frequencies, async {
     let (mut i, mut e) = setup();
     assert_eq!(
@@ -819,8 +900,11 @@ stdlib_test!(
                         (setq launched (+ launched 1))
                         (if (= launched 2) (throw :launch) :running)))
                     (setq supervisor-stop (lambda (group) (setq stopped (count group))))
+                    (defvar original-cdr cdr)
+                    (setq cdr (lambda (xs) (throw :tail)))
                     (try (supervisor-start {:a [{} +] :b [{} +]})
-                         (catch e (if (= (error-value e) :launch) stopped -1)))"#,
+                         (catch e (setq cdr original-cdr)
+                                  (if (= (error-value e) :launch) stopped -1)))"#,
                 &mut interpreter,
                 &mut env
             )
@@ -1124,6 +1208,29 @@ stdlib_test!(transducers_are_reusable_and_finish_once, async {
     )
     .await;
 });
+
+stdlib_test!(
+    sequence_drains_buffer_and_completes_before_reading_again,
+    async {
+        check_expression(
+            "clojure",
+            r#"(let* ((seen [])
+                 (xf (lambda (rf)
+                       (completing (lambda (acc x)
+                                     (setq seen (conj seen x))
+                                     (if (= x 2) (reduced [nil false]) []))
+                                   (lambda (out) (conj out :end)))))
+                 (xs (sequence xf [1 2 3])))
+            [seen (first xs) seen (doall xs) seen (doall xs)
+             (reduce (lambda (acc x) (reduced x)) 0
+                     (lazy-seq (cons false (lazy-seq (throw :read-ahead)))))
+             (reduce (lambda (acc x) (if (= x 2) (reduced nil) (throw x))) 0 '(2 3))])"#,
+            &["sequence", "lazy-pull", "seq-reduce"],
+            "[[] nil [1 2] [nil false :end] [1 2] [nil false :end] false nil]",
+        )
+        .await;
+    }
+);
 
 stdlib_test!(clojure_preserves_eager_collection_shapes, async {
     check_expression(
