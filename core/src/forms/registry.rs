@@ -93,6 +93,7 @@ impl SpecialForm for DefunForm {
             &mut interpreter.jit,
             interpreter.script_batch.as_mut(),
             interpreter.forms.standard_bindings,
+            Some(&mut interpreter.local_session.cycles.borrow_mut()),
             interpreter
                 .local_session
                 .jit_explanation
@@ -101,10 +102,6 @@ impl SpecialForm for DefunForm {
             args,
             env,
         );
-        if let Ok(Some(Value::Symbol(name))) = &res {
-            env.borrow()
-                .publish_local_definition(name, &mut interpreter.local_session.cycles.borrow_mut());
-        }
         Box::pin(async move { res })
     }
 }

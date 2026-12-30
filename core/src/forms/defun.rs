@@ -737,13 +737,14 @@ pub fn defun(
     args: &[Value],
     env: &mut Rc<RefCell<Environment>>,
 ) -> Result<Option<Value>, EvalFailure> {
-    defun_with_explanation(jit, None, true, None, args, env)
+    defun_with_explanation(jit, None, true, None, None, args, env)
 }
 
 pub(crate) fn defun_with_explanation(
     jit: &mut JIT,
     batch: Option<&mut Vec<crate::ast::FuncDef>>,
     standard_bindings: bool,
+    cycles: Option<&mut crate::jit::Candidates>,
     explanation: Option<(&JitExplanation, &FormRegistry)>,
     args: &[Value],
     env: &mut Rc<RefCell<Environment>>,
@@ -799,7 +800,8 @@ pub(crate) fn defun_with_explanation(
             jit_code: None,
             env: Some(env.clone()),
         };
-        env.borrow_mut().set(func_name.clone(), function);
+        env.borrow_mut()
+            .set_definition(&func_name, function, cycles);
         return Ok(Some(Value::Symbol(func_name)));
     }
 
@@ -897,7 +899,7 @@ pub(crate) fn defun_with_explanation(
         jit_code,
         env: Some(captured),
     };
-    env.borrow_mut().set(func_name.clone(), func);
+    env.borrow_mut().set_definition(&func_name, func, cycles);
     if let Some(dependencies) = dependencies {
         env.borrow_mut()
             .pending_jit

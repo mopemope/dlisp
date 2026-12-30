@@ -306,13 +306,22 @@ impl Environment {
     // A local definition may be introduced after a lambda. Publish it to
     // readers and track the new edges, which can close a recursive cycle
     // even after the original frame itself has gone away.
-    pub(crate) fn publish_local_definition(&self, name: &str, cycles: &mut crate::jit::Candidates) {
+    pub(crate) fn set_definition(
+        &mut self,
+        name: &str,
+        value: Value,
+        mut cycles: Option<&mut crate::jit::Candidates>,
+    ) {
         self.for_each_reader(name, |view| {
             view.borrow_mut()
                 .values
-                .insert(name.to_owned(), self.values[name].clone());
-            cycles.scope(view);
+                .insert(name.to_owned(), value.clone());
+            // The standalone Rust helper has no interpreter session.
+            if let Some(cycles) = cycles.as_deref_mut() {
+                cycles.scope(view);
+            }
         });
+        self.set(name.to_owned(), value);
     }
 
     // A pending definition can acquire code after its first publication.
@@ -334,6 +343,7 @@ impl Environment {
         for (names, view) in captures.views.borrow().iter() {
             if names.binary_search_by(|n| n.as_str().cmp(name)).is_ok()
                 && let Some(view) = view.upgrade()
+                && !std::ptr::eq(self, view.as_ptr())
             {
                 update(&view);
             }

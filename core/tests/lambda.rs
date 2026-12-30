@@ -434,3 +434,35 @@ async fn a_late_macro_can_supply_a_whole_let_binding() {
     .await;
     assert_eq!(result, Value::Integer(23));
 }
+
+#[tokio::test]
+async fn public_defun_publishes_to_itself_and_existing_local_readers() {
+    use dlisp_core::{environment::Environment, forms, parser::parse};
+    use std::{cell::RefCell, rc::Rc};
+
+    let mut interp = Interpreter::new();
+    let mut env = Rc::new(RefCell::new(Environment::new(Some(default_env()))));
+    // Use a different set of captures so this is a distinct reader.
+    env.borrow_mut().set("z".into(), Value::Integer(7));
+    let reader = interp
+        .eval(parse("(lambda () [f z])").unwrap().remove(0), &mut env)
+        .await
+        .unwrap();
+    let Value::List(definition) = parse("(defun f () f)").unwrap().remove(0) else {
+        unreachable!()
+    };
+    forms::defun::defun(&mut interp.jit, &definition[1..], &mut env).unwrap();
+    let function = env.borrow().get("f").unwrap();
+    for closure in [function, reader] {
+        let Value::UserFunc {
+            env: Some(scope), ..
+        } = closure
+        else {
+            unreachable!()
+        };
+        assert!(matches!(
+            scope.borrow().get("f"),
+            Some(Value::UserFunc { .. })
+        ));
+    }
+}
