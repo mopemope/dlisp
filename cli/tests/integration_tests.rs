@@ -154,35 +154,35 @@ fn aot_entry_keeps_saved_functions_across_arity_changes() {
 }
 
 #[test]
-fn aot_entry_respects_conditional_function_assignment() {
+fn aot_entry_respects_conditional_cell_updates() {
     assert_aot_entry(
-        "(defun f () 1) (if false (setq f (lambda () 9)) nil)
-         (print (f)) (when true (setq f (lambda () 2))) (print (f))",
+        "(defvar f (local-cell (lambda () 1))) (if false (f (lambda () 9)) nil)
+         (print ((f))) (when true (f (lambda () 2))) (print ((f)))",
         "1\n2\n",
     );
 }
 
 #[test]
-fn aot_entry_tracks_function_assignments_inside_nested_forms() {
+fn aot_entry_tracks_cell_updates_inside_nested_forms() {
     assert_aot_entry(
-        "(defun f () 1)
-         (defun change () (if true (setq f (lambda () 9)) nil))
-         (change) (print (f))
-         (defun g () 2)
-         (try (setq g (lambda () 3)) (catch e nil)) (print (g))
-         (defun h () 4)
-         (cond (true (setq h (lambda () 5)))) (print (h))
-         (let ((h 1)) (setq h 7) (print h)) (print (h))",
+        "(defvar f (local-cell (lambda () 1)))
+         (defun change () (if true (f (lambda () 9)) nil))
+         (change) (print ((f)))
+         (defvar g (local-cell (lambda () 2)))
+         (try (g (lambda () 3)) (catch e nil)) (print ((g)))
+         (defvar h (local-cell (lambda () 4)))
+         (cond (true (h (lambda () 5)))) (print ((h)))
+         (let* ((h 1) (h (+ h 6))) (print h)) (print ((h)))",
         "9\n3\n5\n7\n5\n",
     );
 }
 
 #[test]
-fn aot_entry_initializes_builtins_before_conditional_writes() {
+fn aot_entry_initializes_builtins_before_redefinition() {
     assert_aot_entry(
         "(print (+ 1 2) (abs -2))
-         (try (setq + (lambda (x y) 99)) (catch e (print (error-value e))))
-         (when true (setq abs (lambda (x) 10)))
+         (defun + (x y) 99)
+         (defun abs (x) 10)
          (print (+ 1 2) (abs -2))",
         "3 2\n99 10\n",
     );
@@ -208,7 +208,7 @@ fn aot_entry_resolves_unknown_names_at_the_point_of_use() {
          (print (try (later) (catch e (error-value e))))
          (print (try (other) (catch e :caught)))
          (print (try (setq unbound 1) (catch e (error-value e))))",
-        "Undefined symbol: absent\nUndefined symbol: missing\n:caught\nUndefined variable 'unbound'\n",
+        "Undefined symbol: absent\nUndefined symbol: missing\n:caught\nUndefined symbol: setq\n",
     );
 }
 
@@ -797,61 +797,26 @@ fn compile_preserves_existing_files_if_link_fails() {
 }
 
 #[test]
-fn top_level_setq_requires_an_existing_binding() {
-    for source in [
-        "(defvar typo) (setq typo 42)",
-        "(setq typo 42) (print typo)",
-        "(setq typo 42) (defmacro typo () 1)",
-        "(setq typo 42) (defvar typo 1)",
-        "(defvar found 0) (setq found 3 typo 4)",
-    ] {
-        let (_dir, script, output) = write_temp_script("unbound", source);
-        for compile in [false, true] {
-            let mut cmd = dlisp_cmd();
-            if compile {
-                cmd.arg("compile").arg("-o").arg(&output);
-            }
-            cmd.arg(&script)
-                .assert()
-                .failure()
-                .stderr(predicate::str::contains("Undefined variable 'typo'"));
-            assert!(!output.exists());
-        }
-    }
+fn removed_setq_is_an_ordinary_unbound_name_in_scripts_and_binaries() {
+    assert_aot_entry(
+        "(defvar x 1)
+         (print (try (setq x (print :never)) (catch e (error-value e))))
+         (print x)
+         (defun invoke (setq) (setq 6 7))
+         (print (invoke *))",
+        "Undefined symbol: setq\n1\n42\n",
+    );
 }
 
 #[test]
-fn top_level_setq_respects_sequential_definitions_and_macros() {
-    for source in [
-        "(setq live (progn (defvar live 1) 2)) (print live)",
-        "(progn (do (defvar live 1))) (setq live 2) (print live)",
-        "(if true (defvar live 1) nil) (setq live 2) (print live)",
-        "(when true (defvar live (if false 1))) (setq live 2) (print live)",
-        "(when true (defvar live (spawn (lambda () 1)))) (setq live 2) (print live)",
-        "(defmacro live () 1) (setq live 2) (print live)",
-    ] {
-        let (_dir, script, output) = write_temp_script("sequential", source);
-        dlisp_cmd().arg(&script).assert().success().stdout("2\n");
-        dlisp_cmd()
-            .arg("compile")
-            .arg(&script)
-            .arg("-o")
-            .arg(&output)
-            .assert()
-            .success();
-        Command::new(&output).assert().success().stdout("2\n");
-    }
-}
-
-#[test]
-fn setq_checks_conditionally_initialized_globals_at_runtime() {
+fn cell_access_checks_conditionally_initialized_globals_at_runtime() {
     let (_dir, script, output) = write_temp_script(
         "conditional",
         "(defvar enabled false)
-         (when enabled (defvar live 1))
-         (print (try (setq live 2) (catch e (error-value e))))",
+         (when enabled (defvar live (local-cell 1)))
+         (print (try (live 2) (catch e (error-value e))))",
     );
-    let expected = "Undefined variable 'live'\n";
+    let expected = "Undefined symbol: live\n";
     dlisp_cmd().arg(&script).assert().success().stdout(expected);
     dlisp_cmd()
         .arg("compile")
@@ -864,17 +829,17 @@ fn setq_checks_conditionally_initialized_globals_at_runtime() {
 }
 
 #[test]
-fn captured_assignments_cannot_initialize_skipped_globals() {
+fn captured_cell_updates_cannot_initialize_skipped_globals() {
     let (_dir, script, output) = write_temp_script(
         "conditional_closure",
-        "(when false (defvar live 1))
-         (defvar change (lambda () (setq live 2)))
+        "(when false (defvar live (local-cell 1)))
+         (defvar change (lambda () (live 2)))
          (print (try (change) (catch e (error-value e))))
-         (let* ((live 4) (set-local (lambda () (setq live 5))))
-           (set-local) (print live))
-         (print (try (setq live 3) (catch e (error-value e))))",
+         (let* ((live (local-cell 4)) (set-local (lambda () (live 5))))
+           (set-local) (print (live)))
+         (print (try (live 3) (catch e (error-value e))))",
     );
-    let expected = "Undefined variable 'live'\n5\nUndefined variable 'live'\n";
+    let expected = "Undefined symbol: live\n5\nUndefined symbol: live\n";
     dlisp_cmd().arg(&script).assert().success().stdout(expected);
     dlisp_cmd()
         .arg("compile")
@@ -887,12 +852,12 @@ fn captured_assignments_cannot_initialize_skipped_globals() {
 }
 
 #[test]
-fn reassignable_main_keeps_its_lisp_name() {
+fn redefined_main_keeps_its_lisp_name() {
     for (source, expected) in [
-        ("(defun main () (print 1)) (setq main nil)", ""),
+        ("(defun main () (print 1)) (defun main () nil)", ""),
         (
             r#"(defun type-of (x) "no") (defun main () (print 1))
-             (setq main (lambda () (print 2)))"#,
+             (defun main () (print 2))"#,
             "2\n",
         ),
         (
@@ -902,7 +867,7 @@ fn reassignable_main_keeps_its_lisp_name() {
         (
             "(defun main () (print 1))
           (defvar saved main)
-          (setq main (lambda () (print 2))) (saved)",
+          (defun main () (print 2)) (saved)",
             "1\n2\n",
         ),
     ] {
@@ -970,7 +935,7 @@ fn aot_respects_definition_order_before_arguments_and_side_effects() {
 }
 
 #[test]
-fn top_level_setq_preserves_the_existing_function_until_assignment() {
+fn redefinition_preserves_saved_function_values() {
     let (_dir, script, output) = write_temp_script(
         "rebind",
         r#"(defun f (n &rest extra) (+ n (count extra)))
@@ -978,7 +943,7 @@ fn top_level_setq_preserves_the_existing_function_until_assignment() {
            (defvar original f)
            (defvar current (lambda () (f 1)))
            (print (current))
-           (setq f (let ((prev f)) (lambda (x) (+ (prev x) 10))))
+           (defun f (x) (+ (original x) 10))
            (print (f 2))
            (print (current))
            (print (original 3 4 5))"#,
@@ -1005,11 +970,11 @@ fn top_level_setq_preserves_the_existing_function_until_assignment() {
 }
 
 #[test]
-fn top_level_setq_can_replace_existing_functions() {
+fn defun_can_replace_existing_functions() {
     let (_dir, script, output) = write_temp_script(
         "rebind",
-        "(defun f () 1) (setq f (lambda () 2))
-         (setq string-length (lambda (x) x)) (print (string-length (f)))",
+        "(defun f () 1) (defun f () 2)
+         (defun string-length (x) x) (print (string-length (f)))",
     );
     dlisp_cmd().arg(&script).assert().success().stdout("2\n");
     dlisp_cmd()
@@ -1027,12 +992,12 @@ fn test_compile_executes_top_level_and_global_state() {
     let (_dir, script, output) = write_temp_script(
         "compiled_globals",
         r#"
-(defvar greeting "hello from global")
-(setq greeting "hello from setq")
+(defvar greeting (atom "hello from global"))
+(reset! greeting "hello from atom")
 (print "Top level init")
 
 (defun main ()
-  (print greeting))
+  (print (deref greeting)))
 "#,
     );
 
@@ -1049,7 +1014,7 @@ fn test_compile_executes_top_level_and_global_state() {
         .assert()
         .success()
         .stdout(predicate::str::contains("Top level init"))
-        .stdout(predicate::str::contains("hello from setq"));
+        .stdout(predicate::str::contains("hello from atom"));
 }
 
 #[test]
@@ -1137,7 +1102,7 @@ fn spawn_argument_effects_are_visible_to_the_jit_return_check() {
         "spawn_return",
         r#"(defun sink (value) 0)
            (defun assigned ()
-             (let ((x nil)) (spawn sink (setq x (lambda () 7))) x))
+             (let ((x (local-cell nil))) (spawn sink (x (lambda () 7))) (x)))
            (defun thrown ()
              (try (spawn sink (throw (lambda () 8))) (catch e (error-value e))))
            (let ((f (assigned)) (g (thrown))) (print (f)) (print (g)))"#,
@@ -1168,23 +1133,23 @@ fn test_compile_supports_loops_and_higher_order_predicates() {
         "compiled_loops_parity",
         r#"
 (defun w-sum (n)
-  (let ((acc 0) (i 0))
-    (while (< i n)
-      (setq acc (+ acc i))
-      (setq i (+ i 1)))
-    acc))
+  (let ((acc (atom 0)) (i (atom 0)))
+    (while (< (deref i) n)
+      (reset! acc (+ (deref acc) (deref i)))
+      (reset! i (+ (deref i) 1)))
+    (deref acc)))
 
 (defun d-accum (n)
-  (let ((acc 0))
+  (let ((acc (atom 0)))
     (dotimes (k n)
-      (setq acc (+ acc k)))
-    acc))
+      (reset! acc (+ (deref acc) k)))
+    (deref acc)))
 
 (defun dl-sum (xs)
-  (let ((acc 0))
+  (let ((acc (atom 0)))
     (dolist (x xs)
-      (setq acc (+ acc x)))
-    acc))
+      (reset! acc (+ (deref acc) x)))
+    (deref acc)))
 
 (defun main ()
   (print (w-sum 5))
@@ -1458,11 +1423,11 @@ fn test_compile_try_throw_across_functions_and_loop() {
   (print (safe-sq -3))
   (let ((g (lambda () (throw :from-lambda))))
     (print (try (g) (catch e (error-value e)))))
-  (let ((i 0) (caught 0))
-    (while (< i 10)
-      (try (if (= (% i 2) 0) (throw :even) i) (catch e (setq caught (+ caught 1))))
-      (setq i (+ i 1)))
-    (print caught)))
+  (let ((i (atom 0)) (caught (atom 0)))
+    (while (< (deref i) 10)
+      (try (if (= (% (deref i) 2) 0) (throw :even) (deref i)) (catch e (reset! caught (+ (deref caught) 1))))
+      (reset! i (+ (deref i) 1)))
+    (print (deref caught))))
 "#,
     );
 
@@ -1755,7 +1720,7 @@ fn runtime_location_in_interpreted_function_survives_module_return() {
         ));
     fs::write(
         &script,
-        "(require \"./lib.lisp\")\n(setq broken (lambda () replacement))\n(broken)",
+        "(require \"./lib.lisp\")\n(defun broken () replacement)\n(broken)",
     )
     .unwrap();
     dlisp_cmd()
@@ -1764,7 +1729,7 @@ fn runtime_location_in_interpreted_function_survives_module_return() {
         .code(1)
         .stderr(predicate::str::contains("lib.lisp").not())
         .stderr(predicate::str::contains(
-            "caller.lisp:3:1: Error: Undefined symbol: replacement",
+            "caller.lisp:2:18: Error: Undefined symbol: replacement",
         ));
 }
 
@@ -1981,15 +1946,15 @@ fn local_imports_link_lexical_forms_before_any_initialization() {
         (defun choose (x) (+ x k))
         (defun invoke (f x) (f x))
         (defun calc (xs)
-          (let ((n 0))
-            (dolist (x xs) (setq n (+ n x)))
-            (dotimes (i k) (setq n (+ n i)))
+          (let ((n (atom 0)))
+            (dolist (x xs) (reset! n (+ (deref n) x)))
+            (dotimes (i k) (reset! n (+ (deref n) i)))
             (loop [k 1 acc k]
-              (try (cond ((> k 0) (recur 0 (+ acc n)))
+              (try (cond ((> k 0) (recur 0 (+ acc (deref n))))
                          (true (throw acc)))
                    (catch k
                      [(error-value k) (map choose xs)
-                      (invoke (lambda (x) (+ x n)) 3)
+                      (invoke (lambda (x) (+ x (deref n))) 3)
                       (reduce + 0 xs)])))))
         (export calc)
         (print (calc [4]))"#,
@@ -2224,9 +2189,9 @@ fn local_imports_resolve_macro_results_and_lexical_callbacks() {
         (defmacro f (x) 99)
         (defun sum (x &rest xs) (reduce + x xs))
         (defun run ()
-          (let ((s 0))
-            (dotimes (f 3) (setq s (+ s f)))
-            [s (get (kv) :n) ((lambda (f) (f 9)) (lambda (x) (+ x 1)))]))
+          (let ((s (atom 0)))
+            (dotimes (f 3) (reset! s (+ (deref s) f)))
+            [(deref s) (get (kv) :n) ((lambda (f) (f 9)) (lambda (x) (+ x 1)))]))
         (export run answer sum f)"#,
     )
     .unwrap();
@@ -2366,7 +2331,7 @@ fn local_imports_check_library_declarations_without_running_macros() {
         dir.path().join("lib.lisp"),
         r#"
         (import "dep.lisp" :as d)
-        (defmacro update-n () (setq d/n 0) d/n)
+        (defmacro update-n () '(defun m/update-n () d/n))
         (export update-n)"#,
     )
     .unwrap();
@@ -2377,7 +2342,7 @@ fn local_imports_check_library_declarations_without_running_macros() {
             .arg(&entry)
             .assert()
             .code(1)
-            .stderr(predicate::str::contains("d/n"));
+            .stderr(predicate::str::contains("cannot redefine imported name"));
     }
 }
 
@@ -2447,11 +2412,8 @@ fn local_imports_jit_relayed_hierarchy_updates() {
         &entry,
         r#"
         (import "relay.lisp" :as r)
-        (defvar *hierarchy* nil)
-        (defun install ()
-          (r/attach :kitten :cat)
-          (setq *hierarchy* (lambda () (r/related :kitten :cat)))
-          nil)
+        (defun *hierarchy* () (r/related :kitten :cat))
+        (defun install () (r/attach :kitten :cat) nil)
         (install)
         (print (*hierarchy*))"#,
     )
@@ -2462,9 +2424,7 @@ fn local_imports_jit_relayed_hierarchy_updates() {
         .assert()
         .success()
         .stdout("true\n")
-        .stderr(predicate::str::contains(
-            "JIT install: compiled (interpreter boundary: possible closure storage",
-        ));
+        .stderr(predicate::str::contains("JIT install: compiled\n"));
 }
 
 #[test]
@@ -2480,8 +2440,8 @@ fn aot_eval_callbacks_validate_before_running_and_preserve_bindings() {
         (print (map (lambda (x) (eval (list '+ x 1))) [1 3]))
         (print (try ((nth saved 0) '(+ 1 (load "unused"))) (catch e :unsupported)))
         (print ((nth saved 0) 7))
-        (defvar form 1)
-        (dotimes (i 63) (setq form (list '+ 1 form)))
+        (defvar form (loop [i 0 expr 1]
+                       (if (< i 63) (recur (+ i 1) (list '+ 1 expr)) expr)))
         (print (apply-form form))
         (print (try (apply-form (list '+ 1 form)) (catch e :limit)))
         (print (apply-form '(+ 1 2)))
@@ -2513,8 +2473,8 @@ fn aot_eval_catches_missing_globals_returned_by_helpers() {
         (print (try ((lambda () (eval (list '+ 1 (g))))) (catch e :list)))
         (print (try ((lambda () (eval '(g)))) (catch e :quoted)))
         (print (try ((lambda () (eval 'later))) (catch e :early)))
-        (print (try ((lambda () (eval '(setq later 4)))) (catch e :write)))
-        (defun writer () (setq later 8))
+        (print (try ((lambda () (eval '(later 4)))) (catch e :write)))
+        (defun writer () (later 8))
         (print (try ((lambda () (eval '(writer)))) (catch e :indirect)))
         (defvar later nil)
         (print ((lambda () (eval 'later))))"#,
@@ -2548,7 +2508,7 @@ fn aot_eval_rejects_noncallbacks_and_invalid_quoted_code() {
         "(map (lambda (x) (eval '(unknown x))) [1])",
         "(map (lambda (x) (eval '(defvar n x))) [1])",
         "(defmacro m (x) x) (map (lambda (x) (eval '(m x))) [1])",
-        r#"(import "m.lisp" :as m) (map (lambda (x) (eval '(setq m/n x))) [1])"#,
+        r#"(import "m.lisp" :as m) (map (lambda (x) (eval '(defvar m/n x))) [1])"#,
     ] {
         fs::write(&entry, source).unwrap();
         dlisp_cmd()
@@ -2576,21 +2536,20 @@ fn local_imports_eval_callbacks_match_jit_and_aot() {
         (print (t/report '(+ 5 6)))
         (print (try (t/report '(load "unused")) (catch e :rejected)))
         (print (t/report 12))
-        (defvar amount 10)
-        (t/install (lambda (x) (eval '(+ amount x))))
-        (setq amount 20)
+        (defun amount () 10)
+        (t/install (lambda (x) (eval '(+ (amount) x))))
+        (defun amount () 20)
         (print (t/report 2))
-        (let ((n 3))
-          (t/install (lambda (x) (eval '(setq n (+ n x)))))
-          (setq n 40)
-          (print (t/report 2))
+        (let ((n 40))
+          (t/install (lambda (x) (eval '(+ n x))))
+          (let ((n 3)) (print (t/report 2)))
           (print n))
         (print (t/report 1))
         (defun run-form (x) (eval x))
         (t/install run-form)
         (print (try (t/report '(/ 1 0)) (catch e :caught)))
         (print (t/report '(if (< 2 3) (* 2 3) (/ 1 0))))
-        (setq + (lambda (a b) 77))
+        (defun + (a b) 77)
         (print (t/report '(+ 1 2)))"#,
     );
     fs::write(
@@ -2603,7 +2562,7 @@ fn local_imports_eval_callbacks_match_jit_and_aot() {
         (export install report)"#,
     )
     .unwrap();
-    let expected = ":eval\n11\n:eval\n:rejected\n:eval\n12\n22\n42\n42\n43\n:caught\n6\n77\n";
+    let expected = ":eval\n11\n:eval\n:rejected\n:eval\n12\n22\n42\n40\n41\n:caught\n6\n77\n";
     let result = dlisp_cmd()
         .arg("--explain-jit")
         .arg(&entry)
@@ -2658,7 +2617,7 @@ fn local_imports_registry_links_existing_globals_and_public_names() {
             (defun use-alias () (alias))
             (import "methods.lisp" :as m)
             (m/install (lambda (x) (alias)))
-            (setq + (lambda (a b) 88))
+            (defun + (a b) 88)
             (print (use-alias)) (print (m/report nil))"#,
             "88\n88\n",
         ),
@@ -2667,7 +2626,7 @@ fn local_imports_registry_links_existing_globals_and_public_names() {
             (defun f () (+ 1 2))
             (import "methods.lisp" :as m)
             (m/install (lambda (x) (f)))
-            (setq + (lambda (a b) 88))
+            (defun + (a b) 88)
             (print (f)) (print (m/report nil))"#,
             "88\n88\n",
         ),
@@ -2731,22 +2690,22 @@ fn local_imports_jit_registry_callbacks_follow_rebindings() {
         (print (t/report))
         (register)
         (print (t/report))
-        (setq + (lambda (x y) 88))
+        (defun + (x y) 88)
         (print (t/report))
         (r/install (lambda () (+ 3 2)))
-        (setq + (lambda (x y) 89))
+        (defun + (x y) 89)
         (print (t/report))
         (r/install (build 4))
-        (setq + (lambda (x y) (- x y)))
+        (defun + (x y) (- x y))
         (print (t/report))
         (from-global)
-        (setq + (lambda (x y) 90))
+        (defun + (x y) 90)
         (print (t/report))
         (outer)
-        (setq + (lambda (x y) 91))
+        (defun + (x y) 91)
         (print (t/report))
         (r/install-many [early])
-        (setq + (lambda (x y) 92))
+        (defun + (x y) 92)
         (print (t/report))
         (r/install (lambda () 55))
         (print (t/report))"#,
@@ -3002,7 +2961,7 @@ fn local_imports_clojure_guards_registry_writes_and_uninitialized_dispatch() {
             format!(
                 r#"
             (require "clojure")
-            (defmacro corrupt () '(setq {key} 42))
+            (defmacro corrupt () '(defvar {key} 42))
             (defun f () (corrupt)) (export f)"#
             ),
         )
@@ -3013,7 +2972,7 @@ fn local_imports_clojure_guards_registry_writes_and_uninitialized_dispatch() {
                 .arg(&entry)
                 .assert()
                 .failure()
-                .stderr(predicate::str::contains("cannot assign non-local"));
+                .stderr(predicate::str::contains("defvar"));
         }
     }
     // A forward call can indirectly read a private slot before initialization.
@@ -3046,7 +3005,7 @@ fn local_imports_reject_out_of_scope_references_without_side_effects() {
         ("(cond (true 1) (false leaked))", "leaked"),
         ("(loop [x 0] (lambda () (recur 1)))", "recur"),
         ("(loop [x 0 y] x)", "even number"),
-        ("(setq constant 2)", "constant"),
+        ("(defvar constant 2)", "defvar"),
         ("(lambda (load) (load 1))", "load"),
         ("(lambda (x) (leaked x))", "leaked"),
         ("((if true leaked abs) 0)", "leaked"),
@@ -3176,9 +3135,9 @@ fn local_imports_reject_writes_before_expanding_their_values() {
     let (dir, script, _) = write_temp_script("entry", "");
     fs::write(dir.path().join("m.lisp"), "(defvar n 7) (export n)").unwrap();
     for expr in [
-        "(setq m/n (side))",
-        "(defun f () (setq m/n (side)))",
-        "(let ((m/n (setq m/n (side)))) m/n)",
+        "(defvar m/n (side))",
+        "(defun m/n () (side))",
+        "(defmacro m/n () (side))",
     ] {
         fs::write(
             &script,
@@ -3211,8 +3170,8 @@ fn local_imports_validate_bindings_after_macro_expansion() {
     fs::write(dir.path().join("dep.lisp"), "(defvar n 7) (export n)").unwrap();
     let import = r#"(import "dep.lisp" :as d)"#;
     for forbidden in [
-        "(defmacro bind (a b c) '(x 2)) (loop (bind 1 d/n 2) (setq d/n 55))",
-        "(defmacro catch (a b) '(setq d/n 55)) (try (catch d/n 0))",
+        "(defmacro bind (a b c) '(x 2)) (loop (bind 1 d/n 2) (defvar d/n 55))",
+        "(defmacro catch (a b) '(defvar d/n 55)) (try (catch d/n 0))",
     ] {
         fs::write(&script, format!("{import} {forbidden}")).unwrap();
         for compile in [true, false] {
@@ -3232,13 +3191,13 @@ fn local_imports_validate_bindings_after_macro_expansion() {
         format!(
             "{import}
         (defmacro bind () '(d/n 2))
-        (defmacro handler () '(catch d/n (setq d/n 55)))
+        (defmacro handler () '(catch d/n (+ (error-value d/n) 48)))
         (defmacro local-name () 'd/n)
         (defun main ()
-          (print (loop (bind) (setq d/n 11)))
+          (print (loop (bind) (+ d/n 9)))
           (print (try (throw 7) (handler)))
-          (print (try (throw 7) (catch (local-name) (setq d/n 22))))
-          (print (let* ((bind) (v (setq d/n 33))) v))
+          (print (try (throw 7) (catch (local-name) (+ (error-value d/n) 15))))
+          (print (let* ((bind) (v (+ d/n 31))) v))
           (print d/n))"
         ),
     )
@@ -3268,7 +3227,7 @@ fn local_imports_respect_qualified_lexical_bindings() {
         r#"(import "m.lisp" :as m)
            (defmacro with-local (x body) `(let ((,x 9)) ,body))
            (defun main ()
-             (with-local m/n (progn (setq m/n (+ m/n 1)) (print (m/f m/n))))
+             (with-local m/n (let ((m/n (+ m/n 1))) (print (m/f m/n))))
              (print m/n))"#,
     );
     fs::write(dir.path().join("dep.lisp"), "(defvar n 7) (export n)").unwrap();
@@ -3560,7 +3519,7 @@ fn check_modules_rejects_invalid_graphs_and_aliases() {
         r#"(import "lib.lisp" :as lib) (import "lib.lisp" :as lib)"#,
         r#"(defvar lib/x 1) (import "lib.lisp" :as lib)"#,
         r#"(import "lib.lisp" :as lib) (defun lib () 1)"#,
-        r#"(import "lib.lisp" :as lib) (setq lib/x 2)"#,
+        r#"(import "lib.lisp" :as lib) (defvar lib/x 2)"#,
         r#"(import "lib.lisp" :as print)"#,
         r#"(import path :as lib)"#,
     ] {

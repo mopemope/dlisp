@@ -42,7 +42,7 @@ impl PendingJit {
         self.callers.contains_key(name)
     }
 
-    // prepare_globals and setq can publish or reactivate a binding
+    // Global publication can resolve a pending binding
     // before the next defun, even under an unrelated name.
     pub fn slot_changed(&mut self, name: &str) {
         if self.waiting_for(name) {
@@ -189,64 +189,12 @@ impl Environment {
     }
 
     pub(crate) fn published(&self, name: &str) -> bool {
-        self.global_slot(name, true)
-    }
-
-    pub(crate) fn global_slot(&self, name: &str, require_active: bool) -> bool {
         if self.values.contains_key(name) {
-            self.globals
-                .get(name)
-                .is_some_and(|g| !require_active || g.active())
+            self.globals.get(name).is_some_and(|g| g.active())
         } else {
             self.parent
                 .as_ref()
-                .is_some_and(|p| p.borrow().global_slot(name, require_active))
-        }
-    }
-
-    pub fn assign(&mut self, name: &str, value: Value) -> Result<(), String> {
-        let root = if self.global_slot(name, false) {
-            unsafe {
-                crate::jit_runner::value_to_runtime(&value).map(|v| dlisp_runtime::gc::Root::new(v))
-            }
-        } else {
-            None
-        };
-        self.assign_value(name, value, root)
-    }
-
-    pub(crate) fn assign_value(
-        &mut self,
-        name: &str,
-        value: Value,
-        root: Option<dlisp_runtime::gc::Root>,
-    ) -> Result<(), String> {
-        if self.imports.reserved(name) {
-            return Err(format!("cannot assign imported name '{name}'"));
-        }
-        if self.values.contains_key(name) {
-            if let Some(slot) = self.live.shared(name) {
-                slot.write(&value);
-                return Ok(());
-            }
-            if let Some(slot) = self.globals.get_mut(name) {
-                if let Some(root) = root {
-                    slot.store(root);
-                    self.pending_jit.slot_changed(name);
-                } else {
-                    // Keep the slot so a later representable assignment can
-                    // reactivate already-compiled readers.
-                    slot.invalidate();
-                }
-            }
-            self.pending_jit.remove(name);
-            self.function_sources.remove(name);
-            self.values.insert(name.to_string(), value);
-            Ok(())
-        } else if let Some(parent) = &self.parent {
-            parent.borrow_mut().assign_value(name, value, root)
-        } else {
-            Err(format!("Undefined variable '{}'", name))
+                .is_some_and(|p| p.borrow().published(name))
         }
     }
 

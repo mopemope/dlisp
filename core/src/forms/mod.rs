@@ -21,7 +21,6 @@ pub mod quote;
 pub(crate) mod records;
 pub mod registry;
 pub mod require;
-pub mod setq;
 pub mod spawn;
 pub mod throw;
 pub mod try_catch;

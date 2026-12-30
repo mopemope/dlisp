@@ -13,9 +13,9 @@ fn parity(body: &str, expected: &str) {
 fn nested_throws_skip_writes_and_later_operands() {
     parity(
         r#"
-        (let ((x 0))
-          (print (try (setq x 1 x (throw :assign) x 3) (catch e (error-value e))))
-          (print x))
+        (let ((x (atom 0)))
+          (print (try (do (reset! x 1) (reset! x (throw :assign)) (reset! x 3)) (catch e (error-value e))))
+          (print (deref x)))
         (print (try (loop [i 1 j 2] (recur (throw :loop) (print :never))) (catch e (error-value e))))
         (print (try (not (throw :negate)) (catch e (error-value e))))
         (print (try (hash-map (throw :key) (print :never)) (catch e (error-value e))))

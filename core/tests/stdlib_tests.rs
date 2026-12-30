@@ -120,15 +120,15 @@ stdlib_test!(test_member_and_distinct, async {
 
 stdlib_test!(collection_loops_stop_and_keep_first_occurrences, async {
     check_core_expression(
-        r#"(let ((seen []) (keys-seen []))
+        r#"(let ((seen (atom [])) (keys-seen (atom [])))
              [(find-index (lambda (x)
-                            (setq seen (conj seen x))
+                            (reset! seen (conj (deref seen) x))
                             (if (= x :stop) true (if (= x :late) (throw x) false)))
                           '(nil false 0 :stop :late))
-              seen (find-index nil (list)) (count-while nil [])
-              (distinct-by (lambda (x) (setq keys-seen (conj keys-seen x)) (abs x))
+              (deref seen) (find-index nil (list)) (count-while nil [])
+              (distinct-by (lambda (x) (reset! keys-seen (conj (deref keys-seen) x)) (abs x))
                            '(1 -1 -2 2))
-              keys-seen (distinct-by nil nil) (distinct-by nil (list)) (distinct-by nil [])
+              (deref keys-seen) (distinct-by nil nil) (distinct-by nil (list)) (distinct-by nil [])
               (match {:k false} (({:k v} :when true) v) (_ (throw :unexpected)))])"#,
         &["find-index", "count-while", "distinct-by"],
         "[3 [nil false 0 :stop] nil 0 (1 -2) [1 -1 -2 2] nil () [] false]",
@@ -174,12 +174,12 @@ stdlib_test!(collection_callbacks_keep_the_callers_loop, async {
 stdlib_test!(collection_traversal_survives_rebound_arithmetic, async {
     let (mut i, mut e) = setup();
     let result = eval_str(
-        r#"(setq + (lambda (i delta) i))
-           (let ((seen []))
+        r#"(defun + (i delta) i)
+           (let ((seen (atom [])))
              [(find-index (lambda (x)
-                            (when (member? x seen) (throw :duplicate))
-                            (setq seen (conj seen x)) false) [1 2])
-              seen])"#,
+                            (when (member? x (deref seen)) (throw :duplicate))
+                            (reset! seen (conj (deref seen) x)) false) [1 2])
+              (deref seen)])"#,
         &mut i,
         &mut e,
     )
@@ -188,7 +188,7 @@ stdlib_test!(collection_traversal_survives_rebound_arithmetic, async {
     let (mut i, mut e) = setup();
     let result = eval_str(
         r#"(require "clojure")
-           (setq inc identity)
+           (defun inc (x) (identity x))
            (reduce (lambda (acc x)
                      (if (member? x acc) (throw :duplicate) (conj acc x)))
                    [] [1 2])"#,
@@ -206,7 +206,7 @@ stdlib_test!(collection_traversal_survives_rebound_arithmetic, async {
 stdlib_test!(range_prepends_before_advancing, async {
     let (mut i, mut e) = setup();
     let result = eval_str(
-        r#"(setq cons (lambda (x acc) (throw :prepend)))
+        r#"(defun cons (x acc) (throw :prepend))
            (try (range 9223372036854775806 9223372036854775807 2)
                 (catch e (error-value e)))"#,
         &mut i,
@@ -231,12 +231,12 @@ stdlib_test!(test_frequencies, async {
 stdlib_test!(group_by_preserves_order_and_calls_once_per_item, async {
     let source = r#"
       (defun grouped ()
-        (let* ((seen [])
+        (let* ((seen (atom []))
                (groups (group-by (lambda (x)
-                                   (setq seen (conj seen x))
+                                   (reset! seen (conj (deref seen) x))
                                    (if (= (% x 2) 0) nil :odd))
                                  [5 2 3 4 1 3])))
-          [(get groups :odd) (get groups nil) seen
+          [(get groups :odd) (get groups nil) (deref seen)
            (get (group-by (lambda (x) :all) '(nil false 0)) :all)
            (get (group-by identity [2 1 3]) 1)
            (count (group-by (lambda (x) (throw :unexpected)) nil))
@@ -360,7 +360,7 @@ stdlib_test!(partition_rejects_invalid_sizes_before_iterating, async {
     *jit_code = None;
     e.borrow_mut().set("partition".into(), partition);
     eval_str(
-        "(setq drop (lambda (n xs) (throw :unexpected-drop)))",
+        "(defun drop (n xs) (throw :unexpected-drop))",
         &mut i,
         &mut e,
     )
@@ -581,8 +581,8 @@ stdlib_test!(test_match_map_and_nested_patterns, async {
     // The scrutinee is evaluated exactly once (side effects happen once).
     assert_eq!(
         eval_str(
-            "(defvar calls 0) (defvar once (lambda () (setq calls (+ calls 1)) 9)) \
-             (match (once) (9 :nine)) calls",
+            "(defvar calls (atom 0)) (defvar once (lambda () (reset! calls (+ (deref calls) 1)) 9)) \
+             (match (once) (9 :nine)) (deref calls)",
             &mut i,
             &mut e
         )
@@ -677,14 +677,14 @@ stdlib_test!(
         let source = r#"
       (defun transform-sample ()
         (let ((positive (lambda (x) (> x 0)))
-              (seen 0))
+              (seen (atom 0)))
           [(keep (lambda (x) x) [nil false 0 (list) 2])
            (keep-indexed (lambda (i x) (if x i nil)) '(true false true))
            (remove positive '(1 0 -2 3))
            (take-while positive [2 3 0 4])
            (drop-while positive '(2 3 0 4))
-           (split-with (lambda (x) (setq seen (+ seen 1)) (> x 0)) [2 3 0 4])
-           seen
+           (split-with (lambda (x) (reset! seen (+ (deref seen) 1)) (> x 0)) [2 3 0 4])
+           (deref seen)
            (count-while positive nil)
            (get (zipmap [:a :b :a :c] '(1 nil 3)) :a)
            (contains? (zipmap [:a :b] [1 nil]) :b)
@@ -732,12 +732,12 @@ stdlib_test!(
 stdlib_test!(agent_data_helpers_match_with_and_without_jit, async {
     let source = r#"
       (defun data-sample ()
-        (let ((x :outer) (seen 0) (tested 0))
+        (let ((x :outer) (seen (atom 0)) (tested (atom 0)))
           [(if-let (x 0) :wrong x)
            (if-some [x false] x :wrong)
            (if-some (x nil) :wrong x)
-           (when-some (y (do (setq seen (+ seen 1)) 0)) (inc y))
-           seen
+           (when-some (y (do (reset! seen (+ (deref seen) 1)) 0)) (inc y))
+           (deref seen)
            (some->> [1 2 3] (map inc) (filter positive?) sum)
            (some->> nil inc)
            (get-in-or {:rows [{:a nil}]} [:rows 0 :a] :missing)
@@ -749,8 +749,8 @@ stdlib_test!(agent_data_helpers_match_with_and_without_jit, async {
            (distinct-by identity '(nil false 0 nil false))
            (sum nil)
            (sum-by abs [-2 3])
-           (find-index (lambda (v) (setq tested (+ tested 1)) (= v 0)) [0 1])
-           tested
+           (find-index (lambda (v) (reset! tested (+ (deref tested) 1)) (= v 0)) [0 1])
+           (deref tested)
            (find-index positive? [-1 0])
            (split-at 2 [1 2 3])
            (not-empty [])
@@ -912,16 +912,16 @@ stdlib_test!(
         // The failing child is never added to the cleanup group.
         assert_eq!(
             eval_str(
-                r#"(defvar launched 0) (defvar stopped 0)
-                    (setq supervise (lambda (opts f &rest args)
-                        (setq launched (+ launched 1))
-                        (if (= launched 2) (throw :launch) :running)))
-                    (setq supervisor-stop (lambda (group) (setq stopped (count group))))
+                r#"(defvar launched (atom 0)) (defvar stopped (atom 0))
+                    (defun supervise (opts f &rest args)
+                        (reset! launched (+ (deref launched) 1))
+                        (if (= (deref launched) 2) (throw :launch) :running))
+                    (defun supervisor-stop (group) (reset! stopped (count group)))
                     (defvar original-cdr cdr)
-                    (setq cdr (lambda (xs) (throw :tail)))
+                    (defun cdr (xs) (throw :tail))
                     (try (supervisor-start {:a [{} +] :b [{} +]})
-                         (catch e (setq cdr original-cdr)
-                                  (if (= (error-value e) :launch) stopped -1)))"#,
+                         (catch e (defun cdr (xs) (original-cdr xs))
+                                  (if (= (error-value e) :launch) (deref stopped) -1)))"#,
                 &mut interpreter,
                 &mut env
             )
@@ -1027,15 +1027,15 @@ async fn check_expression(module: &str, body: &str, helpers: &[&str], expected: 
 
 stdlib_test!(clojure_function_combinators, async {
     check_core_expression(
-        r#"(let* ((seen [])
-                  (f (partial vector (do (setq seen (conj seen :prefix)) :a) :b))
-                  (g (juxt (lambda (x) (setq seen (conj seen :first)) (inc x))
-                           (lambda (x) (setq seen (conj seen :second)) (dec x))))
+        r#"(let* ((seen (atom []))
+                  (f (partial vector (do (reset! seen (conj (deref seen) :prefix)) :a) :b))
+                  (g (juxt (lambda (x) (reset! seen (conj (deref seen) :first)) (inc x))
+                           (lambda (x) (reset! seen (conj (deref seen) :second)) (dec x))))
                   (defaults (fnil vector 1 2 3)))
              [((comp) false) ((comp +) 2 3) ((comp inc abs -) 2 7)
               (f) (f :c :d) ((partial +) 1 2)
               ((complement <) 3 2) ((complement identity) 0)
-              (g 5) seen ((juxt + * -) 5 3)
+              (g 5) (deref seen) ((juxt + * -) 5 3)
               (defaults nil false 0 nil) (defaults nil nil)
               (get (update {} :n (fnil + 0) 7) :n)
               (try (defaults nil) (catch e :arity))
@@ -1050,13 +1050,13 @@ stdlib_test!(clojure_combinators_preserve_nested_callback_writes, async {
     let (mut i, mut e) = setup();
     eval_str(
         "(defun through-comp ()
-           (let ((g nil))
-             (((comp identity (lambda () (lambda () (setq g (lambda () 5)))))))
-             g))
+           (let ((g (local-cell nil)))
+             (((comp identity (lambda () (lambda () (g (lambda () 5)))))))
+             (g)))
          (defun through-juxt ()
-           (let ((g nil))
-             ((nth ((juxt (lambda () (lambda () (setq g (lambda () 6)))))) 0))
-             g))",
+           (let ((g (local-cell nil)))
+             ((nth ((juxt (lambda () (lambda () (g (lambda () 6)))))) 0))
+             (g)))",
         &mut i,
         &mut e,
     )
@@ -1078,16 +1078,16 @@ stdlib_test!(clojure_combinators_preserve_nested_callback_writes, async {
 
 stdlib_test!(clojure_threading_orders_tests_and_effects, async {
     check_core_expression(
-        r#"(let ((trace []) (n 10))
-             [(cond-> (do (setq trace (conj trace :start)) n)
-                (do (setq trace (conj trace :a)) false) (+ (throw :skipped))
-                (do (setq trace (conj trace :b)) true) (- 3)
+        r#"(let ((trace (atom [])) (n 10))
+             [(cond-> (do (reset! trace (conj (deref trace) :start)) n)
+                (do (reset! trace (conj (deref trace) :a)) false) (+ (throw :skipped))
+                (do (reset! trace (conj (deref trace) :b)) true) (- 3)
                 true inc)
-              trace (cond->> 3 true (- 10) true dec)
+              (deref trace) (cond->> 3 true (- 10) true dec)
               (cond-> nil true (list 1)) (cond->> false) (cond-> 0)
-              (deref (doto (do (setq trace (conj trace :once)) (atom 2))
+              (deref (doto (do (reset! trace (conj (deref trace) :once)) (atom 2))
                        (swap! + 1) (swap! * 4)))
-              trace (doto n) (doto n inc dec)])"#,
+              (deref trace) (doto n) (doto n inc dec)])"#,
         &["expand-conditional-thread"],
         "[8 [:start :a :b] 6 (nil 1) false 0 12 [:start :a :b :once] 10 10]",
     )
@@ -1098,15 +1098,15 @@ stdlib_test!(
     clojure_macros_reject_invalid_clauses_before_evaluation,
     async {
         let (mut i, mut e) = setup();
-        eval_str("(defvar seen false)", &mut i, &mut e).await;
+        eval_str("(defvar seen (atom false))", &mut i, &mut e).await;
         for (expr, message) in [
-            ("(cond-> (setq seen true) true)", "test/form pairs"),
+            ("(cond-> (reset! seen true) true)", "test/form pairs"),
             ("(cond->> 1 false inc true)", "test/form pairs"),
             ("(for [] 1)", "binding pairs"),
             ("(doseq [x] x)", "binding pairs"),
             ("(for [:when true x [1]] x)", "binding pairs"),
             (
-                "(for [x (setq seen true) :bad true] x)",
+                "(for [x (reset! seen true) :bad true] x)",
                 "unknown comprehension modifier",
             ),
             ("(doseq [x [] :let [y]] y)", ":let requires"),
@@ -1119,7 +1119,10 @@ stdlib_test!(
             let diagnostic = error.diagnostic("Error", i.last_error.take().as_ref());
             assert!(diagnostic.contains(message), "{expr}: {diagnostic}");
         }
-        assert_eq!(e.borrow().get("seen"), Some(Value::Bool(false)));
+        assert_eq!(
+            eval_str("(deref seen)", &mut i, &mut e).await,
+            Value::Bool(false)
+        );
     }
 );
 
@@ -1152,18 +1155,18 @@ stdlib_test!(
 
 stdlib_test!(clojure_comprehensions_scope_modifiers_per_binding, async {
     check_core_expression(
-        r#"(let ((seen []) (calls 0) (x :outer))
+        r#"(let ((seen (atom [])) (calls (atom 0)) (x :outer))
             [(for [x [1 2 3] :when (/= x 2)
-                   y (do (setq calls (inc calls)) (range 5))
+                   y (do (reset! calls (inc (deref calls))) (range 5))
                    :while (< y x) :let [a (+ x y) b (inc a)] :when (> b 2)]
                [x y b])
-             calls x (for [v '(nil false 0)] v) (for [v nil] (throw v))
+             (deref calls) x (for [v '(nil false 0)] v) (for [v nil] (throw v))
              (let ((get nil) (conj nil) (nth nil) (keys nil) (map? nil))
                (for [[k v] {:a 3}] [k v]))
              (sort (for [n #{2 3 2}] n))
              (doseq [x '(1 2) y [0 1 2] :when y :while (< y 2)]
-               (setq seen (conj seen [x y])) false)
-             seen
+               (reset! seen (conj (deref seen) [x y])) false)
+             (deref seen)
              (try (for [v [1 2 3]] (if (= v 2) (throw v) v)) (catch e (error-value e)))])"#,
         &["expand-comprehension"],
         "[[[3 0 4] [3 1 5] [3 2 6]] 2 :outer [nil false 0] [] [[:a 3]] [2 3] nil [[1 1] [2 1]] 2]",
@@ -1189,12 +1192,12 @@ stdlib_test!(
 stdlib_test!(lazy_sequences_memoize_without_reading_ahead, async {
     check_expression(
         "clojure",
-        r#"(let* ((seen [])
-                  (xs (lazy-seq (setq seen (conj seen :start))
-                                (cons nil (lazy-seq (setq seen (conj seen :end)) [false 0]))))
+        r#"(let* ((seen (atom []))
+                  (xs (lazy-seq (reset! seen (conj (deref seen) :start))
+                                (cons nil (lazy-seq (reset! seen (conj (deref seen) :end)) [false 0]))))
                   (ys (map inc (filter positive? (iterate inc -2)))))
-             [(realized? xs) (take 0 xs) seen (first xs) (first xs) (realized? xs)
-              (take 1 xs) seen (first (next xs)) (doall xs) seen
+             [(realized? xs) (take 0 xs) (deref seen) (first xs) (first xs) (realized? xs)
+              (take 1 xs) (deref seen) (first (next xs)) (doall xs) (deref seen)
               (seq (lazy-seq nil)) (first (lazy-seq [])) (rest (lazy-seq nil))
               (take 3 ys) (first (drop 15 ys)) (take 2 (repeat nil))
               (doall (repeat 2 false)) (doall (repeatedly 2 (constantly 0)))
@@ -1230,14 +1233,14 @@ stdlib_test!(lazy_cells_retry_and_keep_lexical_values, async {
 stdlib_test!(transducers_are_reusable_and_finish_once, async {
     check_expression(
         "clojure",
-        r#"(let* ((emitted 0) (finished 0)
-                  (xs (repeatedly (lambda () (setq emitted (inc emitted)))))
+        r#"(let* ((emitted (atom 0)) (finished (atom 0))
+                  (xs (repeatedly (lambda () (reset! emitted (inc (deref emitted))))))
                   (xf (comp (drop 1) (filter (lambda (x) (= (% x 2) 0))) (take 2) (map inc)))
                   (out (sequence xf xs))
-                  (rf (completing + (lambda (v) (setq finished (inc finished)) (* 2 v)))))
-             [emitted (first out) (first out) emitted (doall out) emitted
-              (into [] xf [1 2 3 4 5 6]) (transduce xf rf [1 2 3 4 5 6]) finished
-              (transduce xf rf 3 []) finished (into [] (comp (take 2) (take 2)) xs)
+                  (rf (completing + (lambda (v) (reset! finished (inc (deref finished))) (* 2 v)))))
+             [(deref emitted) (first out) (first out) (deref emitted) (doall out) (deref emitted)
+              (into [] xf [1 2 3 4 5 6]) (transduce xf rf [1 2 3 4 5 6]) (deref finished)
+              (transduce xf rf 3 []) (deref finished) (into [] (comp (take 2) (take 2)) xs)
               (reduce (lambda (acc x) (if (= x 3) (reduced acc) (+ x acc))) 0 (iterate inc 0))
               (reduce (lambda (acc x) (reduced false)) true [1 2])
               (unreduced (ensure-reduced (reduced nil)))
@@ -1263,14 +1266,14 @@ stdlib_test!(
     async {
         check_expression(
             "clojure",
-            r#"(let* ((seen [])
+            r#"(let* ((seen (atom []))
                  (xf (lambda (rf)
                        (completing (lambda (acc x)
-                                     (setq seen (conj seen x))
+                                     (reset! seen (conj (deref seen) x))
                                      (if (= x 2) (reduced [nil false]) []))
                                    (lambda (out) (conj out :end)))))
                  (xs (sequence xf [1 2 3])))
-            [seen (first xs) seen (doall xs) seen (doall xs)
+            [(deref seen) (first xs) (deref seen) (doall xs) (deref seen) (doall xs)
              (reduce (lambda (acc x) (reduced x)) 0
                      (lazy-seq (cons false (lazy-seq (throw :read-ahead)))))
              (reduce (lambda (acc x) (if (= x 2) (reduced nil) (throw x))) 0 '(2 3))])"#,
@@ -1304,8 +1307,8 @@ stdlib_test!(protocol_and_multifn_tables_work_inside_jit, async {
         "clojure",
         r#"(let* ((p (make-protocol '[[label 1]]))
                   (label (protocol-fn p 'label))
-                  (seen 0)
-                  (m (make-multifn (lambda (x y) (setq seen (inc seen)) [x y]) :default (constantly {})))
+                  (seen (atom 0))
+                  (m (make-multifn (lambda (x y) (reset! seen (inc (deref seen))) [x y]) :default (constantly {})))
                   (invoke (get m :invoke)))
              (extend-type :bool p (label [x] (if x :yes :no)))
              ((get m :install) [1 2] +)
@@ -1313,8 +1316,8 @@ stdlib_test!(protocol_and_multifn_tables_work_inside_jit, async {
              [(satisfies? p false) (satisfies? p 0) (label false)
               (try (label nil) (catch e :absent))
               (try (extend-type :bool p (label [x y] x)) (catch e :arity))
-              (label true) (invoke 1 2) (invoke 4 2) seen
-              (do ((get m :remove) [1 2]) (invoke 1 2)) seen])"#,
+              (label true) (invoke 1 2) (invoke 4 2) (deref seen)
+              (do ((get m :remove) [1 2]) (invoke 1 2)) (deref seen)])"#,
         &["make-protocol", "protocol-fn", "make-multifn", "protocol-type", "satisfies?"],
         "[true false :no :absent :arity :yes 3 2 2 -1 3]",
     ).await;
@@ -1344,12 +1347,12 @@ stdlib_test!(
     async {
         check_expression(
             "clojure",
-            r#"(let* ((calls 0)
-                  (xf (comp (take 1) (map (lambda (x) (setq calls (inc calls)) (throw :failed)))))
+            r#"(let* ((calls (atom 0))
+                  (xf (comp (take 1) (map (lambda (x) (reset! calls (inc (deref calls))) (throw :failed)))))
                   (fail-step (sequence xf [2 3]))
                   (fail-end (sequence (lambda (rf) (completing rf (lambda (x) (throw :end)))) []))
                   (attempt (lambda (xs) (try (first xs) (catch err (error-value err))))))
-             [(attempt fail-step) (attempt fail-step) calls (realized? fail-step)
+             [(attempt fail-step) (attempt fail-step) (deref calls) (realized? fail-step)
               (attempt fail-end) (attempt fail-end) (realized? fail-end)])"#,
             &["lazy-pull", "sequence"],
             "[:failed :failed 1 false :end :end false]",
@@ -1418,8 +1421,8 @@ stdlib_test!(
                            ((get-method classify :child) :child) (count (methods classify))])
         (defun source (n) (iterate inc n))
         (defun escape (n) (throw (partial + n)))
-        (defvar xs nil)
-        (defun reset-source () (setq xs (source 40)) nil)
+        (defvar xs (make-registry))
+        (defun reset-source () (xs (source 40)) nil)
         (reset-source)
     "#,
             &mut i,
@@ -1453,7 +1456,7 @@ stdlib_test!(
             r#"
         (defvar add (try (escape 40) (catch err (error-value err))))
         [(inspect) (do (attach) (inspect)) (do (detach) (inspect))
-         (take 3 xs) (take 2 (source 5)) (add 2) ((partial + 39) 3)]
+         (take 3 (xs)) (take 2 (source 5)) (add 2) ((partial + 39) 3)]
     "#,
             &mut i,
             &mut e,
@@ -1604,7 +1607,7 @@ stdlib_test!(escaped_local_cells_keep_live_evaluator_callbacks, async {
     for setup_slot in [
         "(defun make-slot () (local-cell nil)) (defvar slot (make-slot))",
         "(defun make-slot () ((nth [local-cell] 0) nil)) (defvar slot (make-slot))",
-        "(defvar slot nil) (defun save () (setq slot (local-cell nil)) nil) (save)",
+        "(defvar store (local-cell nil)) (defun save () (store (local-cell nil)) nil) (save) (defvar slot (store))",
     ] {
         let (mut i, mut e) = setup();
         eval_str(setup_slot, &mut i, &mut e).await;
@@ -1612,7 +1615,7 @@ stdlib_test!(escaped_local_cells_keep_live_evaluator_callbacks, async {
             "(defun plus () (+ 5 3))
              (defun read-slot (s) ((s)))
              (slot plus)
-             (setq + -)
+             (defun + (x y) (- x y))
              [(plus) ((slot)) (read-slot slot) (do (slot 4) (slot))]",
             &mut i,
             &mut e,
@@ -1638,7 +1641,7 @@ stdlib_test!(clojure_cells_keep_sibling_and_indirect_calls_live, async {
            (write slot plus)
            (write compiled-slot plus)
            (store-global plus)
-           (setq + -)
+           (defun + (x y) (- x y))
            [(((nth pair 0))) ((nth pair 1)) ((slot)) (show slot) (show compiled-slot) (show global-slot)]"#,
         &mut i,
         &mut e,
@@ -1725,3 +1728,31 @@ stdlib_test!(
         assert_eq!(v.to_string(), "[:rejected :rejected :one :int]");
     }
 );
+
+stdlib_test!(dosync_separates_snapshots_from_proposed_values, async {
+    check_core_expression(
+        r#"(let ((a (ref 10)) (b (ref 3)))
+             [(dosync ((x a write) (y b))
+                (write (- x y))
+                (write (+ (write) 1))
+                [x (write) y])
+              (dosync ((x a) (y b)) [x y])
+              (try (dosync ((x a write)) (write 99) (throw :abort))
+                   (catch e (error-value e)))
+              (deref a)])"#,
+        &["transact-refs!"],
+        "[[10 8 3] [8 3] :abort 8]",
+    )
+    .await;
+});
+
+stdlib_test!(dosync_does_not_invoke_syntax_named_like_a_cell, async {
+    check_core_expression(
+        r#"(let ((a (ref 7)) (b (ref 8)))
+             [(dosync ((x a do) (y b and)) [x y])
+              (deref a) (deref b)])"#,
+        &[],
+        "[[7 8] 7 8]",
+    )
+    .await;
+});

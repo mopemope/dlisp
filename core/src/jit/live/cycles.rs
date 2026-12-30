@@ -28,37 +28,6 @@ impl Candidates {
         self.writes += 1;
     }
 
-    pub(crate) fn assignment(&mut self, env: &Scope, name: &str, value: &Value) {
-        let mut scope = env.clone();
-        loop {
-            let current = scope.borrow();
-            if current.values.contains_key(name) {
-                if let Some(slot) = current.live.shared(name) {
-                    self.shared(&slot);
-                } else if matches!(
-                    value,
-                    Value::UserFunc { .. }
-                        | Value::LocalCell(_)
-                        | Value::Macro { .. }
-                        | Value::Vector(_)
-                        | Value::List(_)
-                        | Value::Map(_)
-                        | Value::MapLiteral(_)
-                        | Value::Set(_)
-                        | Value::Error(_)
-                ) {
-                    self.scope(&scope);
-                }
-                return;
-            }
-            let Some(parent) = current.parent.clone() else {
-                return;
-            };
-            drop(current);
-            scope = parent;
-        }
-    }
-
     pub(crate) fn shared(&mut self, slot: &super::SharedSlot) {
         let owner = &slot.owner.0;
         if !owner.borrow().pending.is_empty() {

@@ -34,10 +34,8 @@
   (print "This should NOT print."))
 
 
-;; 3. 'incf' style macro (simple version)
-;; (inc val) -> (+ val 1)
-;; Note: real incf modifies a variable proper, but since we don't have 'setq' or mutable bindings easily accessible here without 'set',
-;; we will just make it return the incremented value.
+;; 3. Compute the incremented value.
+;; (inc-expr val) -> (+ val 1)
 
 (defmacro inc-expr (x)
   (list '+ x 1))

@@ -41,11 +41,12 @@
   (print (try (try (thrower :rethrown)) (catch e (error-value e))))
   ;; Degenerate try forms evaluate to nil / pass through.
   (print (try (+ 1 2)))
-  ;; try/throw interacting with while loops.
-  (let ((i 0) (caught 0))
-    (while (< i 10)
-      (try (if (= (% i 2) 0) (throw :even) i) (catch e (setq caught (+ caught 1))))
-      (setq i (+ i 1)))
-    (print caught))
+  ;; Count exceptions across loop iterations.
+  (print (loop [i 0 caught 0]
+           (if (< i 10)
+               (recur (+ i 1)
+                      (try (if (= (% i 2) 0) (throw :even) caught)
+                           (catch e (+ caught 1))))
+               caught)))
   ;; The last expression's value becomes the exit status payload.
   (try (thrower :done) (catch e (error-value e))))

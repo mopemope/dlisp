@@ -13,7 +13,7 @@ fn parity(body: &str, expected: &str) {
 fn recur_aborts_the_enclosing_expression_and_skips_all_later_writes() {
     parity(
         r#"
-        (print (loop [x 0] (if (= x 0) (setq x (recur 1)) x)))
+        (print (loop [x 0] (if (= x 0) (reset! (atom x) (recur 1)) x)))
         (print (loop [x 0] (if (= x 0) (not (recur 2)) x)))
         (print (loop [x 0] (if (= x 0) (hash-map (recur 3) (print :never)) x)))
         (print (loop [x 0] (if (= x 0) (hash-map :k (recur 4)) x)))
@@ -75,15 +75,14 @@ fn malformed_bindings_preserve_prior_effects_and_restore_scopes() {
     parity(r#"
         (let ((x 7))
           (print (try (let* ((x 42) (y (print x)) (z)) :never) (catch e [x (error-value e)])))
-          (print (try (setq x (print :never) x) (catch e (error-value e))))
-          (print (try (setq x 8 42 (print :never)) (catch e x))))
+          (print (try (let* ((y 8) (bad)) (print :never)) (catch e x))))
         (print (try (let (1) :never) (catch e (error-value e))))
         (print (try (let (((x &rest) (list 1)) (y (print :never))) x) (catch e (error-value e))))
         (print (try (let (((x &rest y z) (list 1))) x) (catch e (error-value e))))
         (print (try (let (((x &rest) nil)) x) (catch e (error-value e))))
         (print (try (let ((:bad (print :init))) :never) (catch e (error-value e))))"#,
         concat!("42\n[7 let* binding must be a list of two elements: (pattern value)]\n",
-        "setq requires pairs of (symbol value) arguments\n8\nlet binding must be a list\n",
+        "7\nlet binding must be a list\n",
         "&rest must be followed by a variable\n&rest must be the last element in destructuring pattern\n",
         "destructuring bind expects a list value\n:init\ninvalid destructuring pattern\n"));
 }
@@ -117,16 +116,15 @@ fn malformed_forms_in_lambdas_do_not_capture_unreachable_names() {
 fn invalid_syntax_skips_name_resolution_but_preserves_earlier_dependencies() {
     parity(
         r#"
-        (let ((x 1))
-          (print ((lambda () (try (setq x 2 3 missing) (catch e x)))))
-          (print x))
-        (print (try (setq missing) (catch e :setq)))
+        (let ((x (atom 1)))
+          (print ((lambda () (try (let* ((v (reset! x 2)) (bad)) missing) (catch e (deref x))))))
+          (print (deref x)))
         (print (try (if missing) (catch e :if)))
         (print (try (lambda (1) missing) (catch e :lambda)))
         (print (try (try missing (catch 1 missing)) (catch e :catch)))
         (print (try (let (((a &rest) (list 1))) missing) (catch e :pattern)))
         (print (try (let 42 missing) (catch e :bindings)))
         (print (try (throw missing missing) (catch e :throw)))"#,
-        "2\n2\n:setq\n:if\n:lambda\n:catch\n:pattern\n:bindings\n:throw\n",
+        "2\n2\n:if\n:lambda\n:catch\n:pattern\n:bindings\n:throw\n",
     );
 }

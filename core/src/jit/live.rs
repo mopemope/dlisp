@@ -69,7 +69,7 @@ impl SharedSlot {
 
     pub(crate) fn read(&self, scope: &Environment) -> Option<Value> {
         let ptr = self.slot().load(Ordering::Acquire);
-        // A compiled setq can replace a pending marker before the next GC.
+        // A compiled cell update can replace a pending marker before the next GC.
         if let Some(value) = self
             .owner
             .0
@@ -244,30 +244,6 @@ impl Registry {
 }
 
 impl Environment {
-    // A registered method and the evaluator must observe the same local
-    // after either side writes it. Adopt the fresh factory's traced slot
-    // in the defining frame, keeping pending evaluator values at the root.
-    fn share_local(&self, name: &str, root: Root) -> Option<()> {
-        let parent = self.parent.as_ref()?.borrow();
-        if !self.values.contains_key(name) {
-            return parent.share_local(name, root);
-        }
-        let owner = parent.root_live();
-        self.live
-            .0
-            .borrow_mut()
-            .shared
-            .insert(name.to_owned(), SharedSlot { root, owner });
-        Some(())
-    }
-
-    fn root_live(&self) -> LiveBindings {
-        match &self.parent {
-            Some(parent) => parent.borrow().root_live(),
-            None => self.live.clone(),
-        }
-    }
-
     fn shared_binding(&self, name: &str) -> Option<SharedSlot> {
         if self.values.contains_key(name) {
             self.live.shared(name)
@@ -543,14 +519,7 @@ impl CalleeUse<'_> {
                     if crate::forms::defun::is_codegen_special_form(op)
                         && !matches!(
                             op.as_str(),
-                            "if" | "do"
-                                | "progn"
-                                | "and"
-                                | "or"
-                                | "when"
-                                | "unless"
-                                | "while"
-                                | "setq"
+                            "if" | "do" | "progn" | "and" | "or" | "when" | "unless" | "while"
                         )
                     {
                         return false;
@@ -572,17 +541,10 @@ impl CalleeUse<'_> {
 // themselves are never cached, including pointers to mutable variables.
 pub(crate) struct Factory {
     code: usize,
-    entry: usize,
-    shared: Vec<(usize, String)>,
 }
 
 impl Factory {
-    fn instantiate(
-        &self,
-        values: &[Value],
-        scope: &Environment,
-        persistent: bool,
-    ) -> Option<CompiledClosure> {
+    fn instantiate(&self, values: &[Value]) -> Option<CompiledClosure> {
         use crate::jit_runner::{JitCall, invoke_with_adapters};
         // SAFETY: the cache key includes the exact fixed capture list.
         let result = unsafe {
@@ -598,27 +560,6 @@ impl Factory {
         let JitCall::Returned(Value::Compiled(f)) = result else {
             return None;
         };
-        if !self.shared.is_empty() {
-            // SAFETY: the factory only creates a fresh lambda. Its private
-            // capture array has not been published or invoked. Check the
-            // actual entry and patch only fields emitted as slot pointers.
-            let data = unsafe { &*(*f.0.ptr()).payload.closure_val };
-            if data.func_ptr as usize != self.entry || data.env.is_null() {
-                return None;
-            }
-            for (index, name) in &self.shared {
-                // SAFETY: the exact entry and the compiler's shared capture
-                // layout above identify a traced pointer to a mutable cell.
-                let cell = unsafe { data.env.cast::<*mut DlispValue>().add(*index) };
-                if let Some(slot) = scope.shared_binding(name) {
-                    unsafe { cell.write(slot.root.ptr()) };
-                } else if persistent {
-                    scope.share_local(name, unsafe { Root::new(cell.read()) })?;
-                } else {
-                    return None;
-                }
-            }
-        }
         Some(f)
     }
 }
@@ -794,20 +735,6 @@ impl crate::interpreter::Interpreter {
         };
         let scope = scope.borrow();
         let uses = super::script_io::dependencies(args, rest_param.as_ref(), body);
-        if !persistent && uses.writes_free_variable {
-            let mut locals = args.clone();
-            locals.extend(
-                uses.names
-                    .iter()
-                    .filter(|n| scope.shared_binding(n).is_some())
-                    .cloned(),
-            );
-            if super::script_io::dependencies(&locals, rest_param.as_ref(), body)
-                .writes_free_variable
-            {
-                return None;
-            }
-        }
         // A throw can escape a temporary bridge. A retained callback has
         // no temporary captures, but still cannot create nested closures.
         if uses.creates_closure
@@ -826,7 +753,10 @@ impl crate::interpreter::Interpreter {
         let mut factory_body = Vec::new();
         for name in uses.names {
             let value = scope.get(&name)?;
-            let shared = scope.shared_binding(&name);
+            // Iteration slots are live. A relink must not snapshot one.
+            if scope.shared_binding(&name).is_some() {
+                return None;
+            }
             if persistent {
                 // A retained callback may never capture the current value of
                 // a replaceable name. Globals use their actual JIT slots.
@@ -841,35 +771,14 @@ impl crate::interpreter::Interpreter {
                 if !scope.has_local_binding(&name) || !scalar(&value) {
                     return None;
                 }
-            } else if shared.is_none()
-                && TRACKED_COMPILED_BUILTINS
-                    .iter()
-                    .any(|(n, original)| name == *n && value == Value::NativeFunc(*original))
+            } else if TRACKED_COMPILED_BUILTINS
+                .iter()
+                .any(|(n, original)| name == *n && value == Value::NativeFunc(*original))
             {
                 continue;
             }
             if crate::forms::defun::is_codegen_special_form(&name) {
                 return None;
-            }
-            if persistent || shared.is_some() {
-                if !scalar(&value)
-                    || shared.is_some_and(|slot| {
-                        slot.owner
-                            .0
-                            .borrow()
-                            .pending_value(slot.root.address(), slot.slot().load(Ordering::Acquire))
-                            .is_some()
-                    })
-                {
-                    return None;
-                }
-                // Make even a read-only sibling capture a slot. This
-                // assignment only touches the factory's fresh parameter.
-                factory_body.push(Value::list(vec![
-                    Value::Symbol("setq".into()),
-                    Value::Symbol(name.clone()),
-                    Value::Symbol(name.clone()),
-                ]));
             }
             let input = self.relink_input(function, &name, &value, budget)?;
             captures.push(name);
@@ -901,25 +810,8 @@ impl crate::interpreter::Interpreter {
                 .compile_definition(&name, &captures, None, &factory_body)
                 .ok()?;
             let form = forms.pop()?;
-            let entry = self.jit.module.get_finalized_function(form.entry) as usize;
-            let mut shared = Vec::new();
             if !persistent && !form.lexical {
                 return None;
-            }
-            for (index, (name, is_shared)) in form.captures.into_iter().enumerate() {
-                // Only factory parameters need mutable cells. An immutable
-                // imported function is captured directly by the lambda.
-                let needs_slot = if persistent {
-                    captures.contains(&name)
-                } else {
-                    scope.shared_binding(&name).is_some()
-                };
-                if is_shared != needs_slot {
-                    return None;
-                }
-                if is_shared {
-                    shared.push((index, name));
-                }
             }
             if persistent {
                 self.jit.script_io_bindings.mark_live(code as usize, false);
@@ -928,8 +820,6 @@ impl crate::interpreter::Interpreter {
                 key.clone(),
                 Factory {
                     code: code as usize,
-                    entry,
-                    shared,
                 },
             );
         }
@@ -942,6 +832,6 @@ impl crate::interpreter::Interpreter {
         {
             return None;
         }
-        factory.instantiate(&values, &scope, persistent)
+        factory.instantiate(&values)
     }
 }

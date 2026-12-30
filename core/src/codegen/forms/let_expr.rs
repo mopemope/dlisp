@@ -3,7 +3,7 @@ use crate::ast::Value;
 use crate::codegen::context::FunctionTranslationContext;
 use cranelift::prelude::{Value as IrValue, *};
 use cranelift_module::Module;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::ControlFlow::{self, Break, Continue};
 
 pub fn compile_let<M: Module>(
@@ -39,12 +39,10 @@ fn compile_bindings<M: Module>(
     body: &[Value],
     sequential: bool,
 ) -> Result<IrValue, String> {
-    let shared_bindings = super::binding_uses::mutable_captures(bindings, body, sequential);
-
     // Validate and unpack each value before evaluating the next initializer.
     // Only let* makes the resulting names visible to subsequent initializers.
     let mut pending = Vec::new();
-    for (binding, shared) in bindings.iter().zip(&shared_bindings) {
+    for binding in bindings {
         let Value::List(pair) = binding else {
             return throw_message(ctx, &format!("{form} binding must be a list"));
         };
@@ -56,20 +54,20 @@ fn compile_bindings<M: Module>(
         };
         let val = ctx.compile_expr(init)?;
         super::control::ensure_open_block(ctx);
-        if let Break(message) = unpack_pattern(ctx, pattern, val, shared, &mut pending)? {
+        if let Break(message) = unpack_pattern(ctx, pattern, val, &mut pending)? {
             return throw_message(ctx, message);
         }
         if sequential {
             ctx.push_scope(HashMap::new());
-            for (name, val, shared) in pending.drain(..) {
-                ctx.bind_local(name, val, shared);
+            for (name, val) in pending.drain(..) {
+                ctx.bind_local(name, val, false);
             }
         }
     }
     if !sequential {
         ctx.push_scope(HashMap::new());
-        for (name, val, shared) in pending {
-            ctx.bind_local(name, val, shared);
+        for (name, val) in pending {
+            ctx.bind_local(name, val, false);
         }
     }
 
@@ -80,12 +78,11 @@ fn unpack_pattern<'a, M: Module>(
     ctx: &mut FunctionTranslationContext<M>,
     pattern: &'a Value,
     val: IrValue,
-    shared: &HashSet<String>,
-    pending: &mut Vec<(&'a str, IrValue, bool)>,
+    pending: &mut Vec<(&'a str, IrValue)>,
 ) -> Result<ControlFlow<&'static str>, String> {
     match pattern {
         Value::Symbol(name) => {
-            pending.push((name, val, shared.contains(name)));
+            pending.push((name, val));
             Ok(Continue(()))
         }
         Value::List(items) => {
@@ -108,7 +105,7 @@ fn unpack_pattern<'a, M: Module>(
                             "&rest must be the last element in destructuring pattern",
                         ));
                     }
-                    return unpack_pattern(ctx, rest_pat, current, shared, pending);
+                    return unpack_pattern(ctx, rest_pat, current, pending);
                 }
 
                 let car_func = ctx
@@ -116,7 +113,7 @@ fn unpack_pattern<'a, M: Module>(
                     .declare_func_in_func(ctx.builtins.funcs.dlisp_car, ctx.builder.func);
                 let car_call = ctx.builder.ins().call(car_func, &[current]);
                 let car_val = ctx.builder.inst_results(car_call)[0];
-                if let stop @ Break(_) = unpack_pattern(ctx, item, car_val, shared, pending)? {
+                if let stop @ Break(_) = unpack_pattern(ctx, item, car_val, pending)? {
                     return Ok(stop);
                 }
 

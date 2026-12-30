@@ -506,7 +506,7 @@ impl CodeGen {
                 conditional_globals: &self.conditional_globals,
             };
 
-            trans_ctx.bind_parameters(entry_block, args, rest_param.as_ref(), body);
+            trans_ctx.bind_parameters(entry_block, args, rest_param.as_ref());
             for expr in body {
                 result_val = trans_ctx.compile_expr(expr)?;
             }

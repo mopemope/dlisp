@@ -48,7 +48,6 @@
 - `reduce-json-lines`
 - `reduce-tsv`
 - `require`
-- `setq`
 - `some`
 - `sort-by`
 - `spawn`

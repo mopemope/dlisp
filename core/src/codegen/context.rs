@@ -132,13 +132,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         self.builder.inst_results(call)[0]
     }
 
-    pub(super) fn bind_parameters(
-        &mut self,
-        entry: Block,
-        args: &[String],
-        rest: Option<&String>,
-        body: &[Value],
-    ) {
+    pub(super) fn bind_parameters(&mut self, entry: Block, args: &[String], rest: Option<&String>) {
         // Both named functions and lambdas enter here. Check before allocating
         // capture cells or running user code, outside the callee's try frames.
         let check = self
@@ -156,11 +150,10 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         self.builder.seal_block(start);
 
         self.push_scope(HashMap::new());
-        let shared = crate::codegen::forms::shared_names(body);
         for (i, name) in args.iter().chain(rest).enumerate() {
             // The first block parameter carries the closure environment.
             let value = self.builder.block_params(entry)[i + 1];
-            self.bind_local(name, value, shared.contains(name));
+            self.bind_local(name, value, false);
         }
     }
 
@@ -429,7 +422,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             return Ok((value, shared));
         }
         // A global already has a stable slot. Closures must keep the address
-        // so reads and assignments remain visible in both directions.
+        // so closures observe later definitions.
         if let Some(data_id) = self.global_variables.get(name) {
             let global = self
                 .module
@@ -448,11 +441,11 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
     }
 
     // Global slots exist for the whole program, including before the first
-    // assignment or redefinition. Seed existing bindings before running init.
+    // definition. Seed existing bindings before running init.
     pub(super) fn initialize_builtin_globals(&mut self) -> Result<(), String> {
         for name in self.global_variables.keys() {
             if let Some(value) = self.builtin_function(name) {
-                self.assign_symbol(name, value)?;
+                self.initialize_global(name, value)?;
             }
         }
         Ok(())
@@ -650,7 +643,6 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             match op.as_str() {
                 "let" => crate::codegen::forms::let_expr::compile_let(self, list, false),
                 "let*" => crate::codegen::forms::let_expr::compile_let(self, list, true),
-                "setq" => self.compile_setq(list),
                 "defvar" => self.compile_defvar(list),
                 "defun" if !self.jit => Err("AOT supports defun only at top level".into()),
                 "if" => crate::codegen::forms::if_expr::compile_if(self, list),
@@ -980,7 +972,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                         list.as_slice() =>
                 {
                     let function = self.resolve_global_function(compiled_name)?;
-                    self.assign_symbol(name, function)?;
+                    self.initialize_global(name, function)?;
                     Ok(function)
                 }
                 // Retain the CLI's compile-time diagnostic for an unknown
@@ -1044,25 +1036,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         }
     }
 
-    fn assign_symbol(&mut self, name: &str, val: IrValue) -> Result<(), String> {
-        if let Some(var) = self.local_variable(name) {
-            self.assign_local(var, val);
-            return Ok(());
-        }
-
-        if let Some((addr, shared)) = self.captured_location(name) {
-            if shared {
-                let slot = self
-                    .builder
-                    .ins()
-                    .load(self.ptr_type, MemFlagsData::new(), addr, 0);
-                self.store_shared(slot, val);
-            } else {
-                self.builder.ins().store(MemFlagsData::new(), val, addr, 0);
-            }
-            return Ok(());
-        }
-
+    fn initialize_global(&mut self, name: &str, val: IrValue) -> Result<(), String> {
         if let Some(data_id) = self.global_variables.get(name) {
             let global_val = self
                 .module
@@ -1091,48 +1065,6 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         self.builder.switch_to_block(bound);
         self.builder.seal_block(bound);
         Ok(())
-    }
-
-    fn compile_setq(&mut self, list: &[Value]) -> Result<IrValue, String> {
-        let args = &list[1..];
-        if args.is_empty() || !args.len().is_multiple_of(2) {
-            return crate::codegen::forms::try_catch::throw_message(
-                self,
-                "setq requires pairs of (symbol value) arguments",
-            );
-        }
-
-        let mut last_val = self.make_nil()?;
-        for i in (0..args.len()).step_by(2) {
-            let symbol = match &args[i] {
-                Value::Symbol(s) => s,
-                _ => {
-                    return crate::codegen::forms::try_catch::throw_message(
-                        self,
-                        "setq even arguments must be symbols",
-                    );
-                }
-            };
-            let val = self.compile_expr(&args[i + 1])?;
-            if !self.jit && !self.is_variable_bound(symbol) {
-                return crate::codegen::forms::try_catch::throw_message(
-                    self,
-                    &format!("Undefined variable '{symbol}'"),
-                );
-            }
-            if self.conditional_globals.contains(symbol) && self.resolves_to_global(symbol) {
-                // Preserve the assignment diagnostic even for a skipped defvar.
-                let (slot, _) = self.capture_variable(symbol)?;
-                let current =
-                    self.builder
-                        .ins()
-                        .atomic_load(self.ptr_type, MemFlagsData::new(), slot);
-                self.check_initialized(current, &format!("Undefined variable '{symbol}'"))?;
-            }
-            self.assign_symbol(symbol, val)?;
-            last_val = val;
-        }
-        Ok(last_val)
     }
 
     fn compile_defvar(&mut self, list: &[Value]) -> Result<IrValue, String> {

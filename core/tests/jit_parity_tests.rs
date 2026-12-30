@@ -312,15 +312,15 @@ async fn test_jit_vector_literal_construction() {
 
 #[tokio::test]
 async fn test_jit_while_loop() {
-    // Accumulation loop with setq inside a JIT-compiled function
+    // Accumulation loop with explicit state inside a JIT-compiled function
     assert_eq!(
         eval_code(
             "(defun f (n)
-               (let ((acc 0) (i 0))
-                 (while (< i n)
-                   (setq acc (+ acc i))
-                   (setq i (+ i 1)))
-                 acc))
+               (let ((acc (atom 0)) (i (atom 0)))
+                 (while (< (deref i) n)
+                   (reset! acc (+ (deref acc) (deref i)))
+                   (reset! i (+ (deref i) 1)))
+                 (deref acc)))
              (f 5)"
         )
         .await,
@@ -331,10 +331,10 @@ async fn test_jit_while_loop() {
     assert_eq!(
         eval_code(
             "(defun f ()
-               (let ((i 0))
-                 (while (< i 3)
-                   (setq i (+ i 1))
-                   (* i 10))))
+               (let ((i (atom 0)))
+                 (while (< (deref i) 3)
+                   (reset! i (+ (deref i) 1))
+                   (* (deref i) 10))))
              (f)"
         )
         .await,
@@ -359,10 +359,10 @@ async fn test_jit_dotimes_loop() {
     assert_eq!(
         eval_code(
             "(defun f (n)
-               (let ((acc 0))
+               (let ((acc (atom 0)))
                  (dotimes (k n)
-                   (setq acc (+ acc k)))
-                 acc))
+                   (reset! acc (+ (deref acc) k)))
+                 (deref acc)))
              (f 5)"
         )
         .await,
@@ -383,16 +383,15 @@ async fn test_jit_dotimes_loop() {
 }
 
 #[tokio::test]
-async fn dotimes_assignment_does_not_change_the_iteration_count() {
+async fn dotimes_shadowing_does_not_change_the_iteration_count() {
     let mut env = default_env();
     let mut interpreter = Interpreter::new();
     let source = "(defun probe ()
-                     (let ((sum 0))
+                     (let ((sum (atom 0)))
                        (dotimes (i 3)
-                         (setq sum (+ sum i))
-                         (setq i 10)
-                         (setq sum (+ sum i)))
-                       sum))";
+                         (reset! sum (+ (deref sum) i))
+                         (let ((i 10)) (reset! sum (+ (deref sum) i))))
+                       (deref sum)))";
     let form = parse(source).unwrap().remove(0);
     interpreter.eval(form, &mut env).await.unwrap();
     let Some(Value::UserFunc {
@@ -414,10 +413,10 @@ async fn test_jit_dolist_loop() {
     assert_eq!(
         eval_code(
             "(defun f (xs)
-               (let ((acc 0))
+               (let ((acc (atom 0)))
                  (dolist (x xs)
-                   (setq acc (+ acc x)))
-                 acc))
+                   (reset! acc (+ (deref acc) x)))
+                 (deref acc)))
              (f '(1 2 3))"
         )
         .await,
@@ -427,10 +426,10 @@ async fn test_jit_dolist_loop() {
     assert_eq!(
         eval_code(
             "(defun f (xs)
-               (let ((acc 0))
+               (let ((acc (atom 0)))
                  (dolist (x xs)
-                   (setq acc (+ acc x)))
-                 acc))
+                   (reset! acc (+ (deref acc) x)))
+                 (deref acc)))
              (f (vector 4 5))"
         )
         .await,
@@ -442,15 +441,15 @@ async fn test_jit_dolist_loop() {
 async fn test_dolist_input_type_checks_match_interpreter() {
     let code = r#"
         (defun dolist-probe (input)
-          (let ((evaluations 0) (total 0))
+          (let ((evaluations (atom 0)) (total (atom 0)))
             (let ((result
                     (try
                       (dolist (x (progn
-                                   (setq evaluations (+ evaluations 1))
+                                   (reset! evaluations (+ (deref evaluations) 1))
                                    input))
-                        (setq total (+ total x)))
+                        (reset! total (+ (deref total) x)))
                       (catch e (error-value e)))))
-              [result evaluations total])))
+              [result (deref evaluations) (deref total)])))
     "#;
     let error = Value::String("dolist requires a list or vector to iterate over".into());
     for compiled in [false, true] {
@@ -564,10 +563,10 @@ async fn test_jit_gate_accepts_let_loops_and_higher_order_forms() {
     let mut interpreter = Interpreter::new();
     let code = r#"
         (defun sum-with-let (xs)
-          (let ((acc 0))
+          (let ((acc (atom 0)))
             (dolist (x xs)
-              (setq acc (+ acc x)))
-            acc))
+              (reset! acc (+ (deref acc) x)))
+            (deref acc)))
         (defun map-inc (xs)
           (map (lambda (x) (+ x 1)) xs))
         (sum-with-let '(1 2 3))
@@ -739,16 +738,16 @@ async fn test_jit_throw_in_lambda_propagates() {
 
 #[tokio::test]
 async fn test_jit_try_inside_loop() {
-    // try/throw interacting with while-loop lowering and setq.
+    // try/throw interacting with while-loop lowering and cell updates.
     assert_eq!(
         eval_code(
             r#"(defun f (n)
-                 (let ((i 0) (caught 0))
-                   (while (< i n)
-                     (try (if (= (% i 2) 0) (throw :even) i)
-                          (catch e (setq caught (+ caught 1))))
-                     (setq i (+ i 1)))
-                   caught))
+                 (let ((i (atom 0)) (caught (atom 0)))
+                   (while (< (deref i) n)
+                     (try (if (= (% (deref i) 2) 0) (throw :even) (deref i))
+                          (catch e (reset! caught (+ (deref caught) 1))))
+                     (reset! i (+ (deref i) 1)))
+                   (deref caught)))
                (f 10)"#
         )
         .await,
@@ -954,11 +953,11 @@ async fn eval_code_with_compiled_functions(code: &str, names: &[&str]) -> Value 
 #[tokio::test]
 async fn computed_call_heads_run_once_before_arguments() {
     let source = r#"(defun probe ()
-        (let ((n 0))
-          [((do (setq n (+ n 1)) -) (do (setq n (* n 3)) n) 1)
-           (try ((throw :head) (setq n 99)) (catch e (error-value e)))
+        (let ((n (atom 0)))
+          [((do (reset! n (+ (deref n) 1)) -) (do (reset! n (* (deref n) 3)) (deref n)) 1)
+           (try ((throw :head) (reset! n 99)) (catch e (error-value e)))
            (try ((lambda (x) x)) (catch e :arity))
-           n]))"#;
+           (deref n)]))"#;
     assert_probe_paths(source, "[2 :head :arity 3]").await;
 }
 
@@ -1004,9 +1003,9 @@ async fn assert_probe_paths(source: &str, expected: &str) {
 async fn computed_call_heads_preserve_returned_and_captured_closures() {
     let result = eval_code_compiled(
         "(defun make ()
-           (let ((saved nil))
-             ((lambda (f) (setq saved f)) (lambda () 7))
-             [saved ((lambda (x) (lambda () x)) 9)]))
+           (let ((saved (local-cell nil)))
+             ((lambda (f) (saved f)) (lambda () 7))
+             [(saved) ((lambda (x) (lambda () x)) 9)]))
          (let ((fs (make))) [((nth fs 0)) ((nth fs 1))])",
         "make",
     )
@@ -1017,22 +1016,22 @@ async fn computed_call_heads_preserve_returned_and_captured_closures() {
 #[tokio::test]
 async fn computed_call_heads_track_writes_through_forwarded_callbacks() {
     for invocation in [
-        "((lambda (f) (f)) (lambda () (setq saved (lambda () 42))))",
-        "((lambda (f) (try (f (lambda () 42)) (catch e nil))) (lambda (x) (setq saved x)))",
-        "(((lambda () (lambda () (setq saved (lambda () 42))))))",
-        "(((lambda (f) (lambda () (f))) (lambda () (setq saved (lambda () 42)))))",
-        "(try (((lambda () (lambda (x) (setq saved x)))) (lambda () 42)) (catch e nil))",
-        "(((nth [(lambda () (lambda () (setq saved (lambda () 42))))] 0)))",
-        "((lambda (f) ((f))) (lambda () (lambda () (setq saved (lambda () 42)))))",
-        "((apply (lambda () (lambda () (setq saved (lambda () 42)))) nil))",
-        "((nth (map (lambda (x) (lambda () (setq saved (lambda () x)))) [42]) 0))",
+        "((lambda (f) (f)) (lambda () (saved (lambda () 42))))",
+        "((lambda (f) (try (f (lambda () 42)) (catch e nil))) (lambda (x) (saved x)))",
+        "(((lambda () (lambda () (saved (lambda () 42))))))",
+        "(((lambda (f) (lambda () (f))) (lambda () (saved (lambda () 42)))))",
+        "(try (((lambda () (lambda (x) (saved x)))) (lambda () 42)) (catch e nil))",
+        "(((nth [(lambda () (lambda () (saved (lambda () 42))))] 0)))",
+        "((lambda (f) ((f))) (lambda () (lambda () (saved (lambda () 42)))))",
+        "((apply (lambda () (lambda () (saved (lambda () 42)))) nil))",
+        "((nth (map (lambda (x) (lambda () (saved (lambda () x)))) [42]) 0))",
     ] {
         let source = format!(
             "(defun probe (counter)
-               (let ((saved nil))
+               (let ((saved (local-cell nil)))
                  (reset! counter (+ 1 (deref counter)))
                  {invocation}
-                 saved))
+                 (saved)))
              (let ((n (atom 0))) [((probe n)) (deref n)])"
         );
         assert_eq!(
@@ -1276,32 +1275,32 @@ async fn test_closure_return_dependencies_in_control_flow() {
     let cases = [
         ("cond", "(cond (x))", "(make-probe counter)"),
         (
-            "branch-assignment",
-            "(let ((v nil)) (if true (setq v x) nil) v)",
+            "branch-cell-update",
+            "(let ((v (local-cell nil))) (if true (v x) nil) (v))",
             "(make-probe counter)",
         ),
         (
-            "captured-assignment",
-            "(let* ((v nil) (read-v (lambda () v))) (setq v x) (read-v))",
+            "captured-cell-update",
+            "(let* ((v (local-cell nil)) (read-v (lambda () (v)))) (v x) (read-v))",
             "(make-probe counter)",
         ),
         (
-            "captured-else-assignment",
-            "(let* ((v nil) (read-v (lambda () v)))
-               (if false (setq v nil) (let ((spare nil)) (setq v x)))
-               (let ((v nil)) (read-v)))",
+            "captured-else-cell-update",
+            "(let* ((v (local-cell nil)) (read-v (lambda () (v))))
+               (if false (v nil) (let ((spare nil)) (v x)))
+               (let ((v (local-cell nil))) (read-v)))",
             "(make-probe counter)",
         ),
         ("loop-empty", "(loop () x)", "(make-probe counter)"),
         ("loop-init", "(loop (z x) z)", "(make-probe counter)"),
         (
             "loop-captured-write",
-            "(loop [i 1] (let ((write (lambda () (setq i (lambda () 7))))) (write) i))",
+            "(loop [i (local-cell 1)] (let ((write (lambda () (i (lambda () 7))))) (write) (i)))",
             "(make-probe counter)",
         ),
         (
             "captured-write-argument",
-            "(let ((i nil)) (let ((write (lambda (v) (setq i v)))) (write x) i))",
+            "(let ((i (local-cell nil))) (let ((write (lambda (v) (i v)))) (write x) (i)))",
             "(make-probe counter)",
         ),
         (
@@ -1444,7 +1443,7 @@ async fn jit_callers_follow_reassigned_dependencies() {
         assert!(jit_code.is_some(), "{name} must compile");
     }
     let mut value = Value::Nil;
-    for form in parse("(setq target (lambda () 7)) (indirect)").unwrap() {
+    for form in parse("(defun target () 7) (indirect)").unwrap() {
         value = interpreter.eval(form, &mut env).await.unwrap();
     }
     assert_eq!(value, Value::Integer(7));
@@ -1491,7 +1490,7 @@ async fn jit_retry_preserves_locations_when_a_dependency_is_rebound() {
 
     let mut env = default_env();
     let mut interpreter = Interpreter::new();
-    let source = "(defun main ()\n  (later))\n(defun later () 1)\n(setq later (lambda () unknown))";
+    let source = "(defun main ()\n  (later))\n(defun later () 1)\n(defun later () unknown)";
     for form in parse_with_source("retry", source).unwrap() {
         interpreter.eval_located(form, &mut env).await.unwrap();
     }
@@ -1504,7 +1503,7 @@ async fn jit_retry_preserves_locations_when_a_dependency_is_rebound() {
     assert!(
         failure
             .diagnostic("Error", None)
-            .starts_with("retry:2:3: Error:")
+            .starts_with("retry:4:17: Error:")
     );
 }
 
@@ -1515,15 +1514,15 @@ async fn collection_callback_closures_cross_the_interpreter_boundary_once() {
         "(get (map-vals (lambda (v) (lambda () v)) {:k 7}) :k)",
         "(first (keys (map-keys (lambda (k) (lambda () k)) {7 1})))",
         "(get (update {} :x (lambda (old f) f) (lambda () 7)) :x)",
-        "(let ((f nil)) (map-vals (lambda (v) (setq f (lambda () v))) {:x 7}) f)",
+        "(let ((f (local-cell nil))) (map-vals (lambda (v) (f (lambda () v))) {:x 7}) (f))",
         "(try (map-indexed (lambda (i x) (throw (lambda () x))) [7]) (catch e (error-value e)))",
         "(first (first (zip [(lambda () 7)] [1])))",
-        "(let ((f nil)) (map-indexed (cond (true (lambda (i x) (setq f (lambda () x))))) [7]) f)",
-        "(let* ((f nil) (g (lambda (i x) (setq f (lambda () x))))) (map-indexed (nth [g] 0) [7]) f)",
+        "(let ((f (local-cell nil))) (map-indexed (cond (true (lambda (i x) (f (lambda () x))))) [7]) (f))",
+        "(let* ((f (local-cell nil)) (g (lambda (i x) (f (lambda () x))))) (map-indexed (nth [g] 0) [7]) (f))",
         "(try (map-indexed (cond (true (lambda (i x) (throw (lambda () x))))) [7]) (catch e (error-value e)))",
-        "(let ((f nil)) (map-indexed (let ((v 7)) (lambda (i x) (setq f (lambda () v)))) [1]) f)",
-        "(let ((f nil)) (map-indexed (progn (lambda (i x) (setq f (lambda () x)))) [7]) f)",
-        "(let ((f nil)) (map-indexed (if true (lambda (i x) (setq f (lambda () x))) (lambda (i x) nil)) [7]) f)",
+        "(let ((f (local-cell nil))) (map-indexed (let ((v 7)) (lambda (i x) (f (lambda () v)))) [1]) (f))",
+        "(let ((f (local-cell nil))) (map-indexed (progn (lambda (i x) (f (lambda () x)))) [7]) (f))",
+        "(let ((f (local-cell nil))) (map-indexed (if true (lambda (i x) (f (lambda () x))) (lambda (i x) nil)) [7]) (f))",
     ] {
         let code = format!(
             "(defun make-callback (counter)
@@ -1552,9 +1551,9 @@ async fn collection_helpers_preserve_callback_throws_and_captured_writes() {
              (try (keep (lambda (x) (throw (lambda () x))) [8])
                   (catch e (error-value e))))
            (defun stored ()
-             (let ((f nil))
-               (keep-indexed (lambda (i x) (setq f (lambda () (+ i x)))) [9])
-               f))
+             (let ((f (local-cell nil)))
+               (keep-indexed (lambda (i x) (f (lambda () (+ i x)))) [9])
+               (f)))
            (let ((f (maker)) (g (from-keep)) (h (stored))) [(f) (g) (h)])"#,
     )
     .await;
@@ -1583,7 +1582,7 @@ async fn collection_callbacks_check_builtins_in_the_callee_environment() {
     for form in parse(
         "(defun middle () (reduce + 2 [3]))
          (defvar saved +)
-         (setq + *)",
+         (defun + (a b) (* a b))",
     )
     .unwrap()
     {
@@ -1625,7 +1624,7 @@ async fn agent_tools_compile_and_preserve_escaping_callbacks() {
         (defun ordered (xs) (sort-by count xs))
         (defun make () (apply (lambda (x) (lambda () x)) [7]))
         (defun caught () (try (apply (lambda (x) (throw x)) [(lambda () 8)]) (catch e (error-value e))))
-        (defun stored () (let ((g nil)) (apply (lambda (x y) (setq g y)) [0 (lambda () 9)]) g))"#).unwrap() {
+        (defun stored () (let ((g (local-cell nil))) (apply (lambda (x y) (g y)) [0 (lambda () 9)]) (g)))"#).unwrap() {
         interpreter.eval(form, &mut env).await.unwrap();
     }
     for name in ["spread", "ordered", "mapcat", "reduce-kv", "error-data"] {
@@ -1652,14 +1651,14 @@ async fn agent_tools_compile_and_preserve_escaping_callbacks() {
 #[tokio::test]
 async fn agent_apply_preserves_writes_through_forwarded_functions() {
     for args in [
-        "[(lambda () (setq g (lambda () 9)))]",
-        "(lambda () (setq g (lambda () 9))) nil",
+        "[(lambda () (g (lambda () 9)))]",
+        "(lambda () (g (lambda () 9))) nil",
     ] {
         let code = format!(
             "(defun invoke (f) (f))
-            (defun make (counter) (let ((g nil))
+            (defun make (counter) (let ((g (local-cell nil)))
                 (reset! counter (+ 1 (deref counter)))
-                (apply invoke {args}) g))
+                (apply invoke {args}) (g)))
             (let* ((counter (atom 0)) (h (make counter))) [(h) (deref counter)])"
         );
         let value = eval_code_with_compiled_functions(&code, &["invoke", "make"]).await;
@@ -1671,7 +1670,7 @@ async fn agent_apply_preserves_writes_through_forwarded_functions() {
 async fn agent_apply_forwards_a_callback_and_value_in_one_rest_argument() {
     let value = eval_code_with_compiled_functions(
         "(defun invoke (&rest xs) (let ((f (first xs))) (f (nth xs 1))))
-        (defun make () (let ((g nil)) (apply invoke [(lambda (x) (setq g x)) (lambda () 9)]) g))
+        (defun make () (let ((g (local-cell nil))) (apply invoke [(lambda (x) (g x)) (lambda () 9)]) (g)))
         (let ((h (make))) (h))",
         &["invoke", "make"],
     )
@@ -1683,7 +1682,7 @@ async fn agent_apply_forwards_a_callback_and_value_in_one_rest_argument() {
 async fn agent_apply_fixed_callback_can_store_a_callee_created_closure() {
     let value = eval_code_with_compiled_functions(
         "(defun invoke (f) (try (f (lambda () 9)) (catch e nil)))
-        (defun make () (let ((g nil)) (apply invoke (lambda (x) (setq g x)) nil) g))
+        (defun make () (let ((g (local-cell nil))) (apply invoke (lambda (x) (g x)) nil) (g)))
         (let ((h (make))) (h))",
         &["invoke", "make"],
     )
@@ -1821,10 +1820,10 @@ async fn assert_record_pipeline(format: &str, source: &str, expected: &str) {
 #[tokio::test]
 async fn standalone_callbacks_and_wide_calls_preserve_effects() {
     let definitions = r#"
-        (defvar counter 0)
+        (defvar counter (atom 0))
         (defun make-reader (n) (lambda () n))
         (defun invoke (f v) (f v))
-        (defun wide (a b c d e f g h i) (setq counter (+ counter 1)) (throw (+ a i)))
+        (defun wide (a b c d e f g h i) (reset! counter (+ (deref counter) 1)) (throw (+ a i)))
         (defun tail (a b c d e f g h &rest rest) [h (if rest (nth rest 1) 0)])
     "#;
     for compiled in [false, true] {
@@ -1848,7 +1847,7 @@ async fn standalone_callbacks_and_wide_calls_preserve_effects() {
         }
         let source = r#"(let ((f (make-reader 40)))
             [(f) (+ (f) 2) (invoke (lambda (x) (+ x 1)) 41)
-             (try (wide 1 2 3 4 5 6 7 8 9) (catch e (error-value e))) counter
+             (try (wide 1 2 3 4 5 6 7 8 9) (catch e (error-value e))) (deref counter)
              (tail 1 2 3 4 5 6 7 8) (tail 1 2 3 4 5 6 7 8 9 10)])"#;
         assert_eq!(
             interpreter
@@ -1866,24 +1865,23 @@ async fn guarded_closures_and_stored_callbacks_keep_identity_in_machine_code() {
     let mut env = default_env();
     for form in parse(
         r#"
-        (defvar n 1)
+        (defvar n (atom 1))
         (defun inc (x) (+ x 1))
-        (defun step () (setq n (inc n)))
+        (defun step () (reset! n (inc (deref n))))
         (defvar f (lambda (x) (+ x 2)))
         (defvar dict {f 5 inc 6})
         (defun lookup (k) (get dict k))
-        (defvar saved nil)
-        (defun save (g) (setq saved [g]) nil)
-        (defun call (v) ((nth saved 0) v))
+        (defun save (g) [g])
+        (defun call (saved v) ((nth saved 0) v))
         (defun make (n) (lambda (x) (+ n x)))
-        (defun install () (setq saved [(lambda (x) (+ x 3))]) nil)
+        (defun install () [(lambda (x) (+ x 3))])
     "#,
     )
     .unwrap()
     {
         interpreter.eval(form, &mut env).await.unwrap();
     }
-    for name in ["step", "lookup", "save", "call", "make", "install"] {
+    for name in ["step", "lookup", "make", "save", "call", "install"] {
         let mut function = env.borrow().get(name).unwrap();
         let Value::UserFunc { jit_code, body, .. } = &mut function else {
             panic!("{name}")
@@ -1896,10 +1894,10 @@ async fn guarded_closures_and_stored_callbacks_keep_identity_in_machine_code() {
     for form in parse(
         r#"
         (step) (lookup f) (lookup inc)
-        (do (save f) (call 3))
-        (do (install) (call 3))
+        (call (save f) 3)
+        (do (defvar saved (install)) (call saved 3))
         (let ((g (make 10))) (g 2))
-        (do (setq + (lambda (a b) 100)) ((nth saved 0) 1))
+        (do (defun + (a b) 100) ((nth saved 0) 1))
     "#,
     )
     .unwrap()
@@ -1930,9 +1928,9 @@ async fn rebound_calls_use_the_current_target_even_without_evaluator_bodies() {
         env.borrow_mut().set(name.into(), function);
     }
     for (replacement, expected) in [
-        ("(setq + -)", 3),
-        ("(setq answer (lambda (x) (* x 2)))", 8),
-        ("(setq answer (lambda (x) (* x 3)))", 12),
+        ("(defun + (a b) (- a b))", 3),
+        ("(defun answer (x) (* x 2))", 8),
+        ("(defun answer (x) (* x 3))", 12),
     ] {
         let form = parse(replacement).unwrap().remove(0);
         interpreter.eval(form, &mut env).await.unwrap();
@@ -1982,7 +1980,7 @@ async fn atom_captures_share_updates_across_compiled_and_interpreted_calls() {
         let form = parse(
             "[((nth p 0) 3) (deref (nth p 2)) (advance (nth p 2) 1) ((nth p 1))
               (do (reset! (nth p 2) 10) ((nth p 1)))
-              (do (setq + -) ((nth p 0) 2))
+              (do (defun + (a b) (- a b)) ((nth p 0) 2))
               ((nth p 1)) ((nth q 1))]",
         )
         .unwrap()
@@ -1995,14 +1993,16 @@ async fn atom_captures_share_updates_across_compiled_and_interpreted_calls() {
 }
 
 #[tokio::test]
-async fn shared_slots_and_indirect_dispatch_survive_multiple_rebindings() {
+async fn atom_state_and_indirect_dispatch_survive_multiple_redefinitions() {
     for compiled in [false, true] {
         let mut interpreter = Interpreter::new();
         let mut env = default_env();
         for form in parse(
             r#"
             (defun pair (n)
-              [(lambda (d) (setq n (+ n d))) (lambda () n) (lambda (v) (setq n v))])
+              (let ((state (atom n)))
+                [(lambda (d) (reset! state (+ (deref state) d))) (lambda () (deref state))
+                 (lambda (v) (reset! state v))]))
             (defun run (p d) ((nth p 0) d))
             (defun select-op (m k x) ((get m k) x))
             (defun call (f x) (f x))
@@ -2018,9 +2018,11 @@ async fn shared_slots_and_indirect_dispatch_survive_multiple_rebindings() {
                 panic!("{name}")
             };
             assert!(jit_code.is_some(), "{name}");
-            if compiled {
+            // Only the factory is forced. Indirect calls can need the
+            // evaluator to validate callbacks that use deref and reset!.
+            if compiled && name == "pair" {
                 body.clear();
-            } else {
+            } else if !compiled {
                 *jit_code = None;
             }
             env.borrow_mut().set(name.into(), f);
@@ -2038,12 +2040,12 @@ async fn shared_slots_and_indirect_dispatch_survive_multiple_rebindings() {
         for form in parse(
             r#"
             (run p 3)
-            (do (setq + (lambda (a b) (- a b))) (select-op m :op 2))
+            (do (defun + (a b) (- a b)) (select-op m :op 2))
             (call (nth q 0) 3)
             ((nth p 1))
-            (do (setq + (lambda (a b) (eval 42))) ((nth p 0) 1))
+            (do (defun + (a b) (eval 42)) ((nth p 0) 1))
             ((nth p 1))
-            (do (setq + (lambda (a b) (* a b))) (run p 2))
+            (do (defun + (a b) (* a b)) (run p 2))
             ((nth q 1))
         "#,
         )
@@ -2061,7 +2063,7 @@ async fn collection_keeps_live_slot_overrides_and_releases_discarded_values() {
     let mut env = default_env();
     for form in parse(
         r#"
-        (defun mk (n) [(lambda (x) (setq n x)) (lambda () n)])
+        (defun mk (n) (let ((slot (local-cell n))) [(lambda (x) (slot x)) (lambda () (slot))]))
         (defun use (p x) ((nth p 0) x) nil)
         (defvar p (mk 1))
         (defvar f (lambda () (eval 17)))
@@ -2108,12 +2110,12 @@ async fn discarded_recursive_scopes_release_their_parent() {
     for form in parse(
         r#"
         (dotimes (i 200)
-          (let ((f nil) (g nil))
-            (setq f (lambda (n) (if (= n 0) i (g (- n 1)))))
-            (setq g (lambda (n) (f n)))
-            (f 1)))
+          (let ((f (local-cell nil)) (g (local-cell nil)))
+            (f (lambda (n) (if (= n 0) i ((g) (- n 1)))))
+            (g (lambda (n) ((f) n)))
+            ((f) 1)))
         (dotimes (i 200)
-          (let ((f nil)) (setq f [{:next (lambda () f)}]) nil))
+          (let ((f (local-cell nil))) (f [{:next (lambda () (f))}]) nil))
     "#,
     )
     .unwrap()
@@ -2130,20 +2132,19 @@ async fn a_persistent_alias_outside_the_cycle_keeps_recursive_bindings_live() {
     let before = std::rc::Rc::strong_count(&env);
     let mut forms = parse(
         r#"
-        (let ((f nil) (x 17))
-          (setq f [{:next (lambda (n) (if (= n 0) x ((get (nth f 0) :next) (- n 1))))}])
-          f)
-        ((get (nth alias 0) :next) 4)
-        (setq alias nil)
+        (defvar alias (local-cell (let ((f (local-cell nil)) (x 17))
+          (f [{:next (lambda (n) (if (= n 0) x ((get (nth (f) 0) :next) (- n 1))))}])
+          (f))))
+        ((get (nth (alias) 0) :next) 4)
+        (alias nil)
     "#,
     )
     .unwrap()
     .into_iter();
-    let alias = interpreter
+    interpreter
         .eval(forms.next().unwrap(), &mut env)
         .await
         .unwrap();
-    env.borrow_mut().set("alias".into(), alias);
     assert_eq!(
         interpreter
             .eval(forms.next().unwrap(), &mut env)
@@ -2169,9 +2170,9 @@ async fn eval_can_embed_a_closure_in_a_recursive_function_body() {
         (let ((x (atom 1)))
           (eval (list 'defmacro 'read-it '(y) (lambda () (deref x))))
           nil)
-        (let ((f nil) (x (atom 17)))
-          (setq f (eval (list 'lambda '(y) (lambda () (deref x)))))
-          ((f nil)))
+        (let ((f (local-cell nil)) (x (atom 17)))
+          (f (eval (list 'lambda '(y) (lambda () (deref x)))))
+          (((f) nil)))
     "#,
     )
     .unwrap()
@@ -2190,9 +2191,9 @@ async fn cycle_checks_preserve_unrelated_persistent_storage() {
         r#"
         (defvar v [(atom 0) "shared"])
         (defvar saved
-          (let ((f nil) (x v))
-            (setq f (lambda () (if f (nth x 0) nil)))
-            f))
+          (let ((f (local-cell nil)) (x v))
+            (f (lambda () (if (f) (nth x 0) nil)))
+            (f)))
     "#,
     )
     .unwrap()

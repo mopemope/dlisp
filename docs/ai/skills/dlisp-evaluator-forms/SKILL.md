@@ -1,6 +1,6 @@
 ---
 name: dlisp-evaluator-forms
-description: Use when changing dlisp evaluator behavior, special forms, macro expansion, apply semantics, environment scoping, defun, lambda, let, setq, defvar, control flow, or higher-order forms.
+description: Use when changing dlisp evaluator behavior, special forms, macro expansion, apply semantics, environment scoping, defun, lambda, let, let*, defvar, control flow, or higher-order forms.
 ---
 
 # dlisp Evaluator Forms

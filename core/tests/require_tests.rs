@@ -137,8 +137,8 @@ async fn test_require_file_loads_once_by_canonical_path() {
     fs::write(
         &module,
         r#"
-        (defvar loaded-count 0)
-        (setq loaded-count (+ loaded-count 1))
+        (defvar loaded-count (atom 0))
+        (reset! loaded-count (+ (deref loaded-count) 1))
         (defun add-ten (x) (+ x 10))
         "#,
     )
@@ -150,7 +150,7 @@ async fn test_require_file_loads_once_by_canonical_path() {
             r#"
             (require "{}")
             (require "{}")
-            (list loaded-count (add-ten 5))
+            (list (deref loaded-count) (add-ten 5))
             "#,
             module.display(),
             module.display()
@@ -431,7 +431,7 @@ async fn local_imports_expose_only_qualified_exports_and_really_compile() {
     }
     for expr in [
         r#"(import "a.lisp" :as a)"#,
-        "(setq b/base 5)",
+        "(defvar b/base 5)",
         "(defun a/answer () 0)",
         "(b/hidden 1)",
         "(export probe)",
@@ -481,18 +481,14 @@ async fn registry_slots_reject_unavailable_values_and_recover() {
         })
     ));
     assert_eq!(
-        eval_str(
-            "(setq h (lambda () 66)) [(alt) (m/read-it)]",
-            &mut i,
-            &mut env
-        )
-        .await
-        .unwrap(),
+        eval_str("(defun h () 66) [(alt) (m/read-it)]", &mut i, &mut env)
+            .await
+            .unwrap(),
         Value::vector(vec![Value::Integer(66), Value::Integer(66)])
     );
     assert_eq!(
         eval_str(
-            "(setq h (lambda () (m/twice 3)))
+            "(defun h () (m/twice 3))
              (defvar direct (m/read-it))
              (m/install (lambda () (h)))
              [direct (m/read-it)]",
@@ -507,33 +503,20 @@ async fn registry_slots_reject_unavailable_values_and_recover() {
         let src = format!(
             "{form}
             (m/install (lambda () n))
-            (setq n (lambda () (macroexpand 99)))
-            (let ((v (try (m/read-it) (catch e :unsupported))))
-              (setq n 4)
-              [v (m/read-it)]))"
+            (let ((n 4)) [(m/read-it) n (m/read-it)]))"
         );
         assert_eq!(
             eval_str(&src, &mut i, &mut env).await.unwrap(),
             Value::vector(vec![
-                Value::Keyword("unsupported".into()),
-                Value::Integer(4)
+                Value::Integer(3),
+                Value::Integer(4),
+                Value::Integer(3)
             ])
-        );
-        let write = format!(
-            "{form}
-             (m/install (lambda () (setq n 45) n))
-             (setq n (lambda () (macroexpand 99)))
-             [(m/read-it) n])"
-        );
-        let result = eval_str(&write, &mut i, &mut env).await.unwrap();
-        assert!(
-            result == Value::vector(vec![Value::Integer(45), Value::Integer(45)]),
-            "{result}"
         );
     }
     assert_eq!(
         eval_str(
-            "(m/install (lambda () (alias))) (setq + (lambda (x y) 66)) (m/read-it)",
+            "(m/install (lambda () (alias))) (defun + (x y) 66) (m/read-it)",
             &mut i,
             &mut env
         )
@@ -543,7 +526,7 @@ async fn registry_slots_reject_unavailable_values_and_recover() {
     );
     assert_eq!(
         eval_str(
-            "(m/install (lambda () (h))) (setq h prior) (setq + (lambda (a b) 77)) (m/read-it)",
+            "(m/install (lambda () (h))) (defun h () (prior)) (defun + (a b) 77) (m/read-it)",
             &mut i,
             &mut env
         )
@@ -573,8 +556,8 @@ async fn registered_eval_callbacks_use_jit_and_live_scope() {
     env.borrow_mut().push_source_dir(dir.clone());
     eval_str(
         r#"(import "methods.lisp" :as m)
-           (defvar amount 10)
-           (defun register () (m/install (lambda (x) (eval '(+ x amount)))))
+           (defun amount () 10)
+           (defun register () (m/install (lambda (x) (eval '(+ x (amount))))))
            (defun run-form (x) (eval x))
            (defun install-via (form) (m/install (progn (eval form) (lambda (x) x))))
            (defun via-iife (form)
@@ -605,16 +588,16 @@ async fn registered_eval_callbacks_use_jit_and_live_scope() {
             6,
         ),
         ("(register) (m/report 3)", 13),
-        ("(setq amount 21) (m/report 3)", 24),
+        ("(defun amount () 21) (m/report 3)", 24),
         (
-            "(let ((n 1)) (m/install (lambda (x) (eval '(setq n (+ n x))))) (setq n 10) (m/report 5) n)",
+            "(let ((n 10)) (m/install (lambda (x) (eval '(+ n x)))) (let ((n 1)) (m/report 5)))",
             15,
         ),
         (
             "(m/install (lambda (x) (eval (list '+ x 2)))) (m/report 5)",
             7,
         ),
-        ("(run-form '(let ((v 5)) (+ v amount)))", 26),
+        ("(run-form '(let ((v 5)) (+ v (amount))))", 26),
         ("(install-via '(let ((v 1)) v)) (m/report 7)", 7),
         ("(via-iife '(let ((v 1)) v)) (m/report 8)", 8),
         ("(register-form) (m/report '(+ 4 5))", 9),
@@ -624,21 +607,18 @@ async fn registered_eval_callbacks_use_jit_and_live_scope() {
         ("(if (nil? (m/report '(quote ()))) 1 0)", 0),
         ("(try (m/report '(/ 1 0)) (catch e 42))", 42),
         (
-            "(try (m/install (lambda (x) (eval '(setq m/report 0)))) (catch e (m/report 8)))",
+            "(try (m/install (lambda (x) (eval '(defvar m/report 0)))) (catch e (m/report 8)))",
             8,
         ),
         ("(m/report '(+ 5 (* 2 3)))", 11),
         (r#"(try (m/report '(load "bad")) (catch e 77))"#, 77),
         ("(m/report '(+ 3 4))", 7),
+        ("(defun / (a b) (macroexpand a)) (m/report '(+ 3 4))", 7),
         (
-            "(setq / (lambda (a b) (macroexpand a))) (m/report '(+ 3 4))",
-            7,
-        ),
-        (
-            "(defun + (a b) (setq * -) true) (m/report '(if (+ 1 2) (* 1 2) 0))",
+            "(defun * (a b) (- a b)) (defun + (a b) true) (m/report '(if (+ 1 2) (* 1 2) 0))",
             -1,
         ),
-        ("(setq + (lambda (a b) 88)) (m/report '(+ 3 4))", 88),
+        ("(defun + (a b) 88) (m/report '(+ 3 4))", 88),
     ] {
         assert_eq!(
             eval_str(src, &mut i, &mut env)
@@ -669,8 +649,8 @@ async fn registered_callbacks_run_machine_code_and_share_live_bindings() {
     env.borrow_mut().push_source_dir(dir.clone());
     eval_str(
         r#"(import "types.lisp" :as t)
-           (defvar amount 10)
-           (defun adjust (x) (+ x amount))
+           (defun amount () 10)
+           (defun adjust (x) (+ x (amount)))
            (defun register () (t/install (lambda (x) (adjust x))))"#,
         &mut i,
         &mut env,
@@ -687,32 +667,29 @@ async fn registered_callbacks_run_machine_code_and_share_live_bindings() {
     }
     for (src, expected) in [
         ("(register) (t/report 3)", 13),
-        ("(setq amount 20) (t/report 3)", 23),
-        ("(defun adjust (x) (- amount x)) (t/report 3)", 17),
-        ("(defun adjust (x) (eval '(+ x amount))) (t/report 3)", 23),
+        ("(defun amount () 20) (t/report 3)", 23),
+        ("(defun adjust (x) (- (amount) x)) (t/report 3)", 17),
+        ("(defun adjust (x) (eval '(+ x (amount)))) (t/report 3)", 23),
         (
             "(defun adjust (x) (macroexpand x)) (try (t/report 3) (catch e 99))",
             99,
         ),
         ("(defun adjust (x) (+ x 30)) (t/report 3)", 33),
+        ("(t/install (lambda (x) (+ (amount) x))) (t/report 2)", 22),
         (
-            "(t/install (lambda (x) (setq amount (+ amount x)) amount)) (t/report 2) amount",
-            22,
-        ),
-        (
-            "(let ((n 1)) (t/install (lambda (x) (setq n (+ n x)) n)) (setq n 40) (t/report 2) n)",
+            "(let ((n 40)) (t/install (lambda (x) (+ n x))) (let ((n 1)) (t/report 2)))",
             42,
         ),
-        ("(t/report 3)", 45),
+        ("(t/report 3)", 43),
         (
             "(try (t/install (lambda (x) (macroexpand x))) 0 (catch e (t/report 1)))",
-            46,
+            41,
         ),
         (
             r#"(require "core") (t/install (lambda (x) (inc x))) (t/report 3)"#,
             4,
         ),
-        ("(setq + (lambda (x y) 77)) (t/report 3)", 77),
+        ("(defun + (x y) 77) (t/report 3)", 77),
     ] {
         assert_eq!(
             eval_str(src, &mut i, &mut env)
@@ -880,16 +857,16 @@ async fn local_imports_compile_scoped_control_flow_and_callbacks() {
             (if (= k 0) acc (recur (- k 1) (+ acc k)))))
         (defun invoke (f x) (f x))
         (defun probe ()
-          (let ((s 0))
-            (dotimes (d/n d/n) (setq s (+ s d/n)))
-            (dolist (x [4 5]) (setq s (+ s x)))
-            (while (< s 13) (setq s (+ s 1)))
-            [(sum-to 100) s
+          (let ((s (atom 0)))
+            (dotimes (d/n d/n) (reset! s (+ (deref s) d/n)))
+            (dolist (x [4 5]) (reset! s (+ (deref s) x)))
+            (while (< (deref s) 13) (reset! s (+ (deref s) 1)))
+            [(sum-to 100) (deref s)
              (loop (d/n 1 acc d/n)
                (try (cond ((> d/n 0) (recur 0 (+ acc 1)))
                           (true (throw acc)))
                     (catch d/n (+ (error-value d/n) 1))))
-             (invoke (lambda (d/n) (+ d/n s)) 7)
+             (invoke (lambda (d/n) (+ d/n (deref s))) 7)
              (map (lambda (x) (sum-to x)) [2 3])
              (reduce + 0 [1 2 3])
              ((if true sum-to sum-to) d/n)
@@ -916,7 +893,7 @@ async fn local_imports_compile_scoped_control_flow_and_callbacks() {
 }
 
 #[tokio::test]
-async fn local_imports_allow_assignment_only_to_shadowing_bindings() {
+async fn local_imports_allow_lexical_shadowing_but_not_redefinition() {
     let dir = temp_dir("import-shadowing");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("dep.lisp"), "(defvar n 7) (export n)").unwrap();
@@ -925,8 +902,7 @@ async fn local_imports_allow_assignment_only_to_shadowing_bindings() {
     eval_str(
         r#"(import "dep.lisp" :as d)
            (defun change (d/n)
-             (setq d/n (+ d/n 1))
-             (let* ((d/n (+ d/n 1)) (x (setq d/n (+ d/n 1)))) x))"#,
+             (let* ((d/n (+ d/n 1)) (d/n (+ d/n 1)) (x (+ d/n 1))) x))"#,
         &mut i,
         &mut env,
     )
@@ -953,10 +929,10 @@ async fn local_imports_allow_assignment_only_to_shadowing_bindings() {
         assert_eq!(env.borrow().get("d/n"), Some(Value::Integer(7)));
     }
     for src in [
-        "(setq d/n 0)",
-        "(defun bad () (setq d/n 0))",
-        "(let ((d/n 1) (x (setq d/n 0))) x)",
-        "(let ((x 3)) (eval '(setq d/n 0)))",
+        "(defvar d/n 0)",
+        "(defun d/n () 0)",
+        "(defmacro d/n () 0)",
+        "(let ((x 3)) (eval '(defvar d/n 0)))",
     ] {
         let err = eval_str(src, &mut i, &mut env).await.unwrap_err();
         assert!(

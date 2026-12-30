@@ -190,8 +190,8 @@ fn pmap_keeps_workers_busy_and_drains_on_failure() {
 fn pmap_reuses_slots_and_reserves_before_calling() {
     all(
         r#"
-    (let ((xs []) (seen (chan)))
-      (dotimes (i 300) (setq xs (conj xs i)))
+    (let ((xs (loop [i 0 acc []] (if (< i 300) (recur (+ i 1) (conj acc i)) acc)))
+          (seen (chan)))
       (print (= xs (pmap 3 abs xs)))
       (print (join (task (lambda ()
         (pmap 256 (lambda (x) (send seen x)) xs)))))

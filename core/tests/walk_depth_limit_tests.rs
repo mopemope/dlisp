@@ -138,7 +138,7 @@ async fn cancelling_evaluation_collects_unreachable_recursive_locals() {
         .set("pause".into(), Value::NativeFunc(pause));
     let mut interpreter = Interpreter::new();
     let before = std::rc::Rc::strong_count(&env);
-    let form = parse("(let ((f nil)) (setq f (lambda () f)) (pause))")
+    let form = parse("(let ((f (local-cell nil))) (f (lambda () (f))) (pause))")
         .unwrap()
         .remove(0);
     assert!(interpreter.eval(form, &mut env).now_or_never().is_none());
@@ -148,7 +148,7 @@ async fn cancelling_evaluation_collects_unreachable_recursive_locals() {
 #[tokio::test]
 async fn main_releases_discarded_recursive_results_and_locals_on_error() {
     for (body, error) in [
-        ("(let ((f nil)) (setq f (lambda () f)))", false),
+        ("(let ((f (local-cell nil))) (f (lambda () (f))))", false),
         ("(defun local () 17) missing-name", true),
     ] {
         let mut env = default_env();

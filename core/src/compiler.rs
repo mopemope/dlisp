@@ -285,8 +285,7 @@ impl AOTCompiler {
                 if !emitted.insert(public.clone()) {
                     name = format!("dlisp.redef.{}", functions.len());
                 }
-                // Keep the publication point until all writes (including
-                // those inside later helpers) are known.
+                // Defer publication until all redefinitions are known.
                 init_exprs.push(Value::list(vec![
                     l[0].clone(),
                     l[1].clone(),
@@ -332,14 +331,6 @@ impl AOTCompiler {
             init_exprs.push(expr);
         }
 
-        for name in uses
-            .writes
-            .iter()
-            .filter(|name| self.defined_functions.contains(*name) || has_builtin_binding(name))
-        {
-            self.codegen
-                .declare_global_variable(&mut self.module, name)?;
-        }
         // Only functions with an observable binding need a runtime store.
         init_exprs.retain(|expr| {
             if let Value::List(list) = expr
@@ -430,20 +421,12 @@ impl AOTCompiler {
                 return Err(format!("Unknown name in callback eval: {name}"));
             }
         }
-        for name in uses.eval_writes {
-            if name.starts_with(private)
-                || env.imports.reserved(&name)
-                || !self.codegen.global_variables.contains_key(&name)
-            {
-                return Err(format!("Cannot assign '{name}' in callback eval"));
-            }
-        }
         Ok(())
     }
 
     // Visit expressions in source order, while the compile-time environment
-    // contains only macros and imports seen before this assignment.
-    fn collect_global_bindings(&mut self, expr: &Value, conditional: bool) -> Result<(), String> {
+    // contains only macros and imports seen before this declaration.
+    fn collect_global_bindings(&mut self, expr: &Value) -> Result<(), String> {
         let Value::List(items) = expr else {
             return Ok(());
         };
@@ -453,17 +436,17 @@ impl AOTCompiler {
         match (op.as_str(), args) {
             ("progn" | "do", body) => {
                 for form in body {
-                    self.collect_global_bindings(form, conditional)?;
+                    self.collect_global_bindings(form)?;
                 }
             }
             ("if" | "when" | "unless", [condition, branches @ ..]) => {
-                self.collect_global_bindings(condition, conditional)?;
+                self.collect_global_bindings(condition)?;
                 for branch in branches {
-                    self.collect_global_bindings(branch, true)?;
+                    self.collect_global_bindings(branch)?;
                 }
             }
             ("defvar", [Value::Symbol(name), init, ..]) => {
-                self.collect_global_bindings(init, true)?;
+                self.collect_global_bindings(init)?;
                 // A callback can run before even an unconditional defvar.
                 self.codegen.conditional_globals.insert(name.clone());
                 self.codegen
@@ -473,25 +456,6 @@ impl AOTCompiler {
                 let redefined = !self.defined_functions.insert(name.clone());
                 // Keep calls before a redefinition bound to the original builtin.
                 if redefined || has_builtin_binding(name) {
-                    self.codegen
-                        .declare_global_variable(&mut self.module, name)?;
-                }
-            }
-            ("setq", args) if args.len().is_multiple_of(2) => {
-                for [target, value] in args.as_chunks::<2>().0 {
-                    self.collect_global_bindings(value, conditional)?;
-                    if conditional {
-                        continue;
-                    }
-                    let Value::Symbol(name) = target else {
-                        return Err("setq even arguments must be symbols".into());
-                    };
-                    if !self.codegen.global_variables.contains_key(name)
-                        && !self.defined_functions.contains(name)
-                        && self.env.borrow().get(name).is_none()
-                    {
-                        return Err(format!("Undefined variable '{name}'"));
-                    }
                     self.codegen
                         .declare_global_variable(&mut self.module, name)?;
                 }
@@ -570,7 +534,6 @@ impl AOTCompiler {
 
         let forms = require::library_forms(module, &self.env.borrow(), |name| {
             self.codegen.global_variables.contains_key(name)
-                || crate::codegen::forms::binding_uses::writes_free_name(expanded_ast, name)
         })?;
         self.env.borrow_mut().mark_loaded_module(module);
         for form in forms {
@@ -613,7 +576,7 @@ impl AOTCompiler {
                 )
             })?;
             for form in &expanded_ast[start..] {
-                self.collect_global_bindings(form, false)?;
+                self.collect_global_bindings(form)?;
             }
             return Ok(());
         }
@@ -659,7 +622,7 @@ impl AOTCompiler {
             }
         }
 
-        self.collect_global_bindings(&expanded, false)?;
+        self.collect_global_bindings(&expanded)?;
         if let Some((source, syntax)) = source {
             self.codegen
                 .locations

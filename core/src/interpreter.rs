@@ -465,17 +465,11 @@ impl Interpreter {
 
                 let mut is_try = false;
                 if let Value::Symbol(ref s) = list[0] {
-                    // Check each assignment before expanding its RHS. Enclosing
-                    // binders are still syntax here, unless evaluation has already
-                    // installed them in a lexical child (for example via eval).
                     let (track_locals, module_expansion) = {
                         let scope = env.borrow();
                         scope.with_imports(|imports| {
                             imports
-                                .validate(s, &list[1..], |key| {
-                                    locals.iter().any(|name| name == key)
-                                        || scope.has_local_binding(key)
-                                })
+                                .validate(s, &list[1..])
                                 .map(|()| (imports.tracks_locals(), imports.module_expansion))
                         })?
                     };

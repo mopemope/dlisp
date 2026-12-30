@@ -76,14 +76,14 @@ async fn test_let_star_shadowing() {
 async fn test_let_star_does_not_leak() {
     let (mut interp, mut env) = setup();
     // let* bindings should not be visible outside
-    eval_str("(defvar outer 0)", &mut interp, &mut env).await;
+    eval_str("(defvar outer (atom 0))", &mut interp, &mut env).await;
     eval_str(
-        "(let* ((inner 42)) (setq outer inner))",
+        "(let* ((inner 42)) (reset! outer inner))",
         &mut interp,
         &mut env,
     )
     .await;
-    let res = eval_str("outer", &mut interp, &mut env).await;
+    let res = eval_str("(deref outer)", &mut interp, &mut env).await;
     assert_eq!(res, Value::Integer(42));
 }
 

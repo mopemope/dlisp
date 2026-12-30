@@ -30,14 +30,14 @@ async fn probe(body: &str, compiled: bool) -> Value {
 #[tokio::test]
 async fn nested_exceptions_and_bindings_really_jit_and_match_pure_interpreter() {
     let body = r#"
-        (let ((x 0))
-          [(try (setq x 1 x (throw true) x 3) (catch e (error-value e)))
-           (= x 1)
-           (try (let (((a) nil) (b (setq x 4))) false) (catch e (error? e)))
-           (= x 1)
+        (let ((x (atom 0)))
+          [(try (do (reset! x 1) (reset! x (throw true)) (reset! x 3)) (catch e (error-value e)))
+           (= (deref x) 1)
+           (try (let (((a) nil) (b (reset! x 4))) false) (catch e (error? e)))
+           (= (deref x) 1)
            (= (get (assoc nil :k 1 :k 2) :k) 2)
-           (try (count (setq x 5) 1) (catch e (= x 5)))
-           (try (map (setq x 6)) (catch e (= x 5)))
+           (try (count (reset! x 5) 1) (catch e (= (deref x) 5)))
+           (try (map (reset! x 6)) (catch e (= (deref x) 5)))
            (try (not (throw true)) (catch e (error-value e)))])"#;
     for compiled in [false, true] {
         assert_eq!(
@@ -637,15 +637,15 @@ async fn catchable_system_and_collection_failures_really_jit() {
 #[tokio::test]
 async fn loop_control_and_reached_errors_match_without_jit_fallback() {
     let body = r#"
-        (let ((x 0))
-          [(= 3 (loop [i 0] (if (= i 0) (setq i (recur 3)) i)))
-           (try (loop [i 1] (try (recur (setq x 1) 2) (catch inner false)))
+        (let ((x (atom 0)))
+          [(= 3 (loop [i 0] (if (= i 0) (+ (recur 3) 1) i)))
+           (try (loop [i 1] (try (recur (reset! x 1) 2) (catch inner false)))
                 (catch outer (= (error-value outer) "recur expects 1 argument(s), got 2")))
-           (= x 1)
-           (loop [i 0] (try (recur (throw true) (setq x 2)) (catch e (error-value e))))
-           (= x 1)
-           (try (loop [i (setq x 3)]) (catch e (= x 1)))
-           (try (let* ((x 4) (y)) false) (catch e (= x 1)))
+           (= (deref x) 1)
+           (loop [i 0] (try (recur (throw true) (reset! x 2)) (catch e (error-value e))))
+           (= (deref x) 1)
+           (try (loop [i (reset! x 3)]) (catch e (= (deref x) 1)))
+           (try (let* ((x 4) (y)) false) (catch e (= (deref x) 1)))
            (cond (true true) 42)
            (try (cond (false 1) 42) (catch e (error? e)))])"#;
     for compiled in [false, true] {

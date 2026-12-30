@@ -46,7 +46,7 @@ async fn test_progn_empty() {
 async fn test_progn_side_effects() {
     let (mut interp, mut env) = setup();
     let res = eval_str(
-        "(let ((x 0)) (progn (setq x 1) (setq x (+ x 10)) x))",
+        "(let ((x (atom 0))) (progn (reset! x 1) (reset! x (+ (deref x) 10)) (deref x)))",
         &mut interp,
         &mut env,
     )
@@ -96,7 +96,7 @@ async fn test_cond_default_clause() {
 async fn test_cond_multi_body() {
     let (mut interp, mut env) = setup();
     let res = eval_str(
-        "(let ((x 0)) (cond ((= 1 1) (setq x 5) (+ x 10))))",
+        "(let ((x (atom 0))) (cond ((= 1 1) (reset! x 5) (+ (deref x) 10))))",
         &mut interp,
         &mut env,
     )
@@ -296,7 +296,7 @@ async fn test_progn_with_when_macro() {
     )
     .await;
     let res = eval_str(
-        "(let ((x 0)) (when2 (> 10 5) (setq x 1) (+ x 100)))",
+        "(let ((x (atom 0))) (when2 (> 10 5) (reset! x 1) (+ (deref x) 100)))",
         &mut interp,
         &mut env,
     )

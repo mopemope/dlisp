@@ -60,7 +60,7 @@ async fn test_when_nil_is_falsy() {
 async fn test_when_side_effects() {
     let (mut interp, mut env) = setup();
     let res = eval_str(
-        "(defvar x 0) (when true (setq x 10)) x",
+        "(defvar x (atom 0)) (when true (reset! x 10)) (deref x)",
         &mut interp,
         &mut env,
     )
@@ -98,9 +98,9 @@ async fn test_dotimes_basic() {
     let (mut interp, mut env) = setup();
     let res = eval_str(
         r#"
-        (defvar acc 0)
-        (dotimes (i 5) (setq acc (+ acc i)))
-        acc
+        (defvar acc (atom 0))
+        (dotimes (i 5) (reset! acc (+ (deref acc) i)))
+        (deref acc)
         "#,
         &mut interp,
         &mut env,
@@ -115,9 +115,9 @@ async fn test_dotimes_zero() {
     let (mut interp, mut env) = setup();
     let res = eval_str(
         r#"
-        (defvar acc 0)
-        (dotimes (i 0) (setq acc (+ acc 1)))
-        acc
+        (defvar acc (atom 0))
+        (dotimes (i 0) (reset! acc (+ (deref acc) 1)))
+        (deref acc)
         "#,
         &mut interp,
         &mut env,
@@ -138,9 +138,9 @@ async fn test_dotimes_with_expression_count() {
     let (mut interp, mut env) = setup();
     let res = eval_str(
         r#"
-        (defvar acc 0)
-        (dotimes (i (+ 2 3)) (setq acc (+ acc 1)))
-        acc
+        (defvar acc (atom 0))
+        (dotimes (i (+ 2 3)) (reset! acc (+ (deref acc) 1)))
+        (deref acc)
         "#,
         &mut interp,
         &mut env,
@@ -156,9 +156,9 @@ async fn test_dolist_basic() {
     let (mut interp, mut env) = setup();
     let res = eval_str(
         r#"
-        (defvar acc 0)
-        (dolist (x '(1 2 3 4 5)) (setq acc (+ acc x)))
-        acc
+        (defvar acc (atom 0))
+        (dolist (x '(1 2 3 4 5)) (reset! acc (+ (deref acc) x)))
+        (deref acc)
         "#,
         &mut interp,
         &mut env,
@@ -172,9 +172,9 @@ async fn test_dolist_empty_list() {
     let (mut interp, mut env) = setup();
     let res = eval_str(
         r#"
-        (defvar acc 0)
-        (dolist (x '()) (setq acc (+ acc 1)))
-        acc
+        (defvar acc (atom 0))
+        (dolist (x '()) (reset! acc (+ (deref acc) 1)))
+        (deref acc)
         "#,
         &mut interp,
         &mut env,
@@ -195,9 +195,9 @@ async fn test_dolist_with_vector() {
     let (mut interp, mut env) = setup();
     let res = eval_str(
         r#"
-        (defvar acc 0)
-        (dolist (x [10 20 30]) (setq acc (+ acc x)))
-        acc
+        (defvar acc (atom 0))
+        (dolist (x [10 20 30]) (reset! acc (+ (deref acc) x)))
+        (deref acc)
         "#,
         &mut interp,
         &mut env,
@@ -211,9 +211,9 @@ async fn test_dolist_with_nil() {
     let (mut interp, mut env) = setup();
     let res = eval_str(
         r#"
-        (defvar acc 0)
-        (dolist (x nil) (setq acc (+ acc 1)))
-        acc
+        (defvar acc (atom 0))
+        (dolist (x nil) (reset! acc (+ (deref acc) 1)))
+        (deref acc)
         "#,
         &mut interp,
         &mut env,
@@ -227,9 +227,9 @@ async fn test_dolist_string_elements() {
     let (mut interp, mut env) = setup();
     let res = eval_str(
         r#"
-        (defvar result "")
-        (dolist (s '("a" "b" "c")) (setq result (string-append result s)))
-        result
+        (defvar result (atom ""))
+        (dolist (s '("a" "b" "c")) (reset! result (string-append (deref result) s)))
+        (deref result)
         "#,
         &mut interp,
         &mut env,
