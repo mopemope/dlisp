@@ -436,6 +436,12 @@ fn clojure_dispatch_and_lazy_completion_match_aot() {
     fs::write(
         &source,
         r#"
+        (defun counter (start)
+          (let ((cell (atom start)))
+            [(lambda (delta) (reset! cell (+ (deref cell) delta)))
+             (lambda () (deref cell))]))
+        (let ((a (counter 1)) (b (counter 20)))
+          (print [((nth a 0) 3) ((nth a 1)) ((nth b 1))]))
         (require "clojure")
         (print (try (do (partition 2 (lazy-seq [1 2 3])) :accepted) (catch e :unsupported)))
         (defprotocol Show (show [x] [x y]))
@@ -487,7 +493,7 @@ fn clojure_dispatch_and_lazy_completion_match_aot() {
     assert_eq!(
         compiled.stdout,
         concat!(
-            ":unsupported\n[10 hi! false :bad 5]\n",
+            "[4 4 20]\n:unsupported\n[10 hi! false :bad 5]\n",
             "[:cat :unknown true :cycle]\n:ambiguous\n:cat\n",
             "[[:kitten :cat] :pet]\n[:unknown 3]\n:missing\n",
             "[0 2 2 1 [2 3] 2]\n[:failed :failed false]\n",

@@ -8,10 +8,23 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CallContext {
+    Direct,
+    Adapter,
+    LocalTasks,
+}
+
 #[derive(Clone, Default)]
 struct Dependencies {
     defined_in_library: bool,
     live: bool,
+    // An atom-writing factory may return guarded closures, but must
+    // never receive call-local adapters that it could store in a cell.
+    guarded_atom: bool,
+    // The bundled sequence helpers dereference only private status and
+    // counter atoms. Track user dereferences separately, even through calls.
+    user_deref: bool,
     library: bool,
     globals: HashSet<String>,
     streams_records: bool,
@@ -54,12 +67,16 @@ impl Dependencies {
     // Mutable runtime handles and spawned tasks cannot restore an
     // evaluator callback from the owning environment's registry.
     fn retains_in_runtime(&self) -> bool {
-        self.spawns || self.builtins.iter().any(|name| retains_callback(name))
+        // A dereferenced value can itself be reset! or another writer.
+        self.spawns
+            || self.builtins.contains("deref")
+            || self.builtins.iter().any(|name| retains_callback(name))
     }
 
     fn include(&mut self, name: &str, code: usize, nested: &Self) {
         self.functions.insert((name.to_owned(), code));
         self.library |= nested.library;
+        self.user_deref |= nested.user_deref;
         self.spawns |= nested.spawns;
         self.touches_globals |= nested.touches_globals;
         self.writes_unrestricted_global |= nested.writes_unrestricted_global;
@@ -107,10 +124,26 @@ impl ScriptIoBindings {
             .and_then(|(ptr, used)| (!used.defined_in_library).then_some(*ptr))
     }
 
-    pub(super) fn mark_live(&self, code: usize) {
+    pub(super) fn mark_live(&self, code: usize, direct_lambdas: bool) {
         if let Some(used) = self.by_address.lock().get_mut(&code) {
             used.live = !used.retains_in_runtime();
+            used.guarded_atom = direct_lambdas
+                && !used.spawns
+                && !used.touches_globals
+                && used.functions.is_empty()
+                && used.builtins.contains("deref")
+                && used
+                    .builtins
+                    .iter()
+                    .all(|name| !retains_callback(name) || matches!(*name, "atom" | "reset!"));
         }
+    }
+
+    pub(super) fn guarded_atom(&self, code: usize) -> bool {
+        self.by_address
+            .lock()
+            .get(&code)
+            .is_some_and(|used| used.guarded_atom)
     }
 
     pub(super) fn accepts_core_callbacks(&self, code: usize) -> bool {
@@ -143,7 +176,11 @@ impl ScriptIoBindings {
         // A returned lambda cannot refresh a directly linked, redefined
         // user function. Keep that lookup in its lexical environment.
         registry.get(&code).is_some_and(|used| {
-            (used.library || used.live || (!used.touches_globals && !used.lambda_needs_scope))
+            (!used.user_deref || used.guarded_atom)
+                && (used.library
+                    || used.live
+                    || used.guarded_atom
+                    || (!used.touches_globals && !used.lambda_needs_scope))
                 && used
                     .functions
                     .iter()
@@ -213,6 +250,7 @@ impl ScriptIoBindings {
                         .iter()
                         .find(|(builtin, _)| *builtin == symbol)
                     {
+                        used.user_deref |= *builtin == "deref" && !used.defined_in_library;
                         used.builtins.insert(*builtin);
                         used.direct_builtins.insert(*builtin);
                     }
@@ -221,6 +259,7 @@ impl ScriptIoBindings {
                 if used.touches_globals != previous.touches_globals
                     || used.globals.len() > previous.globals.len()
                     || used.library != previous.library
+                    || used.user_deref != previous.user_deref
                     || used.streams_records != previous.streams_records
                     || used.lambda_needs_scope != previous.lambda_needs_scope
                     || used.may_save_callback != previous.may_save_callback
@@ -320,7 +359,10 @@ impl ScriptIoBindings {
                                     }
                                     return Some(Fallback::ChangedGlobals);
                                 };
-                                if may_store
+                                // A function published through a global slot is
+                                // an indirect call, even if its name is known.
+                                if registry.get(&code).is_some_and(|f| f.user_deref)
+                                    || may_store
                                     || may_retain_global
                                     || (foreign_registry
                                         && !registry
@@ -341,7 +383,7 @@ impl ScriptIoBindings {
                                 {
                                     return Some(Fallback::ClosureStorage);
                                 }
-                                if !guard.scalar_captures(f) {
+                                if !guard.stable_captures(f) {
                                     return Some(Fallback::ChangedGlobals);
                                 }
                                 let Some(scope) = guard.scope.upgrade() else {
@@ -386,19 +428,12 @@ impl ScriptIoBindings {
         None
     }
 
-    pub(super) fn local_task_fallback(&self, code: usize, args: &[Value]) -> Option<Fallback> {
-        if self
-            .by_address
-            .lock()
-            .get(&code)
-            .is_some_and(|used| used.touches_globals)
-        {
-            return Some(Fallback::MutableCallback);
-        }
-        self.escape_fallback(code, args)
-    }
-
-    pub(super) fn escape_fallback(&self, code: usize, args: &[Value]) -> Option<Fallback> {
+    pub(super) fn escape_fallback(
+        &self,
+        code: usize,
+        args: &[Value],
+        context: CallContext,
+    ) -> Option<Fallback> {
         let registry = self.by_address.lock();
         // Compiled code from outside this session has no dependency metadata.
         let Some(used) = registry.get(&code) else {
@@ -407,7 +442,38 @@ impl ScriptIoBindings {
         if used.streams_records {
             return Some(Fallback::LocalTasks);
         }
-        Self::callback_effect(&used.builtins, args)
+        let local_tasks = context == CallContext::LocalTasks;
+        // Only direct calls can check the actual arguments before a
+        // dereferenced function receives them. It could be a writer.
+        if (local_tasks && used.touches_globals)
+            || (context == CallContext::Adapter && used.user_deref)
+            || ((local_tasks || used.spawns) && used.builtins.contains("deref"))
+        {
+            return Some(Fallback::MutableCallback);
+        }
+        // Prefer a known blocking operation (e.g. pmap) over a
+        // conservative fallback for an opaque function argument.
+        if let Some(reason) = Self::callback_effect(&used.builtins, args) {
+            return Some(reason);
+        }
+        // A higher-order call can obtain a blocking callback from an
+        // atom in a supplied closure, including inside a collection.
+        let concurrent = local_tasks || used.spawns;
+        if concurrent
+            && argument_leaves(args).any(|v| {
+                let owner = match v {
+                    Value::Compiled(f) => f.1.as_ref().map(|guard| guard.owner),
+                    Value::UserFunc { jit_code, .. } => *jit_code,
+                    _ => return false,
+                };
+                owner
+                    .and_then(|code| registry.get(&code))
+                    .is_none_or(|f| f.touches_globals || f.builtins.contains("deref"))
+            })
+        {
+            return Some(Fallback::MutableCallback);
+        }
+        None
     }
 
     pub(super) fn callback_effect(
@@ -429,10 +495,9 @@ impl ScriptIoBindings {
         if builtins.contains("recv") || callbacks.contains(&"recv") {
             Some(Fallback::LocalReceive)
         } else if callbacks.iter().any(|name| retains_callback(name))
-            || builtins
-                .iter()
-                .chain(&callbacks)
-                .any(|&name| matches!(name, "deref" | "try-recv"))
+            || callbacks.contains(&"deref")
+            || callbacks.contains(&"try-recv")
+            || builtins.contains("try-recv")
         {
             // A mutable handle may yield a blocking callback. Reading it
             // here would race with updates or consume a channel message.

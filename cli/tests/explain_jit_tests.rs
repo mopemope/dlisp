@@ -612,6 +612,158 @@ fn jit_receive_callback_from_a_mutable_handle_does_not_block_local_peers() {
 }
 
 #[test]
+fn indirect_atom_readers_yield_to_local_senders() {
+    let dir = TempDir::new().unwrap();
+    let output = run(
+        &dir,
+        r#"(defun reader (cell) (lambda (ch) ((deref cell) ch)))
+           (defun read-via (cell ch) ((deref cell) ch))
+           (defun invoke (f ch) (f ch))
+           (defun forward (f cell ch) (f cell ch))
+           (let* ((cell (atom recv)) (read (reader cell)) (ch (chan)))
+             (spawn (lambda () (send ch 42)))
+             (print (invoke read ch))
+             (spawn (lambda () (send ch 43)))
+             (print (forward read-via cell ch)))"#,
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"42\n43\n");
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        log.lines().any(|line| line == "JIT reader: compiled"),
+        "{log}"
+    );
+    for name in ["invoke", "forward"] {
+        assert!(log.contains(&format!("JIT {name}: compiled (interpreter boundary: mutable callback source with local tasks)")), "{log}");
+    }
+}
+
+#[test]
+fn atom_writers_cannot_retain_evaluator_callbacks() {
+    let dir = TempDir::new().unwrap();
+    let output = run(
+        &dir,
+        r#"(defun writer (cell)
+             (lambda (x) (reset! cell x) (deref cell)))
+           (defvar cell (atom nil))
+           (defvar write (writer cell))
+           (defun via (x) (write x))
+           (defun callback () 1)
+           (defvar helper (lambda () (+ 100 5)))
+           (defun from-global (w) (w helper))
+           (defun from-body (ws) ((nth ws 0) (lambda () 1)))
+           (defun from-args (w f) (w f))
+           (defun make-f () (lambda () (+ 100 5)))
+           (defun indirect (op) (lambda (a x) ((deref op) a x)))
+           (defvar store (indirect (atom reset!)))
+           (print [(try (write callback) (catch e :failed))
+                   (try (via callback) (catch e :failed))
+                   (try (from-global write) (catch e :failed))
+                   (try (from-body [write]) (catch e :failed))
+                   (try (from-args write (make-f)) (catch e :failed))
+                   (try (store cell callback) (catch e :failed))
+                   (nil? (deref cell))])"#,
+        &["--explain-jit"],
+        &[],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        b"[:failed :failed :failed :failed :failed :failed true]\n"
+    );
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        log.lines().any(|line| line == "JIT writer: compiled"),
+        "{log}"
+    );
+}
+
+#[test]
+fn deref_cannot_turn_a_callback_adapter_into_an_atom_writer() {
+    for definition in [
+        "(defvar store (lambda (op cell x) ((deref op) cell x)))",
+        r#"(require "core") (defun store (op cell x) ((deref op) cell x))"#,
+    ] {
+        let dir = TempDir::new().unwrap();
+        let program = format!(
+            "{definition}
+             (defvar cell (atom nil))
+             (defun via (f op cell) (f op cell (lambda () (+ 100 5))))
+             (print (try (via store (atom reset!) cell) (catch e :failed)))
+             (print (nil? (deref cell)))"
+        );
+        let output = run(&dir, &program, &["--explain-jit"], &[]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b":failed\ntrue\n", "{definition}");
+    }
+}
+
+#[test]
+fn atom_factories_cannot_store_new_callbacks_through_deref() {
+    for body in [
+        "(lambda (a) ((deref op) a (lambda () (+ 100 5))))",
+        "(lambda (a) (let ((f (deref op))) (f a (lambda () 1))))",
+        "(lambda (a) (apply (deref op) [a (lambda () 1)]))",
+        "(let ((f (lambda () 1))) (lambda (a) ((deref op) a f)))",
+    ] {
+        let dir = TempDir::new().unwrap();
+        let program = format!(
+            "(defun writer (op) {body})
+             (defvar cell (atom nil))
+             (defvar write (writer (atom reset!)))
+             (print (try (write cell) (catch e :failed)))
+             (print (nil? (deref cell)))"
+        );
+        let output = run(&dir, &program, &["--explain-jit"], &[]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b":failed\ntrue\n", "{body}");
+    }
+}
+
+#[test]
+fn clojure_let_cannot_publish_lexical_callbacks_via_atoms() {
+    let dir = TempDir::new().unwrap();
+    let output = run(
+        &dir,
+        r#"(require "clojure")
+           (defvar cell (atom nil))
+           (defun read-cell (a) (deref a))
+           (let ((x 100))
+             (print (try (do (reset! cell (lambda () (+ x 5))) (deref cell))
+                         (catch e :failed))))
+           (let ((x 200))
+             (print (try (do (reset! cell (lambda () (+ x 5))) (read-cell cell))
+                         (catch e :failed))))
+           (defun direct (op cell f) ((deref op) cell f) (lambda () 7))
+           (defun callback () 1)
+           (print (try (direct (atom reset!) cell callback) (catch e :failed)))
+           (print (nil? (deref cell)))"#,
+        &[],
+        &[],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b":failed\n:failed\n:failed\ntrue\n");
+}
+
+#[test]
+fn transducer_atoms_keep_lexical_reducers_in_the_same_frame() {
+    let dir = TempDir::new().unwrap();
+    let output = run(
+        &dir,
+        r#"(require "clojure")
+           (let* ((x 0)
+                  (rf (lambda (acc n) (setq x (+ x n)) (conj acc n))))
+             (print [(transduce (take 1) (completing rf) [] [3 4]) x]))"#,
+        &[],
+        &[],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"[[3] 3]\n");
+}
+
+#[test]
 fn spliced_nil_predicate_preserves_argument_effects() {
     for body in [
         "(let ((f nil)) (probe (setq f (lambda (x) x))) f)",
