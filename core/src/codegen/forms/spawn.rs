@@ -16,9 +16,7 @@ pub fn compile_spawn<M: Module>(
         super::control::ensure_open_block(ctx);
         closure
     } else {
-        // Like the evaluator, evaluate the arguments in the caller. The
-        // worker must receive this iteration's values even if a captured
-        // binding has since been reassigned by the next iteration.
+        // Like the evaluator, evaluate the arguments in the caller.
         let mut values = Vec::new();
         let mut thunk_body = Vec::with_capacity(list.len() - 1);
         for (index, expr) in list[1..].iter().enumerate() {
@@ -44,7 +42,7 @@ pub fn compile_spawn<M: Module>(
 
         ctx.push_scope(Default::default());
         for (name, value) in values {
-            ctx.bind_local(&name, value, false);
+            ctx.bind_local(&name, value);
         }
         let thunk = Value::list(vec![
             Value::Symbol("lambda".to_string()),

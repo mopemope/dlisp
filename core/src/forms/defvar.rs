@@ -32,6 +32,12 @@ pub fn defvar<'a>(
         if !is_bound && args.len() >= 2 {
             let init_val = interpreter.eval(args[1].clone(), env).await?;
 
+            // The initializer may itself define the name or yield to a
+            // task that does. Preserve the first completed definition.
+            if env.borrow().get(&symbol_name).is_some() {
+                return Ok(Some(Value::Symbol(symbol_name)));
+            }
+
             // Find root
             let mut root;
             let mut current = env.clone();

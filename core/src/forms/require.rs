@@ -282,7 +282,12 @@ pub async fn require_form(
     let forms = library_forms(&module, &env.borrow(), |_| false)?;
     let result = interpreter.eval_library(&module, forms, env).await?;
 
-    if module == "clojure" && env.borrow().compilation_sources.is_none() {
+    // Publishing a child frame would replace any same-named global JIT
+    // slot with the caller's lexical value, even after the frame exits.
+    if module == "clojure"
+        && env.borrow().parent.is_none()
+        && env.borrow().compilation_sources.is_none()
+    {
         // Include earlier user definitions as well as the module's data.
         // Keep the standard library's own direct call bindings intact.
         let pending: Vec<_> = env

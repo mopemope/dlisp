@@ -17,7 +17,7 @@ pub struct ClosureForm {
     pub(crate) form: Vec<Value>,
     pub(crate) key: usize,
     pub(crate) entry: FuncId,
-    pub(crate) captures: Vec<(String, bool)>,
+    pub(crate) captures: Vec<String>,
     pub(crate) lexical: bool,
     pub(crate) nested: Vec<ClosureForm>,
 }
@@ -47,23 +47,10 @@ pub struct FunctionTranslationContext<'a, 'func, M: Module> {
     pub conditional_globals: &'a std::collections::HashSet<String>,
 }
 
-#[derive(Clone, Copy)]
-pub struct LocalVariable {
-    var: Variable,
-    // Mutable captures hold the address of a GC-managed slot in the SSA variable.
-    shared: bool,
-}
-
-impl From<Variable> for LocalVariable {
-    fn from(var: Variable) -> Self {
-        Self { var, shared: false }
-    }
-}
+pub type LocalVariable = Variable;
 
 pub struct CapturedVariable {
     pub offset: i32,
-    // Shared entries hold the same slot address as the defining scope.
-    pub shared: bool,
 }
 
 /// One enclosing `loop` on the compile-time stack: its iteration variables
@@ -106,12 +93,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
     }
 
     pub fn push_scope(&mut self, bindings: HashMap<String, Variable>) {
-        self.scopes.push(
-            bindings
-                .into_iter()
-                .map(|(name, var)| (name, var.into()))
-                .collect(),
-        );
+        self.scopes.push(bindings);
         let identity = self.builder.declare_var(self.ptr_type);
         let null = self.builder.ins().iconst(self.ptr_type, 0);
         self.builder.def_var(identity, null);
@@ -133,8 +115,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
     }
 
     pub(super) fn bind_parameters(&mut self, entry: Block, args: &[String], rest: Option<&String>) {
-        // Both named functions and lambdas enter here. Check before allocating
-        // capture cells or running user code, outside the callee's try frames.
+        // Check before running user code, outside the callee's try frames.
         let check = self
             .module
             .declare_func_in_func(self.builtins.funcs.dlisp_check_stack, self.builder.func);
@@ -153,26 +134,17 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         for (i, name) in args.iter().chain(rest).enumerate() {
             // The first block parameter carries the closure environment.
             let value = self.builder.block_params(entry)[i + 1];
-            self.bind_local(name, value, false);
+            self.bind_local(name, value);
         }
     }
 
-    pub(super) fn bind_local(&mut self, name: &str, value: IrValue, shared: bool) -> LocalVariable {
+    pub(super) fn bind_local(&mut self, name: &str, value: IrValue) {
         let var = self.builder.declare_var(self.ptr_type);
-        let storage = if shared {
-            let slot = self.gc_alloc(i64::from(self.ptr_type.bytes()));
-            self.store_shared(slot, value);
-            slot
-        } else {
-            value
-        };
-        self.builder.def_var(var, storage);
-        let local = LocalVariable { var, shared };
+        self.builder.def_var(var, value);
         self.scopes
             .last_mut()
             .expect("local scope exists")
-            .insert(name.to_owned(), local);
-        local
+            .insert(name.to_owned(), var);
     }
 
     /// Allocate one identity per active lexical scope, only if it creates a lambda.
@@ -368,26 +340,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                 .atomic_load(self.ptr_type, MemFlagsData::new(), value);
             // A skipped or later defvar leaves a null slot. Check at
             // the read, even in helpers whose result feeds a callback.
-            if self.resolves_to_global(name) {
-                self.check_initialized(loaded, &format!("Undefined symbol: {name}"))?;
-            } else if self.jit && self.captured_vars.contains_key(name) {
-                // A captured lexical cell can be changed by the evaluator
-                // after registration, including while this closure is saved.
-                use dlisp_runtime::value::{DlispValue, ValueType};
-                const { assert!(size_of::<ValueType>() == 4) };
-                let tag = self.builder.ins().load(
-                    types::I32,
-                    MemFlagsData::new(),
-                    loaded,
-                    std::mem::offset_of!(DlispValue, type_) as i32,
-                );
-                let pending = self.builder.ins().icmp_imm_u(
-                    IntCC::Equal,
-                    tag,
-                    dlisp_runtime::gc::TraceMarker::TAG as i64,
-                );
-                self.reject_binding(pending, "binding requires the interpreter")?;
-            }
+            self.check_initialized(loaded, &format!("Undefined symbol: {name}"))?;
             return Ok(loaded);
         }
         Ok(value)
@@ -400,26 +353,27 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             .find_map(|scope| scope.get(name).copied())
     }
 
-    fn captured_location(&mut self, name: &str) -> Option<(IrValue, bool)> {
+    fn captured_location(&mut self, name: &str) -> Option<IrValue> {
         let capture = self.captured_vars.get(name)?;
         let env = self.env_param?;
         let addr = self
             .builder
             .ins()
             .iadd_imm_s(env, i64::from(capture.offset));
-        Some((addr, capture.shared))
+        Some(addr)
     }
 
-    pub(super) fn capture_variable(&mut self, name: &str) -> Result<(IrValue, bool), String> {
+    // Only globals use live slots. Lexical values are copied into closures.
+    fn capture_variable(&mut self, name: &str) -> Result<(IrValue, bool), String> {
         if let Some(var) = self.local_variable(name) {
-            return Ok((self.builder.use_var(var.var), var.shared));
+            return Ok((self.builder.use_var(var), false));
         }
-        if let Some((addr, shared)) = self.captured_location(name) {
+        if let Some(addr) = self.captured_location(name) {
             let value = self
                 .builder
                 .ins()
                 .load(self.ptr_type, MemFlagsData::new(), addr, 0);
-            return Ok((value, shared));
+            return Ok((value, false));
         }
         // A global already has a stable slot. Closures must keep the address
         // so closures observe later definitions.
@@ -1027,15 +981,6 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
         Ok(list_val)
     }
 
-    pub(super) fn assign_local(&mut self, var: LocalVariable, val: IrValue) {
-        if var.shared {
-            let slot = self.builder.use_var(var.var);
-            self.store_shared(slot, val);
-        } else {
-            self.builder.def_var(var.var, val);
-        }
-    }
-
     fn initialize_global(&mut self, name: &str, val: IrValue) -> Result<(), String> {
         if let Some(data_id) = self.global_variables.get(name) {
             let global_val = self
@@ -1105,7 +1050,11 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
 
             self.builder.switch_to_block(store_block);
             let init_val = self.compile_expr(&args[1])?;
-            self.store_shared(addr, init_val);
+            // Another initializer (including a nested defvar) may have
+            // published this name while we evaluated the expression.
+            self.builder
+                .ins()
+                .atomic_cas(MemFlagsData::new(), addr, zero, init_val);
             self.builder.ins().jump(cont_block, &[]);
             self.builder.seal_block(store_block);
 

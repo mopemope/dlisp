@@ -123,16 +123,6 @@ pub(super) fn lambda_symbols(
     }
 }
 
-/// Only iteration bindings are updated implicitly across iterations.
-pub(super) fn loop_captures(body: &[Value]) -> HashSet<String> {
-    let mut uses = Uses::default();
-    visit_body(body, &HashSet::new(), false, &mut uses);
-    uses.variables
-        .into_iter()
-        .filter_map(|(name, usage)| usage.captured.then_some(name))
-        .collect()
-}
-
 fn visit_body(body: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &mut Uses) {
     for expr in body {
         visit_expr(expr, bound, in_lambda, uses);

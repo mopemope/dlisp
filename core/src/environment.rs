@@ -83,11 +83,11 @@ impl PendingJit {
     }
 }
 
+type Scope = Rc<RefCell<Environment>>;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Environment {
     pub parent: Option<Rc<RefCell<Environment>>>,
-    // The evaluator reuses this frame across iterations.
-    iteration: bool,
     pub(crate) live: crate::jit::LiveBindings,
     pub(crate) globals: HashMap<String, crate::jit::Global>,
     pub values: HashMap<String, Value>,
@@ -105,11 +105,40 @@ pub struct Environment {
     pub(crate) function_sources: HashMap<String, Rc<[SourceSpan]>>,
 }
 
+impl Drop for Environment {
+    fn drop(&mut self) {
+        // A closure can retain the previous iteration through a let,
+        // a collection or a factory whose parent is unrelated to the
+        // loop. Drain all nested Rc drops on this thread iteratively.
+        type Edges = (HashMap<String, Value>, Option<Scope>);
+        thread_local! {
+            static DROPS: RefCell<Option<Vec<Edges>>> = const { RefCell::new(None) };
+        }
+        // During TLS teardown leave the fields for normal drop glue.
+        let _ = DROPS.try_with(|drops| {
+            let mut edges = (std::mem::take(&mut self.values), self.parent.take());
+            if let Some(queue) = drops.borrow_mut().as_mut() {
+                queue.push(edges);
+                return;
+            }
+            *drops.borrow_mut() = Some(Vec::new());
+            loop {
+                // Nested drops enqueue their edges. Never borrow across drop.
+                drop(edges);
+                let Some(next) = drops.borrow_mut().as_mut().unwrap().pop() else {
+                    break;
+                };
+                edges = next;
+            }
+            *drops.borrow_mut() = None;
+        });
+    }
+}
+
 impl Environment {
     pub fn new(parent: Option<Rc<RefCell<Environment>>>) -> Self {
         Environment {
             parent,
-            iteration: false,
             live: Default::default(),
             globals: HashMap::new(),
             values: HashMap::new(),
@@ -125,20 +154,13 @@ impl Environment {
         }
     }
 
-    pub(crate) fn iteration(parent: Rc<RefCell<Self>>) -> Self {
-        Self {
-            iteration: true,
-            ..Self::new(Some(parent))
+    // Definitions may introduce a new local name, but cannot replace a
+    // binding in a frame that a closure may already have captured.
+    pub(crate) fn check_definition(&self, name: &str) -> Result<(), String> {
+        if self.has_local_binding(name) {
+            return Err(format!("Cannot redefine local binding: {name}"));
         }
-    }
-
-    pub(crate) fn is_iteration_binding(&self, name: &str) -> bool {
-        if self.values.contains_key(name) {
-            return self.iteration;
-        }
-        self.parent
-            .as_ref()
-            .is_some_and(|p| p.borrow().is_iteration_binding(name))
+        Ok(())
     }
 
     // Only the root accepts imports. Resolve the namespace there even when
@@ -155,9 +177,6 @@ impl Environment {
 
     pub fn get(&self, name: &str) -> Option<Value> {
         if let Some(val) = self.values.get(name) {
-            if let Some(slot) = self.live.shared(name) {
-                return slot.read(self);
-            }
             self.globals
                 .get(name)
                 .and_then(|slot| slot.read(self))

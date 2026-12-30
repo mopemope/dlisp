@@ -71,7 +71,7 @@ pub fn compile_try<M: Module>(
         let thrown = call_take_thrown(ctx)?;
         let err_val = call_make_error(ctx, thrown)?;
         ctx.push_scope(HashMap::new());
-        ctx.bind_local(&var, err_val, false);
+        ctx.bind_local(&var, err_val);
 
         let mut handler_result = ctx.make_nil()?;
         for expr in catch_body {

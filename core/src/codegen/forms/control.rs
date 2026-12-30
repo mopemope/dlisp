@@ -347,13 +347,8 @@ pub fn compile_dotimes<M: Module>(
         std::mem::offset_of!(dlisp_runtime::value::DlispValue, payload) as i32,
     );
     let zero = ctx.builder.ins().iconst(types::I64, 0);
-    let zero_val = call_unary(ctx, ctx.builtins.funcs.dlisp_make_int, zero)?;
     let counter = ctx.builder.declare_var(types::I64);
     ctx.builder.def_var(counter, zero);
-
-    ctx.push_scope(HashMap::new());
-    let captured = super::binding_uses::loop_captures(&list[2..]);
-    let binding_var = ctx.bind_local(var_name, zero_val, captured.contains(var_name));
 
     let header_block = ctx.builder.create_block();
     let body_block = ctx.builder.create_block();
@@ -370,7 +365,8 @@ pub fn compile_dotimes<M: Module>(
     ctx.builder.switch_to_block(body_block);
     ctx.builder.seal_block(body_block);
     let index = call_unary(ctx, ctx.builtins.funcs.dlisp_make_int, i_val)?;
-    ctx.assign_local(binding_var, index);
+    ctx.push_scope(HashMap::new());
+    ctx.bind_local(var_name, index);
     for expr in &list[2..] {
         ctx.compile_expr(expr)?;
         ensure_open_block(ctx);
@@ -447,11 +443,6 @@ pub fn compile_dolist<M: Module>(
     let current = ctx.builder.declare_var(ctx.ptr_type);
     ctx.builder.def_var(current, iter_val);
 
-    ctx.push_scope(HashMap::new());
-    let captured = super::binding_uses::loop_captures(&list[2..]);
-    let nil = ctx.builder.ins().iconst(ctx.ptr_type, 0);
-    let elem = ctx.bind_local(var_name, nil, captured.contains(var_name));
-
     let header_block = ctx.builder.create_block();
     let body_block = ctx.builder.create_block();
     let end_block = ctx.builder.create_block();
@@ -468,7 +459,8 @@ pub fn compile_dolist<M: Module>(
     ctx.builder.switch_to_block(body_block);
     ctx.builder.seal_block(body_block);
     let car_val = call_unary(ctx, ctx.builtins.funcs.dlisp_car, cur_val)?;
-    ctx.assign_local(elem, car_val);
+    ctx.push_scope(HashMap::new());
+    ctx.bind_local(var_name, car_val);
     for expr in &list[2..] {
         ctx.compile_expr(expr)?;
         ensure_open_block(ctx);
@@ -503,17 +495,22 @@ pub fn compile_loop<M: Module>(
         evaluated.push((name, ctx.compile_expr(init)?));
         ensure_open_block(ctx);
     }
-    ctx.push_scope(HashMap::new());
+    let mut scope = HashMap::new();
     let mut vars = Vec::with_capacity(evaluated.len());
-    let captured = super::binding_uses::loop_captures(&list[2..]);
     for (name, val) in evaluated {
-        vars.push(ctx.bind_local(name, val, captured.contains(name)));
+        let var = ctx.builder.declare_var(ctx.ptr_type);
+        ctx.builder.def_var(var, val);
+        scope.insert(name.clone(), var);
+        vars.push(var);
     }
 
     // The body block doubles as the loop header; `recur` jumps straight to it.
     let body_block = ctx.builder.create_block();
     ctx.builder.ins().jump(body_block, &[]);
     ctx.builder.switch_to_block(body_block);
+    // Initialize the closure identity on every trip through the header.
+    // Otherwise equal lambda syntax in different iterations aliases a Map key.
+    ctx.push_scope(scope);
     // The checkpoint belongs to the loop, outside try forms in its body.
     checkpoint(ctx)?;
     ctx.loop_frames.push(LoopFrame {
@@ -553,7 +550,7 @@ pub fn compile_recur<M: Module>(
         return result;
     }
     for (var, val) in frame.vars.into_iter().zip(values) {
-        ctx.assign_local(var, val);
+        ctx.builder.def_var(var, val);
     }
     ctx.builder.ins().jump(frame.header_block, &[]);
     // Keep enclosing expressions off the back edge.

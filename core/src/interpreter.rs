@@ -348,6 +348,7 @@ impl Interpreter {
                             Value::Symbol(n) => n.clone(),
                             _ => unreachable!(),
                         };
+                        env.borrow().check_definition(&name)?;
                         env.borrow_mut().set(name.clone(), macro_val);
                         self.local_session.cycles.borrow_mut().scope(env);
                         return Ok(Value::Symbol(name));

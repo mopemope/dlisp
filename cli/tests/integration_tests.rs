@@ -130,6 +130,16 @@ fn assert_aot_entry(source: &str, expected: &str) {
 }
 
 #[test]
+fn defvar_keeps_the_first_completed_initializer() {
+    assert_aot_entry(
+        "(defvar x (do (defvar x (do (print :inner) 1)) (print :outer) 2))
+         (defvar x (print :never))
+         (print x)",
+        ":inner\n:outer\n1\n",
+    );
+}
+
+#[test]
 fn aot_entry_preserves_main_as_a_lisp_binding() {
     for (source, expected) in [
         ("(defun dlisp_user_main () 42) (defun main () (print (dlisp_user_main))) (defvar saved main) (saved) (main)", "42\n42\n42\n"),

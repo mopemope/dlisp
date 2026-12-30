@@ -202,14 +202,6 @@ impl Graph {
             for v in env.values.values_mut() {
                 self.value(v, &mut edges);
             }
-            // Environment clones can share a registry. Never subtract one
-            // of its pins twice, or when a clone can still read that slot.
-            if self.trace_gc && Rc::strong_count(&env.live.0) == 1 {
-                let bindings = env.live.0.try_borrow().ok()?;
-                edges
-                    .roots
-                    .extend(bindings.shared.values().map(|s| s.root.clone()));
-            }
             self.nodes[i].edges = edges;
             i += 1;
         }
