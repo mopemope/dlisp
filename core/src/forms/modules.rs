@@ -42,10 +42,6 @@ pub(crate) struct Imports {
 }
 
 impl Imports {
-    pub(crate) fn tracks_locals(&self) -> bool {
-        self.module_expansion || !self.aliases.is_empty()
-    }
-
     pub(crate) fn reserved(&self, name: &str) -> bool {
         self.aliases.contains(name)
             || name

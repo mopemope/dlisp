@@ -313,6 +313,11 @@ pub(super) async fn apply_with_source(
                 env.clone()
             };
 
+            // Module expansion constructs its helper functions directly
+            // from unexpanded source. Ordinary function bodies are ready.
+            let expanded = !parent_env
+                .borrow()
+                .with_imports(|imports| imports.module_expansion);
             let mut func_env = Environment::new(Some(parent_env));
 
             // Bind named parameters
@@ -336,7 +341,7 @@ pub(super) async fn apply_with_source(
                 // A function's own quotes produce data, even when the caller
                 // is a macro. Forwarded syntax arguments remain unchanged.
                 result = interpreter
-                    .eval_in_context(expr, &mut func_env_rc, false)
+                    .eval_in_context(expr, &mut func_env_rc, false, expanded)
                     .await
                     .map_err(|err| {
                         if let Some(span) = source.as_ref().and_then(|body| body.get(index)) {

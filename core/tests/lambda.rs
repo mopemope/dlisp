@@ -263,26 +263,29 @@ async fn nested_closure_observes_late_local_definition_after_factory_drops() {
 }
 
 #[tokio::test]
-async fn unresolved_calls_can_expand_into_lexical_reads() {
+async fn an_unresolved_call_does_not_become_a_macro() {
     let result = evaluate(
         "(defvar saved (let ((x 23)) (lambda () (magic))))
-        (defmacro magic () 'x)
-        (saved)",
+         (defmacro magic () 'x)
+         [(try (saved) (catch e :not-callable)) (let ((x 42)) (magic))]",
     )
     .await;
-    assert_eq!(result, Value::Integer(23));
+    assert_eq!(result.to_string(), "[:not-callable 42]");
 }
 
 #[tokio::test]
-async fn late_macro_replacing_a_named_function_keeps_lexical_reads() {
+async fn a_late_macro_does_not_replace_an_existing_function_call() {
     let result = evaluate(
         "(defun magic () 7)
-        (defvar saved (let ((x 23)) (lambda () (magic))))
-        (defmacro magic () 'x)
-        (saved)",
+         (defvar saved (let ((x 23)) (lambda () (magic))))
+         (defmacro magic () 'x)
+         (defvar fresh (let ((x 42)) (lambda () (magic))))
+         (defvar before (saved))
+         (defun magic () 9)
+         [before (saved) (fresh)]",
     )
     .await;
-    assert_eq!(result, Value::Integer(23));
+    assert_eq!(result.to_string(), "[7 9 42]");
 }
 
 #[tokio::test]
@@ -351,16 +354,15 @@ async fn a_forward_call_does_not_change_the_key_of_a_value_reader() {
 }
 
 #[tokio::test]
-async fn late_macro_can_replace_a_builtin_or_special_form() {
-    for name in ["+", "if"] {
-        let result = evaluate(&format!(
-            "(defvar saved (let ((x 23)) (lambda () ({name} 1 2))))
-             (defmacro {name} (a b) 'x)
-             (saved)"
-        ))
-        .await;
-        assert_eq!(result, Value::Integer(23));
-    }
+async fn a_late_macro_does_not_rewrite_builtin_calls_or_special_forms() {
+    let result = evaluate(
+        "(defvar saved (let ((x 23)) (lambda () (if true (+ 1 2) 0))))
+         (defmacro + (a b) 'x)
+         (defmacro if (a b c) 'x)
+         [(saved) (let ((x 42)) (+ 1 2)) (let ((x 43)) (if true 1 2))]",
+    )
+    .await;
+    assert_eq!(result.to_string(), "[3 42 43]");
 }
 
 #[tokio::test]
@@ -398,7 +400,7 @@ async fn self_referencing_local_function_and_lambda_share_a_key() {
 }
 
 #[tokio::test]
-async fn late_macro_expansion_precedes_bindings_inside_the_body() {
+async fn a_late_macro_does_not_override_lexical_calls() {
     for (body, call) in [
         ("(let ((f +)) (f 1 2))", "(saved)"),
         ("(lambda (f) (f 1 2))", "((saved) +)"),
@@ -409,30 +411,30 @@ async fn late_macro_expansion_precedes_bindings_inside_the_body() {
              {call}"
         ))
         .await;
-        assert_eq!(result, Value::Integer(23));
+        assert_eq!(result, Value::Integer(3));
     }
 }
 
 #[tokio::test]
-async fn macro_passed_as_an_argument_can_read_an_unmentioned_binding() {
+async fn a_macro_value_cannot_expand_a_parameter_call() {
     let result = evaluate(
         "(defvar saved (let ((x 23)) (lambda (f) (f 1 2))))
          (defmacro magic (a b) 'x)
-         (saved magic)",
+         (try (saved magic) (catch e :not-callable))",
     )
     .await;
-    assert_eq!(result, Value::Integer(23));
+    assert_eq!(result.to_string(), ":not-callable");
 }
 
 #[tokio::test]
-async fn a_late_macro_can_supply_a_whole_let_binding() {
+async fn a_late_macro_cannot_repair_a_malformed_binding() {
     let result = evaluate(
         "(defvar saved (let ((x 23)) (lambda () (let ((bindit)) x))))
          (defmacro bindit () '(z 7))
-         (saved)",
+         (try (saved) (catch e :invalid))",
     )
     .await;
-    assert_eq!(result, Value::Integer(23));
+    assert_eq!(result.to_string(), ":invalid");
 }
 
 #[tokio::test]
@@ -465,4 +467,67 @@ async fn public_defun_publishes_to_itself_and_existing_local_readers() {
             Some(Value::UserFunc { .. })
         ));
     }
+}
+
+#[tokio::test]
+async fn only_explicit_evaluation_sees_new_macro_definitions() {
+    let result = evaluate(
+        "(defmacro read-x () 'x)
+         (defvar factory (let ((x 7) (y 8))
+           (lambda () (lambda () [(read-x) (eval '(read-x)) (macroexpand '(read-x))]))))
+         (defmacro read-x () 'y)
+         ((factory))",
+    )
+    .await;
+    assert_eq!(result.to_string(), "[7 8 y]");
+}
+
+#[tokio::test]
+async fn ordinary_calls_capture_only_their_free_names() {
+    for form in [
+        "(lambda (op) (if true (op (+ x 1)) (later)))",
+        "(defun f (op) (if true (op (+ x 1)) (later))) f",
+    ] {
+        let saved = evaluate(&format!("(let ((x 6) (unused (atom 0))) {form})")).await;
+        let Value::UserFunc {
+            env: Some(scope), ..
+        } = saved
+        else {
+            unreachable!()
+        };
+        assert_eq!(scope.borrow().get("x"), Some(Value::Integer(6)));
+        assert!(scope.borrow().get("unused").is_none());
+    }
+}
+
+#[tokio::test]
+async fn macro_shadowing_preserves_callable_bindings_and_lexical_parameters() {
+    let result = evaluate(
+        "(defun magic () 7)
+         (defvar f (local-cell 8))
+         (defvar saved-cell (lambda () (f)))
+         (defmacro f () 42)
+         (let ()
+            (defvar saved (lambda () (magic)))
+            (defmacro magic () 41)
+            [(saved) (magic) (saved-cell) (f)
+             ((lambda (f) (f)) (lambda () 9))])",
+    )
+    .await;
+    assert_eq!(result.to_string(), "[7 41 8 42 9]");
+}
+
+#[tokio::test]
+async fn a_local_macro_shadowing_a_builtin_releases_embedded_closures() {
+    use std::rc::Rc;
+    let mut env = default_env();
+    let mut interp = Interpreter::new();
+    let before = Rc::strong_count(&env);
+    let form = dlisp_core::parser::parse(
+        "(let ((x 7)) (eval (list 'defmacro '+ '(a b) (lambda () (eval 'x)))) nil)",
+    )
+    .unwrap()
+    .remove(0);
+    interp.eval(form, &mut env).await.unwrap();
+    assert_eq!(Rc::strong_count(&env), before);
 }

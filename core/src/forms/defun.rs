@@ -220,7 +220,7 @@ fn find_uncompiled_call<'a>(
                     if matches!(
                         op.as_str(),
                         "defvar" | "defun" | "recur" | "lambda" | "spawn"
-                    ) || matches!(gate.env.get(op), Some(Value::Macro { .. }))
+                    ) || gate.env.macro_binding(op).is_some()
                         || gate
                             .env
                             .with_imports(|imports| imports.validate(op, &items[1..]).is_err())
@@ -420,7 +420,9 @@ fn find_uncompiled_call<'a>(
                                 });
                             }
                         }
-                        Some(Value::Macro { .. }) => {}
+                        // A name in already expanded syntax can subsequently
+                        // acquire a macro binding. It is not a callable import.
+                        Some(Value::Macro { .. }) => return Some(GateFailure::Unsupported(op)),
                         Some(Value::NativeFunc(_)) => {
                             if !crate::codegen::COMPILED_BUILTINS.contains(&op.as_str()) {
                                 return Some(GateFailure::Unsupported(op));

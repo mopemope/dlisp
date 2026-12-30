@@ -58,7 +58,7 @@ pub(crate) fn capture(
     if uses.dynamic_scope {
         return env.clone();
     }
-    Environment::capture(env, uses.names, &uses.free_calls)
+    Environment::capture(env, uses.names)
 }
 
 fn make_function(

@@ -757,6 +757,7 @@ impl JIT {
         };
         if let Value::List(call) = body {
             matches!(call.as_slice(), [Value::Symbol(op), a, b] if matches!(op.as_str(), "+" | "-" | "*")
+                && env.macro_binding(op).is_none()
                 && matches!(env.values.get(op), Some(Value::NativeFunc(_))) && simple(a) && simple(b))
         } else {
             simple(body)
