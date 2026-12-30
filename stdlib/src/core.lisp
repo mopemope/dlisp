@@ -109,12 +109,10 @@
 ;; Iterative range builder: collects [start,end) stepping by step,
 ;; prepending to acc and reversing once at the end.
 (defun range-iter (start end step)
-  (let ((acc nil)
-        (curr start))
-    (while (if (> step 0) (< curr end) (> curr end))
-      (setq acc (cons curr acc))
-      (setq curr (+ curr step)))
-    (reverse acc)))
+  (loop [acc nil curr start]
+    (if (if (> step 0) (< curr end) (> curr end))
+        (recur (cons curr acc) (+ curr step))
+        (reverse acc))))
 
 ;; Validates arguments: integers only, non-zero step. Yields nil otherwise.
 (defun range-build (start end step)
@@ -177,15 +175,18 @@
 (defun remove (pred xs)
   (filter (lambda (x) (not (pred x))) xs))
 
-;; Stop at the first failed test, even when both halves are requested.
+;; Keep the predicate outside a loop so an interpreter callback can
+;; recur to its caller. Wrap a match because index zero is falsey.
+(defun find-index (pred xs)
+  (if (or (list? xs) (vector? xs))
+      (let ((hit (some (lambda (pair) (when (pred (nth pair 1)) pair))
+                       (map-indexed (lambda (i x) [i x]) xs))))
+        (when hit (nth hit 0)))
+      (every pred xs)))
+
 (defun count-while (pred xs)
-  (let ((n 0))
-    (every (lambda (x)
-             (if (pred x)
-                 (progn (setq n (+ n 1)) true)
-                 false))
-           xs)
-    n))
+  (let ((i (find-index (lambda (x) (not (pred x))) xs)))
+    (if (nil? i) (count xs) i)))
 
 (defun take-while (pred xs)
   (take (count-while pred xs) xs))
@@ -202,17 +203,6 @@
 
 (defun not-empty (xs)
   (if (empty? xs) nil xs))
-
-;; Stop immediately, including when the matching index is zero.
-(defun find-index (pred xs)
-  (let ((i 0))
-    (if (every (lambda (x)
-                 (if (pred x)
-                     false
-                     (do (setq i (+ i 1)) true)))
-               xs)
-        nil
-        i)))
 
 (defun string-blank? (s)
   (or (nil? s) (empty? (string-trim s))))
@@ -282,13 +272,17 @@
           {} xs))
 
 (defun distinct-by (f xs)
-  (let ((seen {}))
-    (filter (lambda (x)
-              (let ((k (f x)))
-                (if (contains? seen k)
-                    false
-                    (do (setq seen (assoc seen k true)) true))))
-            xs)))
+  (cond ((nil? xs) nil)
+        ((or (vector? xs) (list? xs))
+         (let* ((state (reduce (lambda (state x)
+                                 (let ((seen (nth state 0)) (k (f x)))
+                                   (if (contains? seen k)
+                                       state
+                                       [(assoc seen k true) (conj (nth state 1) x)])))
+                               [{} []] xs))
+                (out (nth state 1)))
+           (if (vector? xs) out (append out))))
+        (true (filter f xs))))
 
 ;; Pair up to the shorter input. The last occurrence of a key wins.
 (defun zipmap (ks vs)
@@ -309,18 +303,18 @@
       ;; Map keys are stricter than =. Numeric conversion only selects
       ;; candidates. Check = even if two large integers round alike.
       ;; Composite values may contain mixed numbers, so share a bucket.
-      (let ((seen {}))
-        (reverse
-         (reduce (lambda (acc x)
-                   (let* ((key (cond ((number? x) (+ 0.0 x))
-                                     ((or (string? x) (keyword? x) (symbol? x)) x)
-                                     (true nil)))
-                          (bucket (get seen key)))
-                     (if (and bucket (or (= (car bucket) x) (member? x (cdr bucket))))
-                         acc
-                         (do (setq seen (assoc seen key (cons x bucket)))
-                             (cons x acc)))))
-                 nil xs)))
+      (let ((state
+             (reduce (lambda (state x)
+                       (let* ((seen (nth state 0))
+                              (key (cond ((number? x) (+ 0.0 x))
+                                         ((or (string? x) (keyword? x) (symbol? x)) x)
+                                         (true nil)))
+                              (bucket (get seen key)))
+                         (if (and bucket (or (= (car bucket) x) (member? x (cdr bucket))))
+                             state
+                             [(assoc seen key (cons x bucket)) (cons x (nth state 1))])))
+                     [{} nil] xs)))
+        (reverse (nth state 1)))
       (reverse
        (reduce (lambda (acc x) (if (member? x acc) acc (cons x acc))) nil xs))))
 
@@ -405,15 +399,19 @@
             ((or (vector? coll) (list? coll))
              ;; The vector buffer has constant-time count. Convert each
              ;; finished chunk once for list input, including the short tail.
-             (let ((vec (vector? coll)) (chunk []) (acc nil))
-               (dolist (x coll)
-                 (setq chunk (conj chunk x))
-                 (when (>= (count chunk) n)
-                   (setq acc (cons (if vec chunk (append chunk)) acc))
-                   (setq chunk [])))
-               (unless (empty? chunk)
-                 (setq acc (cons (if vec chunk (append chunk)) acc)))
-               (reverse acc)))
+             (let* ((vec (vector? coll))
+                    (state (reduce (lambda (state x)
+                                     (let ((chunk (conj (nth state 0) x))
+                                           (acc (nth state 1)))
+                                       (if (>= (count chunk) n)
+                                           [[] (cons (if vec chunk (append chunk)) acc)]
+                                           [chunk acc])))
+                                   [[] nil] coll))
+                    (tail (nth state 0))
+                    (acc (nth state 1)))
+               (reverse (if (empty? tail)
+                            acc
+                            (cons (if vec tail (append tail)) acc)))))
             ;; The optional clojure library can drop from a lazy sequence,
             ;; but that unpartitioned tail is not a valid result here.
             (true (throw "drop second argument must be a list or vector")))
@@ -480,127 +478,97 @@
   ;; the macro body means they are never registered in the global
   ;; environment, so the eager JIT compilation set stays free of them and
   ;; every execution path sees identical behaviour.
-  (let ((build nil)
-        (expand-checks nil)
-        (expand-clause nil)
-        (expand-all nil))
-    ;; Return the ordered checks and the final user bindings for pat.
-    ;; A vector [name expr] in the checks introduces a private lexical binding
-    ;; for later checks and bindings. The unchecked &rest tail only binds.
-    (setq build
-          (lambda (pat var checked?)
+  ;; Pass build to itself for nested patterns. Each result holds ordered
+  ;; checks followed by the user bindings, including an unchecked &rest.
+  (let* ((build
+          (lambda (self pat var checked?)
             (cond
               ((symbol? pat)
                (list nil (if (= pat '_) nil (list (list pat var)))))
               ((vector? pat)
                (let* ((ri (match-rest-index pat 0))
                       (has-rest (not (nil? ri)))
-                      (fixed-end (if has-rest ri (count pat)))
-                      (count-test (if has-rest `(>= (count ,var) ,fixed-end)
-                                               `(= (count ,var) ,fixed-end)))
-                      (checks nil)
-                      (bs (if has-rest
-                              (second (build (nth pat (+ ri 1))
-                                             `(drop ,fixed-end ,var) false))
-                              nil))
-                      (i fixed-end))
-                 (while (> i 0)
-                   (setq i (- i 1))
-                   (let ((child (build (nth pat i) `(nth ,var ,i) checked?)))
-                     (setq checks (append (car child) checks))
-                     (setq bs (append (second child) bs))))
-                 (list (if checked?
-                           (cons `(or (list? ,var) (vector? ,var)) (cons count-test checks))
-                           nil)
-                       bs)))
+                      (end (if has-rest ri (count pat)))
+                      (size (if has-rest `(>= (count ,var) ,end) `(= (count ,var) ,end)))
+                      (tail (if has-rest
+                                (second (self self (nth pat (+ ri 1)) `(drop ,end ,var) false))
+                                nil)))
+                 (loop [i end checks nil bs tail]
+                   (if (> i 0)
+                       (let* ((j (- i 1))
+                              (child (self self (nth pat j) `(nth ,var ,j) checked?)))
+                         (recur j (append (car child) checks) (append (second child) bs)))
+                       (list (when checked?
+                               (cons `(or (list? ,var) (vector? ,var)) (cons size checks)))
+                             bs)))))
               ((map? pat)
-               (let* ((ks (keys pat))
-                      (i (count ks))
-                      (checks nil)
-                      (bs nil))
-                 (while (> i 0)
-                   (setq i (- i 1))
-                   (let* ((key (nth ks i))
-                          (key-name (if checked? (gensym "#match-key-") key))
-                          (lookup `(get ,var ,key-name))
-                          (value (if checked? (gensym "#match-value-") lookup))
-                          (child (build (get pat key) value checked?))
-                          (child-checks (car child))
-                          (bindings (second child)))
-                     (when checked?
-                       (setq checks
-                             (if (and (empty-list? child-checks) (empty-list? bindings))
+               (loop [ks (reverse (keys pat)) checks nil bs nil]
+                 (if (empty? ks)
+                     (list (when checked? (cons `(map? ,var) checks)) bs)
+                     (let* ((key (car ks))
+                            (key-name (if checked? (gensym "#match-key-") key))
+                            (lookup `(get ,var ,key-name))
+                            (value (if checked? (gensym "#match-value-") lookup))
+                            (child (self self (get pat key) value checked?))
+                            (tests (car child))
+                            (bindings (second child))
+                            (steps
+                              (cond
+                                ((not checked?) nil)
+                                ((and (empty-list? tests) (empty-list? bindings))
                                  (cons `(let ((,key-name ,key))
                                           (contains? ,var ,key-name))
-                                       checks)
-                                 ;; Bind the lookup after confirming presence.
-                                 ;; Tests and destructuring share that value.
+                                       checks))
+                                ;; Check presence before sharing the lookup
+                                ;; between nested tests and destructuring.
+                                (true
                                  (cons [key-name key]
                                        (cons `(contains? ,var ,key-name)
-                                             (cons [value lookup]
-                                                   (append child-checks checks)))))))
-                     (setq bs (append bindings bs))))
-                 (list (if checked? (cons `(map? ,var) checks) nil) bs)))
-              ;; Literal patterns compare structurally.
+                                             (cons [value lookup] (append tests checks))))))))
+                       (recur (cdr ks) steps (append bindings bs))))))
               (true (list (if checked? (list `(= ,var ,pat)) nil) nil)))))
-    ;; Emit sequential initializers so the width of a pattern does not
-    ;; increase the depth of the expansion. A failed check skips all later
-    ;; checks and lookups. Lexical initializers let JIT return analysis
-    ;; follow closures extracted from the subject.
-    (setq expand-checks
+         ;; Sequential initializers keep wide patterns shallow. Each check
+         ;; gates later lookups, whose lexical names also track JIT returns.
+         (expand-checks
           (lambda (checks success)
-            (let ((bindings nil)
-                  (passed true)
-                  (i 0))
-              (while (< i (count checks))
-                (let ((step (nth checks i)))
-                  (if (vector? step)
-                      (setq bindings
-                            (cons (list (nth step 0) `(if ,passed ,(nth step 1) nil))
-                                  bindings))
-                      (let ((flag (gensym "#match-passed-")))
-                        (setq bindings (cons (list flag `(and ,passed ,step)) bindings))
-                        (setq passed flag))))
-                (setq i (+ i 1)))
-              (if (empty-list? bindings)
-                  success
-                  `(let* ,(reverse bindings) (if ,passed ,success nil))))))
-    ;; The reader does not accept '#' in names, so generated lexical
-    ;; bindings cannot shadow source names.
-    (setq expand-clause
-          (lambda (g clause next)
+            (loop [steps checks bindings nil passed true]
+              (if (empty? steps)
+                  (if (empty-list? bindings)
+                      success
+                      `(let* ,(reverse bindings) (if ,passed ,success nil)))
+                  (let ((step (car steps)))
+                    (if (vector? step)
+                        (recur (cdr steps)
+                               (cons (list (nth step 0) `(if ,passed ,(nth step 1) nil)) bindings)
+                               passed)
+                        (let ((flag (gensym "#match-passed-")))
+                          (recur (cdr steps)
+                                 (cons (list flag `(and ,passed ,step)) bindings)
+                                 flag))))))))
+         (g (gensym "#match-subject-"))
+         (expand-clause
+          (lambda (next clause)
             (let* ((split (match-guard-split (car clause)))
                    (core (if split (car split) (car clause)))
                    (guard (second split))
                    (body `(progn ,@(cdr clause)))
-                   (built (build core g true))
+                   (built (build build core g true))
                    (checks (car built))
                    (bs (second built)))
               (if (or (some vector? checks) (and split (not (empty-list? bs))))
-                  ;; Keep the guard and body together. The next clause runs
-                  ;; outside their bindings, including when the body yields nil.
-                  (let* ((matched (gensym "#match-matched-"))
-                         (result (gensym "#match-result-"))
-                         (success `(progn (setq ,matched true) ,body))
+                  ;; Wrap success so a nil or false body still wins. The
+                  ;; next clause runs outside the pattern's bindings.
+                  (let* ((result (gensym "#match-result-"))
+                         (success [body])
                          (guarded (if split `(when ,guard ,success) success))
                          (bound (if (empty-list? bs) guarded `(let ,bs ,guarded))))
-                    `(let ((,matched false))
-                       (let ((,result ,(expand-checks checks bound)))
-                         (if ,matched ,result ,next))))
+                    `(let ((,result ,(expand-checks checks bound)))
+                       (if ,result (apply (lambda (x) x) ,result) ,next)))
                   (let ((pred (cons 'and (if split (append checks (list guard)) checks)))
                         (bound (if (empty-list? bs) body `(let ,bs ,body))))
-                    `(if ,pred ,bound ,next))))))
-    ;; Expand all clauses into nested ifs ending in nil when nothing
-    ;; matches.
-    (setq expand-all
-          (lambda (g clauses)
-            (if (empty-list? clauses)
-                nil
-                (expand-clause g (car clauses)
-                               (expand-all g (cdr clauses))))))
-    (let ((g (gensym "#match-subject-")))
-      `(let ((,g ,expr))
-         ,(expand-all g clauses)))))
+                    `(if ,pred ,bound ,next)))))))
+    `(let ((,g ,expr))
+       ,(reduce expand-clause nil (reverse clauses)))))
 
 ;; Set operations preserve the input versions.
 (defun union (a b)
@@ -729,12 +697,13 @@
 (defun expand-conditional-thread (step expr clauses)
   (when (/= (% (count clauses) 2) 0)
     (throw "conditional threading requires test/form pairs"))
-  (while (not (empty? clauses))
-    (let ((v (gensym "#thread-")))
-      (setq expr `(let ((,v ,expr))
-                    (if ,(car clauses) ,(step (second clauses) v) ,v))))
-    (setq clauses (cdr (cdr clauses))))
-  expr)
+  (loop [remaining clauses acc expr]
+    (if (empty? remaining)
+        acc
+        (let ((v (gensym "#thread-")))
+          (recur (cdr (cdr remaining))
+                 `(let ((,v ,acc))
+                    (if ,(car remaining) ,(step (second remaining) v) ,v)))))))
 
 (defmacro cond-> (expr &rest clauses)
   (expand-conditional-thread thread-first-step expr clauses))
@@ -765,42 +734,40 @@
                                                (append pattern))))
                       `(let ((,v ,expr)) (let ,pairs ,inner))))
                    (true (throw "expected a name or a vector of names")))))
-         (inner (if collect
-                    `(do (setq ,result (,conj ,result ,body)) true)
-                    `(do ,@body true)))
-         (i (count bindings)))
-    (while (> i 0)
-      (setq i (- i 2))
-      (let ((key (nth bindings i))
-            (expr (nth bindings (+ i 1))))
-        (setq inner
-          (cond
-            ((= key :when) `(if ,expr ,inner true))
-            ((= key :while) `(if ,expr ,inner false))
-            ((= key :let)
-             (unless (and (vector? expr) (= (% (count expr) 2) 0))
-               (throw ":let requires a vector of binding pairs"))
-             (let ((j (count expr)))
-               (while (> j 0)
-                 (setq j (- j 2))
-                 (setq inner (bind (nth expr j) (nth expr (+ j 1)) inner)))
-               inner))
-            ((keyword? key) (throw "unknown comprehension modifier"))
-            (true
-             (let ((xs (gensym "#items-"))
-                   (item (gensym "#item-"))
-                   (active (gensym "#active-"))
-                   (k (gensym "#key-")))
-               `(let ((,xs ,expr) (,active true))
-                  (dolist (,item (cond
-                                   ((,map? ,xs) (map (lambda (,k) [,k (,get ,xs ,k)]) (,keys ,xs)))
-                                   ((,set? ,xs) (,set-items ,xs))
-                                   (true ,xs)))
-                    (when ,active (setq ,active ,(bind key item inner))))
-                  true)))))))
-    (if collect
-        `(let ((,result [])) ,inner ,result)
-        `(do ,inner nil))))
+         (initial (if collect
+                      `(do (setq ,result (,conj ,result ,body)) true)
+                      `(do ,@body true))))
+    (loop [i (count bindings) inner initial]
+      (if (= i 0)
+          (if collect
+              `(let ((,result [])) ,inner ,result)
+              `(do ,inner nil))
+          (let ((key (nth bindings (- i 2)))
+                (expr (nth bindings (- i 1))))
+            (recur (- i 2)
+              (cond
+                ((= key :when) `(if ,expr ,inner true))
+                ((= key :while) `(if ,expr ,inner false))
+                ((= key :let)
+                 (unless (and (vector? expr) (= (% (count expr) 2) 0))
+                   (throw ":let requires a vector of binding pairs"))
+                 (loop [j (count expr) form inner]
+                   (if (= j 0)
+                       form
+                       (recur (- j 2) (bind (nth expr (- j 2)) (nth expr (- j 1)) form)))))
+                ((keyword? key) (throw "unknown comprehension modifier"))
+                (true
+                 (let ((xs (gensym "#items-"))
+                       (item (gensym "#item-"))
+                       (active (gensym "#active-"))
+                       (k (gensym "#key-")))
+                   `(let ((,xs ,expr) (,active true))
+                      (dolist (,item (cond
+                                       ((,map? ,xs) (map (lambda (,k) [,k (,get ,xs ,k)]) (,keys ,xs)))
+                                       ((,set? ,xs) (,set-items ,xs))
+                                       (true ,xs)))
+                        (when ,active (setq ,active ,(bind key item inner))))
+                      true))))))))))
 
 (defmacro doseq (bindings &rest body)
   (expand-comprehension bindings body false))
