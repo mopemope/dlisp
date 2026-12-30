@@ -1,9 +1,9 @@
 use crate::ast::Value;
 use crate::parser::SourceSpan;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 /// Per-environment links for unresolved definitions. Rebinding removes
 /// outgoing edges only: callers still need to observe the new binding.
@@ -85,9 +85,35 @@ impl PendingJit {
 
 type Scope = Rc<RefCell<Environment>>;
 
+// Function keys use the identity of their lexical environment. Equal
+// captures in one frame must share an identity, without keeping siblings
+// alive or making this lookup cache part of structural equality.
+#[derive(Default, Debug)]
+struct Captures {
+    views: RefCell<HashMap<Vec<String>, Weak<RefCell<Environment>>>>,
+    live_calls: RefCell<HashSet<String>>,
+}
+
+// Ordinary calls that never form a closure need no cache allocation.
+#[derive(Clone, Default, Debug)]
+struct CaptureCache(OnceCell<Rc<Captures>>);
+
+impl CaptureCache {
+    fn get(&self) -> &Captures {
+        self.0.get_or_init(Default::default)
+    }
+}
+
+impl PartialEq for CaptureCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Environment {
     pub parent: Option<Rc<RefCell<Environment>>>,
+    captures: CaptureCache,
     pub(crate) live: crate::jit::LiveBindings,
     pub(crate) globals: HashMap<String, crate::jit::Global>,
     pub values: HashMap<String, Value>,
@@ -139,6 +165,7 @@ impl Environment {
     pub fn new(parent: Option<Rc<RefCell<Environment>>>) -> Self {
         Environment {
             parent,
+            captures: Default::default(),
             live: Default::default(),
             globals: HashMap::new(),
             values: HashMap::new(),
@@ -152,6 +179,74 @@ impl Environment {
             jit_variables: HashSet::new(),
             function_sources: HashMap::new(),
         }
+    }
+
+    /// Preserve the live root and project lexical frames onto the sorted
+    /// free names. Stop looking for a name at its innermost binding.
+    pub(crate) fn capture(scope: &Scope, mut names: Vec<String>, calls: &HashSet<String>) -> Scope {
+        // A nonlocal operator (including a builtin) can become a macro
+        // before invocation. A later local definition must not change the
+        // environment identity of the same lambda used as a Map key.
+        if !calls.is_empty() {
+            let frame = scope.borrow();
+            let mut live = frame.captures.get().live_calls.borrow_mut();
+            for name in calls {
+                if live.contains(name) || !frame.has_local_binding(name) {
+                    live.insert(name.clone());
+                    return scope.clone();
+                }
+            }
+        }
+        let mut frames = Vec::new();
+        let mut current = scope.clone();
+        let mut parent = loop {
+            let frame = current.borrow();
+            let Some(outer) = frame.parent.clone() else {
+                break current.clone();
+            };
+            if let Some(cached) = frame
+                .captures
+                .get()
+                .views
+                .borrow()
+                .get(&names)
+                .and_then(Weak::upgrade)
+            {
+                break cached;
+            }
+            if names.is_empty() && !frames.is_empty() && frame.loaded_modules.is_empty() {
+                drop(frame);
+                current = outer;
+                continue;
+            }
+            let remaining = names
+                .iter()
+                .filter(|n| !frame.values.contains_key(*n))
+                .cloned()
+                .collect();
+            drop(frame);
+            frames.push((current, names));
+            names = remaining;
+            current = outer;
+        };
+        for (original, names) in frames.into_iter().rev() {
+            let frame = original.borrow();
+            let mut captured = Self::new(Some(parent.clone()));
+            // Projections of a projection also subscribe to the original
+            // frame, even after an intermediate closure factory is dropped.
+            captured.captures = frame.captures.clone();
+            captured.loaded_modules.clone_from(&frame.loaded_modules);
+            for name in &names {
+                if let Some(value) = frame.values.get(name) {
+                    captured.values.insert(name.clone(), value.clone());
+                }
+            }
+            parent = Rc::new(RefCell::new(captured));
+            let mut cache = frame.captures.get().views.borrow_mut();
+            cache.retain(|_, weak| weak.strong_count() != 0);
+            cache.insert(names, Rc::downgrade(&parent));
+        }
+        parent
     }
 
     // Definitions may introduce a new local name, but cannot replace a
@@ -206,6 +301,53 @@ impl Environment {
         self.jit_variables.remove(&name);
         self.function_sources.remove(&name);
         self.values.insert(name, value);
+    }
+
+    // A local definition may be introduced after a lambda. Publish it to
+    // readers and track the new edges, which can close a recursive cycle
+    // even after the original frame itself has gone away.
+    pub(crate) fn set_definition(
+        &mut self,
+        name: &str,
+        value: Value,
+        mut cycles: Option<&mut crate::jit::Candidates>,
+    ) {
+        self.for_each_reader(name, |view| {
+            view.borrow_mut()
+                .values
+                .insert(name.to_owned(), value.clone());
+            // The standalone Rust helper has no interpreter session.
+            if let Some(cycles) = cycles.as_deref_mut() {
+                cycles.scope(view);
+            }
+        });
+        self.set(name.to_owned(), value);
+    }
+
+    // A pending definition can acquire code after its first publication.
+    // Function identity includes that code, so readers must agree with it.
+    pub(crate) fn set_jit_code(&mut self, name: &str, code: usize) {
+        let update = |scope: &mut Self| {
+            if let Some(Value::UserFunc { jit_code, .. }) = scope.values.get_mut(name) {
+                *jit_code = Some(code);
+            }
+        };
+        update(self);
+        self.for_each_reader(name, |view| update(&mut view.borrow_mut()));
+    }
+
+    fn for_each_reader(&self, name: &str, mut update: impl FnMut(&Scope)) {
+        let Some(captures) = self.captures.0.get() else {
+            return;
+        };
+        for (names, view) in captures.views.borrow().iter() {
+            if names.binary_search_by(|n| n.as_str().cmp(name)).is_ok()
+                && let Some(view) = view.upgrade()
+                && !std::ptr::eq(self, view.as_ptr())
+            {
+                update(&view);
+            }
+        }
     }
 
     pub(crate) fn function_by_code(&self, code: usize) -> Option<Value> {

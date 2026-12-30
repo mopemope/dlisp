@@ -46,6 +46,7 @@ struct Uses<'a> {
     aot: Option<&'a mut AotUses>,
     quoted: bool,
     direct_eval: bool,
+    dynamic_scope: bool,
     variables: HashMap<String, VariableUse>,
     outer_lexical: Option<&'a dyn Fn(&str) -> bool>,
     stores_in_registry: bool,
@@ -69,6 +70,7 @@ impl Uses<'_> {
 pub(crate) struct Symbols {
     pub names: Vec<String>,
     pub direct_eval: bool,
+    pub dynamic_scope: bool,
     pub streams_records: bool,
     pub lambda_needs_scope: bool,
     pub may_save_callback: bool,
@@ -111,6 +113,7 @@ pub(super) fn lambda_symbols(
     Symbols {
         names,
         direct_eval: uses.direct_eval,
+        dynamic_scope: uses.dynamic_scope,
         streams_records: uses.streams_records,
         lambda_needs_scope: uses.lambda_needs_scope,
         may_save_callback: uses.creates_closure || uses.throws,
@@ -211,6 +214,15 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
     {
         uses.atom_inputs.push(index);
     }
+    // eval and definitions can inspect unmentioned bindings. Expansion
+    // also checks for late macros before most special forms (even if).
+    // A parameter can itself hold a macro, and expansion can precede
+    // an inner let binding. See Interpreter::expand_inner.
+    uses.dynamic_scope |= !matches!(op.as_str(), "quote" | "lambda" | "let" | "let*")
+        && (uses.bound(bound, op)
+            || is_interpreter_only_special_form(op)
+            || is_codegen_special_form(op)
+            || op == "defun");
     uses.spawns |= op == "spawn";
     uses.creates_closure |= matches!(op.as_str(), "lambda" | "spawn" | "defvar");
     uses.throws |= op == "throw";
@@ -260,8 +272,13 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
             let mut inner_bound = bound.clone();
             if let Value::List(bindings) = bindings {
                 for binding in bindings {
-                    let Value::List(pair) = binding else { return };
+                    // A late macro may supply a complete binding.
+                    let Value::List(pair) = binding else {
+                        uses.dynamic_scope = true;
+                        return;
+                    };
                     let [pattern, init] = pair.as_slice() else {
+                        uses.dynamic_scope = true;
                         return;
                     };
                     let init_bound = if op == "let*" { &inner_bound } else { bound };

@@ -180,7 +180,7 @@ impl Guard {
                 .ok_or("unsupported closure capture".to_owned())?;
             local.set(name.clone(), value);
         }
-        crate::forms::lambda::lambda(&self.form[1..], &mut Rc::new(RefCell::new(local)))?
+        crate::forms::lambda::with_scope(&self.form[1..], &Rc::new(RefCell::new(local)))?
             .ok_or_else(|| "missing lambda".to_owned().into())
     }
 }

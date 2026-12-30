@@ -707,11 +707,7 @@ pub(crate) fn compile_group(
             }
             name = original;
         }
-        let mut bindings = env.borrow_mut();
-        if let Some(Value::UserFunc { jit_code, .. }) = bindings.values.get_mut(&name) {
-            *jit_code = Some(code_ptr as usize);
-        }
-        drop(bindings);
+        env.borrow_mut().set_jit_code(&name, code_ptr as usize);
         jit.bind_definition(&name, code_ptr as usize, env, forms);
         compiled.push((name, code_ptr));
     }
@@ -741,12 +737,14 @@ pub fn defun(
     args: &[Value],
     env: &mut Rc<RefCell<Environment>>,
 ) -> Result<Option<Value>, EvalFailure> {
-    defun_with_explanation(jit, None, None, args, env)
+    defun_with_explanation(jit, None, true, None, None, args, env)
 }
 
 pub(crate) fn defun_with_explanation(
     jit: &mut JIT,
     batch: Option<&mut Vec<crate::ast::FuncDef>>,
+    standard_bindings: bool,
+    cycles: Option<&mut crate::jit::Candidates>,
     explanation: Option<(&JitExplanation, &FormRegistry)>,
     args: &[Value],
     env: &mut Rc<RefCell<Environment>>,
@@ -802,7 +800,8 @@ pub(crate) fn defun_with_explanation(
             jit_code: None,
             env: Some(env.clone()),
         };
-        env.borrow_mut().set(func_name.clone(), function);
+        env.borrow_mut()
+            .set_definition(&func_name, function, cycles);
         return Ok(Some(Value::Symbol(func_name)));
     }
 
@@ -888,14 +887,19 @@ pub(crate) fn defun_with_explanation(
 
     let dependencies =
         retry.then(|| crate::codegen::forms::binding_uses::free_variables(&body, &locals));
+    let captured = if standard_bindings && !jit.is_loading_library() {
+        super::lambda::capture(env, &locals, &body)
+    } else {
+        env.clone()
+    };
     let func = Value::UserFunc {
         args: arg_names,
         rest_param,
         body,
         jit_code,
-        env: Some(env.clone()),
+        env: Some(captured),
     };
-    env.borrow_mut().set(func_name.clone(), func);
+    env.borrow_mut().set_definition(&func_name, func, cycles);
     if let Some(dependencies) = dependencies {
         env.borrow_mut()
             .pending_jit

@@ -478,8 +478,24 @@ fn captured_loop_variables_keep_their_iteration_and_share_explicit_cells() {
 }
 
 #[test]
+fn last_iteration_closure_releases_unused_atom_roots() {
+    run_case_in_modes(
+        "(defvar before (gc-root-count))
+         (defvar last-reader
+           (loop [i 0 last nil]
+             (if (< i 2000)
+                 (let ((unused (atom i))) (recur (+ i 1) (lambda () i)))
+                 last)))
+         (print (last-reader) (< (- (gc-root-count) before) 5))",
+        "1999 true\n",
+        0,
+        &["interpreter"],
+    );
+}
+
+#[test]
 fn dropping_a_chain_of_iteration_closures_is_stack_safe() {
-    // Keep a real reference to the preceding closure. Exercise a nested
+    // Keep a real reference to the preceding closure. Exercise a compact
     // let, a dynamic scope, and a factory whose own parent is the root.
     for next in [
         "(let ((p previous) (k i)) (lambda () p k))",

@@ -349,8 +349,10 @@ impl Interpreter {
                             _ => unreachable!(),
                         };
                         env.borrow().check_definition(&name)?;
-                        env.borrow_mut().set(name.clone(), macro_val);
-                        self.local_session.cycles.borrow_mut().scope(env);
+                        let mut cycles = self.local_session.cycles.borrow_mut();
+                        cycles.scope(env);
+                        env.borrow_mut()
+                            .set_definition(&name, macro_val, Some(&mut cycles));
                         return Ok(Value::Symbol(name));
                     }
 

@@ -198,7 +198,7 @@ impl Graph<'_> {
             root.push_source_dir(path.parent().unwrap().into());
             root.imports.module_expansion = true;
         }
-        let mut macro_scope = Rc::new(RefCell::new(Environment::new(Some(builtins.clone()))));
+        let macro_scope = Rc::new(RefCell::new(Environment::new(Some(builtins.clone()))));
         let registry = crate::forms::registry::standard_registry();
         for form in forms {
             match declaration(&form.value) {
@@ -253,7 +253,7 @@ impl Graph<'_> {
                         ),
                         ("defun", [Value::List(params), _, ..]) => {
                             let internal = format!("{INTERNAL_PREFIX}{id}.{key}.");
-                            let helper = crate::forms::lambda::lambda(rest, &mut macro_scope)
+                            let helper = crate::forms::lambda::with_scope(rest, &macro_scope)
                                 .map_err(|err| err.to_string())?
                                 .unwrap();
                             Binding::Function(internal, params.to_vec(), Rc::new(helper))
