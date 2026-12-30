@@ -5,7 +5,7 @@ use crate::http_cancel::{NativeLoop, native_try};
 use crate::lists::{collect_sequence, list_cell, visit_sequence};
 use crate::value::{ClosureData, DlispValue};
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
 static SYMBOL_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -408,6 +408,7 @@ static FUNCTIONS: &[(&str, Entry)] = &[
     custom!("db-query"),
     custom!("db-transaction"),
     custom!("pmap"),
+    ("local-cell", local_cell),
 ];
 
 const ALIASES: &[(&str, &str)] = &[
@@ -462,6 +463,54 @@ pub extern "C" fn dlisp_builtin_function(id: i64) -> *mut DlispValue {
             0,
             true,
         )
+    }
+}
+
+// The compiled cell is a rest-list closure. Its environment is the
+// traced handle, giving every invocation of the constructor a distinct key.
+unsafe extern "C" fn local_cell(_: Ptr, args: Ptr) -> Ptr {
+    unsafe {
+        let Some((initial, tail)) = list_cell(args) else {
+            return raise_message("local-cell requires exactly 1 argument");
+        };
+        if list_cell(tail).is_some() {
+            return raise_message("local-cell requires exactly 1 argument");
+        }
+        // Match a JIT shared capture: one independently traced atomic word.
+        let slot = crate::gc::dlisp_gc_malloc(size_of::<AtomicPtr<DlispValue>>())
+            .cast::<AtomicPtr<DlispValue>>();
+        if slot.is_null() {
+            std::alloc::handle_alloc_error(std::alloc::Layout::new::<AtomicPtr<DlispValue>>());
+        }
+        slot.write(AtomicPtr::new(initial));
+        let entry = access_cell as *const _;
+        crate::dlisp_make_compiled_closure(slot.cast(), entry, 0, std::ptr::null(), entry, 0, true)
+    }
+}
+
+/// Only the cell constructor gives this entry a traced one-word environment.
+pub fn local_cell_slot(closure: &ClosureData) -> Option<*mut AtomicPtr<DlispValue>> {
+    (closure.func_ptr == access_cell as *const _ && !closure.env.is_null())
+        .then_some(closure.env.cast())
+}
+
+unsafe extern "C" fn access_cell(cell: Ptr, args: Ptr) -> Ptr {
+    unsafe {
+        let slot = &*cell.cast::<AtomicPtr<DlispValue>>();
+        match list_cell(args) {
+            None => {
+                let value = slot.load(Ordering::Acquire);
+                if (*value).type_ == crate::gc::TraceMarker::TAG {
+                    return raise_message("local cell requires the interpreter");
+                }
+                value
+            }
+            Some((value, tail)) if list_cell(tail).is_none() => {
+                slot.store(value, Ordering::Release);
+                value
+            }
+            _ => raise_message("local cell expects zero or one argument"),
+        }
     }
 }
 

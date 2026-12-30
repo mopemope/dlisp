@@ -51,7 +51,6 @@ struct Uses<'a> {
     direct_eval: bool,
     variables: HashMap<String, VariableUse>,
     outer_lexical: Option<&'a dyn Fn(&str) -> bool>,
-    writes_unrestricted_global: bool,
     stores_in_registry: bool,
     streams_records: bool,
     lambda_needs_scope: bool,
@@ -69,7 +68,6 @@ pub(crate) struct Symbols {
     pub creates_closure: bool,
     pub spawns: bool,
     pub writes_free_variable: bool,
-    pub writes_unrestricted_global: bool,
     pub stores_in_registry: bool,
 }
 
@@ -112,7 +110,6 @@ pub(super) fn lambda_symbols(
         creates_closure: uses.creates_closure,
         spawns: uses.spawns,
         writes_free_variable,
-        writes_unrestricted_global: uses.writes_unrestricted_global,
         stores_in_registry: uses.stores_in_registry,
     }
 }
@@ -364,10 +361,6 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
                     let usage = uses.variables.entry(name.clone()).or_default();
                     usage.written = true;
                     usage.captured |= in_lambda;
-                    // Keep the write for scope and relinking checks. Only
-                    // callback escape analysis can use this narrower fact.
-                    uses.writes_unrestricted_global |=
-                        !crate::forms::modules::is_hierarchy_update(name, value);
                 }
                 visit_expr(value, bound, in_lambda, uses);
             }
@@ -421,30 +414,12 @@ mod tests {
     }
 
     #[test]
-    fn only_same_module_hierarchy_transitions_exclude_callback_storage() {
-        let sym = |s: &str| Value::Symbol(s.to_owned());
-        let slot = "dlisp.mod.7.clojure.state.*hierarchy*.";
-        let update = |op: &str, graph: &str, child: Value| {
-            Value::list(vec![
-                sym("setq"),
-                sym(slot),
-                Value::list(vec![sym(op), sym(graph), child, sym("parent")]),
-            ])
-        };
-        let derive = "dlisp.mod.7.clojure.op.derive.";
-        for op in [derive, "dlisp.mod.7.clojure.op.underive."] {
-            let usage = symbols(&[update(op, slot, sym("child"))], &[]);
-            assert!(usage.writes_free_variable && usage.names.iter().any(|n| n == slot));
-            assert!(!usage.writes_unrestricted_global);
-        }
-        let store = Value::list(vec![sym("setq"), sym("saved"), sym("f")]);
-        for expr in [
-            update("dlisp.mod.8.clojure.op.derive.", slot, sym("child")),
-            update(derive, "other", sym("child")),
-            update(derive, slot, store),
-            Value::list(vec![sym("setq"), sym(slot), sym("f")]),
-        ] {
-            assert!(symbols(&[expr], &[]).writes_unrestricted_global);
-        }
+    fn assignment_to_a_private_name_is_still_a_global_write() {
+        let expr = Value::list(vec![
+            Value::Symbol("setq".into()),
+            Value::Symbol("dlisp.mod.7.clojure.state.*hierarchy*.".into()),
+            Value::Symbol("f".into()),
+        ]);
+        assert!(symbols(&[expr], &[]).writes_free_variable);
     }
 }

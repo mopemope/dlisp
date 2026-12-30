@@ -337,7 +337,16 @@ impl Analysis<'_> {
                             if matches!(name.as_str(), "json-parse" | "json-stringify")
                                 || dlisp_runtime::builtin_values::id(name).is_some() =>
                         {
+                            // Selecting the constructor from a collection
+                            // can also produce an escaping callable.
+                            let result = if name == "local-cell" {
+                                Sources::from([Source::Closure])
+                            } else {
+                                Sources::new()
+                            };
                             ClosureInfo {
+                                value: result.clone(),
+                                callback_result: result,
                                 conversion: name == "convert-records",
                                 stores_argument: crate::jit::retains_callback(name),
                                 ..ClosureInfo::default()
@@ -976,6 +985,12 @@ impl Analysis<'_> {
                         let thrown = self.expressions(args, bindings);
                         self.thrown.extend(thrown);
                         Sources::new()
+                    }
+                    // A returned cell is itself a callable. Its eventual
+                    // arguments are unknown while compiling its constructor.
+                    "local-cell" if signature.is_none() => {
+                        self.expressions(args, bindings);
+                        Sources::from([Source::Closure])
                     }
                     name if signature.is_none() && crate::jit::retains_callback(name) => {
                         let inputs = self.arguments(args, bindings);

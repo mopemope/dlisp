@@ -35,6 +35,31 @@ pub(crate) struct SharedSlot {
     owner: LiveBindings,
 }
 
+impl CompiledClosure {
+    pub(crate) fn cell_slot(&self) -> Option<*mut AtomicPtr<DlispValue>> {
+        // SAFETY: the rooted closure was checked by the decoder. Only the
+        // runtime cell entry has an environment with this exact layout.
+        let data = unsafe { &*(*self.0.ptr()).payload.closure_val };
+        dlisp_runtime::builtin_values::local_cell_slot(data)
+    }
+
+    pub(crate) fn pending_cell(&self) -> bool {
+        self.cell_slot().is_some_and(|slot| {
+            // SAFETY: the closure roots its slot and the slot traces its value.
+            unsafe { (*(*slot).load(Ordering::Acquire)).type_ == TraceMarker::TAG }
+        })
+    }
+
+    pub(crate) fn shared_cell(&self, owner: &LiveBindings) -> Option<SharedSlot> {
+        let slot = self.cell_slot()?;
+        Some(SharedSlot {
+            // SAFETY: a cell slot is a separate traced allocation.
+            root: unsafe { Root::new(slot.cast()) },
+            owner: owner.clone(),
+        })
+    }
+}
+
 impl SharedSlot {
     fn slot(&self) -> &AtomicPtr<DlispValue> {
         // SAFETY: constructed only for a shared capture in a checked layout.
@@ -148,7 +173,7 @@ impl Guard {
             && (!retained || jit.stable_registry_callback(self.owner))
             && self.stable_captures(f)
             && self.scope.upgrade().is_some_and(|scope| {
-                jit.check_bindings(self.owner, &scope.borrow(), retained)
+                jit.check_bindings(self.owner, &scope.borrow(), retained, &[])
                     .is_none()
             })
     }
@@ -192,6 +217,7 @@ struct Registry {
     originals: HashMap<usize, (Value, Weak<RefCell<Environment>>)>,
     anonymous: HashMap<Value, usize>,
     lambdas: HashMap<usize, Rc<Guard>>,
+    library_lambdas: HashMap<usize, Rc<Guard>>,
     shared: HashMap<String, SharedSlot>,
     pending: HashMap<u64, Pending>,
 }
@@ -307,6 +333,20 @@ impl LiveBindings {
 }
 
 impl Environment {
+    // Library callbacks normally remain native. Only recover an evaluator
+    // body if argument conversion failed before any code was executed.
+    pub(crate) fn library_lambda(&self, f: &CompiledClosure) -> Option<Rc<Guard>> {
+        // SAFETY: f roots a decoded Closure and its immutable entry.
+        let entry = unsafe { (*(*f.0.ptr()).payload.closure_val).func_ptr } as usize;
+        self.live
+            .0
+            .borrow()
+            .library_lambdas
+            .get(&entry)
+            .cloned()
+            .or_else(|| self.parent.as_ref()?.borrow().library_lambda(f))
+    }
+
     pub(crate) fn guard(&self, entry: usize) -> Option<Rc<Guard>> {
         self.live
             .0
@@ -316,6 +356,16 @@ impl Environment {
             .cloned()
             .or_else(|| self.parent.as_ref()?.borrow().guard(entry))
     }
+}
+
+fn tail_expression(body: &[Value]) -> Option<&Value> {
+    let mut result = body.last();
+    while let Some(Value::List(items)) = result
+        && matches!(items.first(), Some(Value::Symbol(op)) if matches!(op.as_str(), "let" | "let*" | "do" | "progn"))
+    {
+        result = items.last();
+    }
+    result
 }
 
 // A function obtained by deref may be a writer. Checking arguments
@@ -328,12 +378,7 @@ fn returns_all_lambdas(def: &Value, forms: &[ClosureForm]) -> bool {
     if forms.is_empty() || forms.iter().any(|f| !f.nested.is_empty()) {
         return false;
     }
-    let mut result = body.last();
-    while let Some(Value::List(items)) = result
-        && matches!(items.first(), Some(Value::Symbol(op)) if matches!(op.as_str(), "let" | "let*" | "do" | "progn"))
-    {
-        result = items.last();
-    }
+    let result = tail_expression(body);
     let returned = match result {
         Some(Value::Vector(xs)) => xs.as_slice(),
         Some(expr) => std::slice::from_ref(expr),
@@ -369,16 +414,18 @@ impl JIT {
         let Some(def) = env.values.get(name) else {
             return;
         };
+        let library = self.is_loading_library();
         if env.parent.is_some()
             || env.compilation_sources.is_some()
-            || self.is_loading_library()
-            || env.has_loaded_module("clojure")
+            || (!library && env.has_loaded_module("clojure"))
         {
             return;
         }
-        env.live.remember(code, def, scope);
-        if !self.can_enter(code, CallContext::Direct) {
-            return;
+        if !library {
+            env.live.remember(code, def, scope);
+            if !self.can_enter(code, CallContext::Direct) {
+                return;
+            }
         }
         let direct_lambdas = returns_all_lambdas(def, &forms);
         let mut guards = Vec::new();
@@ -391,10 +438,23 @@ impl JIT {
             ..
         }) = forms.pop()
         {
-            if !lexical {
-                return;
+            if library {
+                // A transducer factory returns a new reducing function.
+                // Its evaluator instance can own all newly allocated state.
+                // Never recover a writer into an existing compiled registry:
+                // its siblings cannot read evaluator-only method bodies.
+                if captures.iter().any(|(_, shared)| *shared)
+                    || !matches!(tail_expression(&form[2..]), Some(Value::List(xs))
+                        if matches!(xs.first(), Some(Value::Symbol(op)) if op == "lambda"))
+                {
+                    continue;
+                }
+            } else {
+                if !lexical {
+                    return;
+                }
+                forms.extend(nested);
             }
-            forms.extend(nested);
             let entry = self.module.get_finalized_function(entry) as usize;
             guards.push((
                 entry,
@@ -406,6 +466,10 @@ impl JIT {
                     captures,
                 }),
             ));
+        }
+        if library {
+            env.live.0.borrow_mut().library_lambdas.extend(guards);
+            return;
         }
         env.live.0.borrow_mut().lambdas.extend(guards);
         self.script_io_bindings.mark_live(code, direct_lambdas);
@@ -682,7 +746,7 @@ impl crate::interpreter::Interpreter {
             && self.jit.stable_registry_callback(*code)
             && self
                 .jit
-                .check_bindings(*code, &scope.borrow(), true)
+                .check_bindings(*code, &scope.borrow(), true, &[])
                 .is_none()
         {
             return self.jit.wide_adapter(*code);
@@ -873,7 +937,7 @@ impl crate::interpreter::Interpreter {
         if !self.jit.can_enter(factory.code, CallContext::Adapter)
             || self
                 .jit
-                .check_bindings(factory.code, &scope, persistent)
+                .check_bindings(factory.code, &scope, persistent, &[])
                 .is_some()
         {
             return None;

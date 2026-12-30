@@ -19,6 +19,7 @@ fn catalog_is_filtered_and_distinguishes_execution_paths() {
         ("apply", true),
         ("mapcat", true),
         ("reduce-kv", true),
+        ("local-cell", true),
         ("sort-by", true),
         ("error-data", true),
         ("eval", false),

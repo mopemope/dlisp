@@ -119,7 +119,7 @@ fn request(args: &[Value]) -> Result<(&str, &str), String> {
 pub(crate) const INTERNAL_PREFIX: &str = "dlisp.mod.";
 
 // Unlike a hierarchy update, these macro expansions pass user values to
-// private mutable tables. The actual setq lives inside a registry closure,
+// private mutable tables. The write lives inside a registry closure,
 // so it is invisible to the caller's free-variable analysis.
 pub(crate) fn stores_in_registry(head: &Value) -> bool {
     match head {
@@ -132,31 +132,6 @@ pub(crate) fn stores_in_registry(head: &Value) -> bool {
         ),
         _ => false,
     }
-}
-
-/// Recognize only the linked expansion of derive/underive. Both operations
-/// take the same file's private hierarchy as their first argument. derive-in
-/// checks both tags and underive only removes existing edges, so the result
-/// cannot retain a callable supplied by the caller.
-pub(crate) fn is_hierarchy_update(target: &str, value: &Value) -> bool {
-    let Some(owner) = target.strip_suffix("clojure.state.*hierarchy*.") else {
-        return false;
-    };
-    let Some(id) = owner
-        .strip_prefix(INTERNAL_PREFIX)
-        .and_then(|s| s.strip_suffix('.'))
-    else {
-        return false;
-    };
-    let Some((op, [Value::Symbol(graph), _, _])) = declaration(value) else {
-        return false;
-    };
-    id.parse::<usize>().is_ok()
-        && graph == target
-        && matches!(
-            op.strip_prefix(owner),
-            Some("clojure.op.derive." | "clojure.op.underive.")
-        )
 }
 
 struct Unit {

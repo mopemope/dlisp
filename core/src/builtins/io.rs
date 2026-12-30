@@ -13,9 +13,10 @@ pub(crate) fn conversion(args: &[Value]) -> Result<Conversion, String> {
             Value::Vector(_) | Value::Map(_) | Value::MapLiteral(_) => {
                 Argument::Data(super::json::to_json(arg, 0, &mut ticks)?)
             }
-            Value::UserFunc { .. } | Value::Compiled(_) | Value::NativeFunc(_) => {
-                Argument::Function
-            }
+            Value::UserFunc { .. }
+            | Value::Compiled(_)
+            | Value::LocalCell(_)
+            | Value::NativeFunc(_) => Argument::Function,
             _ => Argument::Other,
         });
     }

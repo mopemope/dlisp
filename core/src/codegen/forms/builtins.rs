@@ -50,6 +50,7 @@ pub fn compile_builtin<M: Module>(
         "set?" => ctx.compile_indirect_call(op, list),
         "disj" => ctx.compile_indirect_call(op, list),
         "set-items" => ctx.compile_indirect_call(op, list),
+        "local-cell" => ctx.compile_indirect_call(op, list),
         "ref" => ctx.compile_indirect_call(op, list),
         "ref?" => ctx.compile_indirect_call(op, list),
         "task" => ctx.compile_indirect_call(op, list),

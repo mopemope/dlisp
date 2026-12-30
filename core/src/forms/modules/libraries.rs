@@ -6,7 +6,7 @@ use crate::parser::SourceId;
 
 // Rewrite only the trusted source, including its backquoted templates. This
 // keeps registry slots out of the user namespace and prevents a local of the
-// same name from capturing a generated read or setq.
+// same name from capturing a generated registry call.
 fn hide_registries(value: &mut Value) {
     match value {
         Value::Symbol(key) if matches!(key.as_str(), "*hierarchy*" | "*multifns*") => {
@@ -106,15 +106,17 @@ impl Libraries {
     // Use a reader-inaccessible key here. The linker adds a unique file id.
     fn clojure_declaration(&mut self, form: &mut LocatedForm) -> Result<bool, String> {
         match declaration(&form.value) {
-            Some(("defvar", [Value::Symbol(key), Value::MapLiteral(entries)]))
-                if entries.is_empty() =>
-            {
-                match key.as_str() {
-                    "*clojure-ops*" => {
+            Some(("defvar", [Value::Symbol(key), Value::List(init)])) => {
+                match (key.as_str(), init.as_slice()) {
+                    ("*clojure-ops*", [Value::Symbol(op), Value::MapLiteral(entries)])
+                        if op == "local-cell" && entries.is_empty() =>
+                    {
                         self.names.insert(key.clone());
                         return Ok(false);
                     }
-                    "*hierarchy*" | "*multifns*" => {
+                    ("*hierarchy*" | "*multifns*", [Value::Symbol(op)])
+                        if op == "make-registry" =>
+                    {
                         self.names.insert(key.clone());
                     }
                     _ => return Err("unknown clojure state".into()),

@@ -703,7 +703,7 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
             // Evaluate a computed callee once and before any argument, just
             // like a reference to a function stored in a lexical binding.
             let closure = if let Value::NativeFunc(_) = list[0] {
-                // Comprehensions splice these pure operations to avoid
+                // Comprehensions splice these operations to avoid
                 // capture. Other native heads (notably blocking I/O) would
                 // also need to participate in JIT dependency tracking.
                 crate::builtins::TRACKED_COMPILED_BUILTINS
@@ -712,7 +712,14 @@ impl<'a, 'func, M: Module> FunctionTranslationContext<'a, 'func, M> {
                     .filter(|(name, _)| {
                         matches!(
                             *name,
-                            "map?" | "set?" | "keys" | "get" | "set-items" | "nth" | "conj"
+                            "map?"
+                                | "set?"
+                                | "keys"
+                                | "get"
+                                | "set-items"
+                                | "nth"
+                                | "conj"
+                                | "local-cell"
                         )
                     })
                     .and_then(|(name, _)| self.builtin_function(name))

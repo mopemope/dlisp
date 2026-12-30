@@ -246,6 +246,7 @@ pub const COMPILED_BUILTINS: &[&str] = &[
     "try-recv",
     "close",
     "channel?",
+    "local-cell",
     "atom",
     "deref",
     "reset!",

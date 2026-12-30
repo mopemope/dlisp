@@ -36,6 +36,7 @@ struct Bridge<'a, 'j> {
     global: Option<&'a Value>,
     temporary: Option<&'a Value>,
     other_callable: bool,
+    has_cell: bool,
     allow_local: bool,
     registry: bool,
     originals: std::collections::HashMap<*mut DlispValue, &'a Value>,
@@ -116,6 +117,9 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut Bridge<'a, '_>) -> Option<*m
             // A shared-cell assignment can already hold the lexical frame
             // mutably. Without a compiler we cannot adapt this value anyway.
             syntax.jit.as_ref()?;
+            if syntax.has_cell {
+                return None;
+            }
             // Lexical adapters can only be recovered during the same call.
             // A persistent standalone key needs a registered root definition.
             if let Some(global) = syntax.global
@@ -170,6 +174,20 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut Bridge<'a, '_>) -> Option<*m
             Some(ptr)
         }
         Value::Compiled(f) => {
+            // An indirect call can store another argument in a cell.
+            // Never let the temporary adapter outlive this bridge, in
+            // either argument order or inside a nested collection.
+            if f.cell_slot().is_some() {
+                if f.pending_cell()
+                    || syntax
+                        .originals
+                        .values()
+                        .any(|v| matches!(v, Value::UserFunc { .. }))
+                {
+                    return None;
+                }
+                syntax.has_cell = true;
+            }
             if let Some(guard) = &f.1 {
                 let jit = &syntax.jit.as_deref()?.jit;
                 // An indirect caller could pass a temporary callback from

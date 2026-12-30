@@ -152,6 +152,9 @@ fn core_comprehensions_and_computed_calls_keep_lexical_scope() {
                saved))
            (defun main ()
              (print ((make)))
+             (let ((slot (local-cell false)))
+               (print [(slot) (slot nil) (do (slot (lambda () 7)) ((slot)))
+                       (try (slot 1 2) (catch e :arity))]))
              (print (loop [x 0]
                       (for [i [1 2] :while (< i 2)] (when (< x 2) (recur (+ x i))))
                       (doseq [i [2 3]] (when (< x 4) (recur (+ x i))))
@@ -165,7 +168,10 @@ fn core_comprehensions_and_computed_calls_keep_lexical_scope() {
     let compiled = run_compiled(&source, &tempfile::tempdir().unwrap(), name);
     assert_parity(name, &interpreted, &compiled);
     assert_eq!(compiled.code, 0);
-    assert_eq!(compiled.stdout, "42\n4\n[1 2 3]\n:head\n");
+    assert_eq!(
+        compiled.stdout,
+        "42\n[false nil 7 :arity]\n4\n[1 2 3]\n:head\n"
+    );
 }
 
 #[test]

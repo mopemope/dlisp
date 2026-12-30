@@ -43,11 +43,39 @@ pub enum Value {
     /// Handle to a runtime channel (address of its GC-allocated state).
     Channel(Root),
     Compiled(CompiledClosure),
+    /// A private one-binding scope, traced like the environment of a closure.
+    LocalCell(LocalCell),
     /// Handle to a runtime atom (address of its GC-allocated state).
     Atom(Root),
     Ref(Root),
     Task(Root),
     Nil,
+}
+
+#[derive(Clone)]
+pub struct LocalCell(pub(crate) Rc<RefCell<crate::environment::Environment>>);
+
+impl LocalCell {
+    pub(crate) fn new(initial: Value) -> Self {
+        let mut scope = crate::environment::Environment::new(None);
+        scope.set("value".into(), initial);
+        Self(Rc::new(RefCell::new(scope)))
+    }
+
+    pub(crate) fn read(&self) -> Value {
+        self.0.borrow().values["value"].clone()
+    }
+
+    pub(crate) fn write(&self, value: Value) {
+        self.0.borrow_mut().set("value".into(), value);
+    }
+}
+
+impl fmt::Debug for LocalCell {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // A stored closure or collection can point back to this cell.
+        write!(f, "LocalCell({:p})", Rc::as_ptr(&self.0))
+    }
 }
 
 /// A callable with a traced capture environment. Only the JIT bridge
@@ -181,6 +209,7 @@ impl Value {
             Value::Ref(_) => 18,
             Value::Task(_) => 19,
             Value::Compiled(_) => 20,
+            Value::LocalCell(_) => 21,
         }
     }
 
@@ -248,6 +277,7 @@ impl PartialEq for Value {
                 },
             ) => a_args == b_args && a_rest == b_rest && a_body == b_body,
             (Value::Compiled(a), Value::Compiled(b)) => a == b,
+            (Value::LocalCell(a), Value::LocalCell(b)) => Rc::ptr_eq(&a.0, &b.0),
             (Value::Channel(a), Value::Channel(b)) => a == b,
             (Value::Task(a), Value::Task(b))
             | (Value::Ref(a), Value::Ref(b))
@@ -317,6 +347,7 @@ impl Hash for Value {
                 rest_param.hash(state);
                 body.hash(state);
             }
+            Value::LocalCell(cell) => Rc::as_ptr(&cell.0).hash(state),
             Value::Channel(addr) | Value::Atom(addr) | Value::Ref(addr) | Value::Task(addr) => {
                 addr.hash(state)
             }
@@ -416,6 +447,7 @@ impl Ord for Value {
                 .then_with(|| a_r.cmp(b_r))
                 .then_with(|| a_b.cmp(b_b)),
             (Value::Compiled(a), Value::Compiled(b)) => a.cmp(b),
+            (Value::LocalCell(a), Value::LocalCell(b)) => Rc::as_ptr(&a.0).cmp(&Rc::as_ptr(&b.0)),
             (Value::Channel(a), Value::Channel(b)) => a.cmp(b),
             (Value::Task(a), Value::Task(b))
             | (Value::Ref(a), Value::Ref(b))
@@ -477,7 +509,9 @@ impl fmt::Display for Value {
             }
             Value::Nil => write!(f, "nil"),
             Value::NativeFunc(_) => write!(f, "<native-func>"),
-            Value::UserFunc { .. } | Value::Compiled(_) => write!(f, "<user-func>"),
+            Value::UserFunc { .. } | Value::Compiled(_) | Value::LocalCell(_) => {
+                write!(f, "<user-func>")
+            }
             Value::Macro { .. } => write!(f, "<macro>"),
             Value::Channel(_) => write!(f, "<channel>"),
             Value::Task(_) => write!(f, "<task>"),

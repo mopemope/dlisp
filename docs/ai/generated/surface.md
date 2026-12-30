@@ -153,6 +153,7 @@
 - `list`
 - `list-dir`
 - `list?`
+- `local-cell`
 - `map?`
 - `max`
 - `merge`

@@ -18,10 +18,14 @@ pub(crate) struct Candidates {
 impl Candidates {
     pub(crate) fn scope(&mut self, scope: &Scope) {
         if scope.borrow().parent.is_some() {
-            self.scopes
-                .insert(Rc::as_ptr(scope) as usize, Rc::downgrade(scope));
-            self.writes += 1;
+            self.cell(scope);
         }
+    }
+
+    pub(crate) fn cell(&mut self, scope: &Scope) {
+        self.scopes
+            .insert(Rc::as_ptr(scope) as usize, Rc::downgrade(scope));
+        self.writes += 1;
     }
 
     pub(crate) fn assignment(&mut self, env: &Scope, name: &str, value: &Value) {
@@ -30,15 +34,11 @@ impl Candidates {
             let current = scope.borrow();
             if current.values.contains_key(name) {
                 if let Some(slot) = current.live.shared(name) {
-                    let owner = &slot.owner.0;
-                    if !owner.borrow().pending.is_empty() {
-                        self.registries
-                            .insert(Rc::as_ptr(owner) as usize, Rc::downgrade(owner));
-                        self.writes += 1;
-                    }
+                    self.shared(&slot);
                 } else if matches!(
                     value,
                     Value::UserFunc { .. }
+                        | Value::LocalCell(_)
                         | Value::Macro { .. }
                         | Value::Vector(_)
                         | Value::List(_)
@@ -56,6 +56,15 @@ impl Candidates {
             };
             drop(current);
             scope = parent;
+        }
+    }
+
+    pub(crate) fn shared(&mut self, slot: &super::SharedSlot) {
+        let owner = &slot.owner.0;
+        if !owner.borrow().pending.is_empty() {
+            self.registries
+                .insert(Rc::as_ptr(owner) as usize, Rc::downgrade(owner));
+            self.writes += 1;
         }
     }
 
@@ -203,6 +212,10 @@ impl Graph {
         if scope.try_borrow().is_ok_and(|s| s.parent.is_none()) {
             return;
         }
+        self.cell_edge(scope, edges);
+    }
+
+    fn cell_edge(&mut self, scope: &Scope, edges: &mut Edges) {
         let id = self.insert(scope);
         self.nodes[id].incoming += 1;
         edges.scopes.push(id);
@@ -265,6 +278,7 @@ impl Graph {
                     self.edge(scope, edges);
                 }
             }
+            Value::LocalCell(cell) => self.cell_edge(&cell.0, edges),
             Value::Compiled(f) if self.trace_gc => edges.roots.push(f.0.clone()),
             Value::Atom(r) | Value::Ref(r) | Value::Task(r) | Value::Channel(r)
                 if self.trace_gc =>
@@ -325,6 +339,10 @@ impl Graph {
         *left = left.checked_sub(1 + bytes / 32)?;
         let mut copy = |v: &Value| self.detach(v, edges, depth + 1, left);
         Some(match value {
+            Value::LocalCell(cell) => {
+                self.cell_edge(&cell.0, edges);
+                value.clone()
+            }
             // eval may have embedded real closures in the body, even
             // under quoted syntax. Charge them to the same traversal.
             Value::UserFunc {
