@@ -755,12 +755,20 @@ fn transducer_atoms_keep_lexical_reducers_in_the_same_frame() {
         r#"(require "clojure")
            (let* ((x 0)
                   (rf (lambda (acc n) (setq x (+ x n)) (conj acc n))))
-             (print [(transduce (take 1) (completing rf) [] [3 4]) x]))"#,
+             (print [(transduce (take 1) (completing rf) [] [3 4]) x]))
+           (let* ((x (local-cell 0))
+                  (rf (lambda (acc n) (x (+ (x) n)) (conj acc n))))
+             (print [(transduce (take 1) (completing rf) [] [3 4]) (x)]))
+           (defun use-rf ()
+             (let* ((x (local-cell 0))
+                    (rf (lambda (acc n) (x (+ (x) n)) (conj acc n))))
+               [(transduce (take 1) (completing rf) [] [3 4]) (x)]))
+           (print (use-rf))"#,
         &[],
         &[],
     );
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(output.stdout, b"[[3] 3]\n");
+    assert_eq!(output.stdout, b"[[3] 3]\n[[3] 3]\n[[3] 3]\n");
 }
 
 #[test]

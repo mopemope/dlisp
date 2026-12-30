@@ -42,11 +42,11 @@ impl Expansion {
         let root = self.scope.borrow().parent.clone().unwrap();
         if self.libraries.clojure.is_some() {
             let ops = std::mem::take(&mut self.libraries.operations);
+            let table = Value::LocalCell(crate::ast::LocalCell::new(Value::Map(
+                ops.into_iter().collect(),
+            )));
             let mut scope = self.scope.borrow_mut();
-            scope.set(
-                "*clojure-ops*".into(),
-                Value::Map(ops.into_iter().collect()),
-            );
+            scope.set("*clojure-ops*".into(), table);
             scope.imports.aliases.insert("*clojure-ops*".into());
         }
         for (key, binding) in &self.bindings {

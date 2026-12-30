@@ -4,10 +4,10 @@
 
 ;; Only macro expansion reads this table. A generated function name cannot
 ;; be shadowed by the caller's local bindings, even in compiled functions.
-(defvar *clojure-ops* {})
+(defvar *clojure-ops* (local-cell {}))
 (defmacro clojure-op (key params &rest body)
   (let ((op (gensym "#clojure-")))
-    (setq *clojure-ops* (assoc *clojure-ops* key op))
+    (*clojure-ops* (assoc (*clojure-ops*) key op))
     `(defun ,op ,params ,@body)))
 
 (defun callable? (x)
@@ -19,24 +19,10 @@
 (defun lazy-seq? (x)
   (and (map? x) (callable? (get x :dlisp-lazy-step))))
 
-;; A private, single-owner reference for values that can contain
-;; evaluator closures. Unlike an atom it never transfers a callback to
-;; another runtime. Reading takes no arguments, writing takes one.
-;; Expand in the owning function so an interpreted writer can always
-;; accept evaluator-only values, even when other helpers are compiled.
-(defmacro clojure-slot (value)
-  (let ((updates (gensym "#updates-")))
-    `(lambda (&rest ,updates)
-       (if ,updates (setq ,value (car ,updates)) ,value))))
-
-(defmacro clojure-cell (initial)
-  (let ((value (gensym "#value-")))
-    `(let ((,value ,initial)) (clojure-slot ,value))))
-
-(defun make-lazy-step (thunk)
+(defun lazy-step-from-cell (payload)
   ;; Store either the pending thunk or its result. Successful realization
   ;; releases the thunk, and an exception leaves it available for retry.
-  (let ((status (atom :pending)) (payload (clojure-slot thunk)))
+  (let ((status (atom :pending)))
     (hash-map :dlisp-realized (lambda () (= (deref status) :done))
               :dlisp-lazy-step
               (lambda ()
@@ -50,6 +36,10 @@
                          (throw (error-value err))))
                   (reset! status :done))
                 (payload)))))
+
+;; Keep the original thunk out of the returned closures' lexical scope.
+(defun make-lazy-step (thunk)
+  (lazy-step-from-cell (local-cell thunk)))
 
 (defun realized? (xs)
   (if (lazy-seq? xs)
@@ -71,7 +61,7 @@
   `(,(get ops :lazy) (lambda ,(list) ,@body)))
 
 (defmacro lazy-seq (&rest body)
-  (expand-lazy-seq *clojure-ops* body))
+  (expand-lazy-seq (*clojure-ops*) body))
 
 (defun lazy-cons (x xs)
   (make-lazy-step (lambda () [x xs])))
@@ -131,7 +121,7 @@
 (defun lazy-filter (pred xs)
   (make-lazy-step
     (lambda ()
-      (let ((step (clojure-cell (seq-step xs))))
+      (let ((step (local-cell (seq-step xs))))
         (while (and (step) (not (pred (nth (step) 0))))
           (step (seq-step (nth (step) 1))))
         (when (step) [(nth (step) 0) (lazy-filter pred (nth (step) 1))])))))
@@ -150,9 +140,9 @@
   (if (reduced? x) ((get x :dlisp-reduced)) x))
 
 (defun seq-reduce (rf init xs)
-  (let ((acc (clojure-cell init)))
+  (let ((acc (local-cell init)))
     (if (lazy-seq? xs)
-        (let ((step (clojure-cell (seq-step xs))))
+        (let ((step (local-cell (seq-step xs))))
           (while (step)
             (acc (rf (acc) (nth (step) 0)))
             (step (if (reduced? (acc)) nil (seq-step (nth (step) 1))))))
@@ -230,7 +220,7 @@
 (defun lazy-pull (pull)
   ;; A stateful step cannot be rolled back. A failed read must never
   ;; retry the same transformer with a partially advanced state.
-  (let ((failure (clojure-cell nil)))
+  (let ((failure (local-cell nil)))
     (lazy-seq
       (when (failure) (throw (error-value (failure))))
       (let ((out (try (pull) (catch err (failure err) (throw (error-value err))))))
@@ -239,7 +229,7 @@
 (defun sequence (xf xs)
   ;; The cursor holds the unread input, buffered output and completion flag.
   ;; As in seq-reduce, while leaves the caller's recur target intact.
-  (let ((rf (xf (completing conj))) (cursor (clojure-cell [xs nil false])))
+  (let ((rf (xf (completing conj))) (cursor (local-cell [xs nil false])))
     (lazy-pull
       (lambda ()
         (while (and (empty? (nth (cursor) 1)) (not (nth (cursor) 2)))
@@ -303,16 +293,16 @@
   (append (list (get ops key) f) inputs))
 
 (defmacro map (f &rest inputs)
-  (expand-seq-call *clojure-ops* (if inputs :map :mapping) f inputs))
+  (expand-seq-call (*clojure-ops*) (if inputs :map :mapping) f inputs))
 
 (defmacro filter (pred &rest inputs)
-  (expand-seq-call *clojure-ops* (if inputs :filter :filtering) pred inputs))
+  (expand-seq-call (*clojure-ops*) (if inputs :filter :filtering) pred inputs))
 
 (defun expand-reduce (ops rf args)
   (expand-seq-call ops (if (cdr args) :reduce :fold) rf args))
 
 (defmacro reduce (rf &rest args)
-  (expand-reduce *clojure-ops* rf args))
+  (expand-reduce (*clojure-ops*) rf args))
 
 ;; Protocols dispatch on the first argument. Normalise runtime names to
 ;; the spellings used by type-of in the interpreter.
@@ -334,7 +324,7 @@
 ;; The method table can contain evaluator closures. Check every signature
 ;; before replacing a type's implementation, including on re-extension.
 (defun make-protocol (signatures)
-  (let ((table (clojure-cell {})))
+  (let ((table (local-cell {})))
     (hash-map
       :lookup (lambda (kind) (let ((entries (table))) (get entries kind (get entries "default"))))
       :extend (lambda (kind impls)
@@ -412,7 +402,7 @@
                      (conj calls `(,(get ops :extend) ,protocol ,type-name ,@(nth impls 1))))))))))
 
 (defmacro extend-type (kind &rest groups)
-  (expand-extend-type *clojure-ops* kind groups))
+  (expand-extend-type (*clojure-ops*) kind groups))
 
 (defun expand-extend-protocol (protocol groups)
   (unless groups (throw "extend-protocol requires a type"))
@@ -453,7 +443,11 @@
   (when (isa-in? graph parent child) (throw "cyclic derivation"))
   (assoc graph child (conj (get graph child #{}) parent)))
 
-(defvar *hierarchy* {})
+;; A constructor keeps each registry in its owning execution environment.
+;; The JIT publishes the returned cell, so both paths use the same table.
+(defun make-registry () (local-cell {}))
+
+(defvar *hierarchy* (make-registry))
 
 (clojure-op :isa (graph child parent) (isa-in? graph child parent))
 (clojure-op :derive (graph child parent) (derive-in graph child parent))
@@ -465,17 +459,17 @@
       graph))
 
 (defun expand-hierarchy (ops action child parent)
-  (let ((expr `(,(get ops action) *hierarchy* ,child ,parent)))
-    (if (= action :isa) expr `(do (setq *hierarchy* ,expr) nil))))
+  (let ((expr `(,(get ops action) (*hierarchy*) ,child ,parent)))
+    (if (= action :isa) expr `(do (*hierarchy* ,expr) nil))))
 
 (defmacro derive (child parent)
-  (expand-hierarchy *clojure-ops* :derive child parent))
+  (expand-hierarchy (*clojure-ops*) :derive child parent))
 
 (defmacro underive (child parent)
-  (expand-hierarchy *clojure-ops* :underive child parent))
+  (expand-hierarchy (*clojure-ops*) :underive child parent))
 
 (defmacro isa? (child parent)
-  (expand-hierarchy *clojure-ops* :isa child parent))
+  (expand-hierarchy (*clojure-ops*) :isa child parent))
 
 ;; Choose the unique method that dominates every other matching key.
 ;; Never resolve ambiguity by relying on map iteration order.
@@ -497,8 +491,8 @@
 ;; A multifn keeps a live table. A saved reference to :invoke sees later
 ;; installs and removals, and dispatch receives the original arguments once.
 (defun make-multifn (dispatch fallback hierarchy)
-  (let ((table (clojure-cell {}))
-        (prefs (clojure-cell {}))
+  (let ((table (local-cell {}))
+        (prefs (local-cell {}))
         (dispatch-fn (if (keyword? dispatch)
                          (lambda (x) (get x dispatch))
                          dispatch)))
@@ -519,7 +513,7 @@
         :install (lambda (key f) (table (assoc (table) key f)) nil)
         :remove (lambda (key) (table (dissoc (table) key)) nil)))))
 
-(defvar *multifns* {})
+(defvar *multifns* (make-registry))
 
 (clojure-op :multi (registry name op)
   (unless (contains? registry name) (throw (str "unknown multimethod " name)))
@@ -531,8 +525,8 @@
     (throw "defmulti expects name, dispatch and optional :default value"))
   (let ((mf (gensym "#multi-")) (fallback (if options (second options) :default)))
     `(defvar ,name
-       (let ((,mf (make-multifn ,dispatch ,fallback (lambda ,(list) *hierarchy*))))
-         (setq *multifns* (assoc *multifns* ',name ,mf))
+       (let ((,mf (make-multifn ,dispatch ,fallback *hierarchy*)))
+         (*multifns* (assoc (*multifns*) ',name ,mf))
          (get ,mf :invoke)))))
 
 (defmacro defmulti (name dispatch &rest options)
@@ -541,22 +535,22 @@
 (defun expand-defmethod (ops name key params body)
   (unless (and (symbol? name) (or (vector? params) (list? params)) body)
     (throw "defmethod expects a name, dispatch value, parameters and a body"))
-  `((,(get ops :multi) *multifns* ',name :install) ,key (lambda ,(append params) ,@body)))
+  `((,(get ops :multi) (*multifns*) ',name :install) ,key (lambda ,(append params) ,@body)))
 
 (defmacro defmethod (name key params &rest body)
-  (expand-defmethod *clojure-ops* name key params body))
+  (expand-defmethod (*clojure-ops*) name key params body))
 
 (defun expand-method-call (ops name action &rest args)
-  `((,(get ops :multi) *multifns* ',name ,action) ,@args))
+  `((,(get ops :multi) (*multifns*) ',name ,action) ,@args))
 
 (defmacro methods (name)
-  (expand-method-call *clojure-ops* name :methods))
+  (expand-method-call (*clojure-ops*) name :methods))
 
 (defmacro get-method (name key)
-  (expand-method-call *clojure-ops* name :lookup key))
+  (expand-method-call (*clojure-ops*) name :lookup key))
 
 (defmacro prefer-method (name x y)
-  (expand-method-call *clojure-ops* name :prefer x y))
+  (expand-method-call (*clojure-ops*) name :prefer x y))
 
 (defmacro remove-method (name key)
-  (expand-method-call *clojure-ops* name :remove key))
+  (expand-method-call (*clojure-ops*) name :remove key))

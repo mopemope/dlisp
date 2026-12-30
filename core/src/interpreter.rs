@@ -34,6 +34,7 @@ fn effective_max_eval_depth() -> usize {
 pub(crate) struct LocalSession {
     // A task may finish while another evaluator still owns its callbacks.
     pub(crate) cycles: RefCell<crate::jit::Candidates>,
+    pub(crate) cells: crate::jit::LiveBindings,
     script_io: ScriptIoRegistry,
     closure_returns: ClosureReturnRegistry,
     pub(crate) jit_explanation: OnceCell<JitExplanation>,

@@ -39,8 +39,12 @@ pub fn start(
     } else {
         None
     };
-    let Some(f @ (Value::NativeFunc(_) | Value::UserFunc { .. } | Value::Compiled(_))) =
-        args.next()
+    let Some(
+        f @ (Value::NativeFunc(_)
+        | Value::UserFunc { .. }
+        | Value::Compiled(_)
+        | Value::LocalCell(_)),
+    ) = args.next()
     else {
         return Err("task requires a function".to_string().into());
     };
@@ -152,7 +156,7 @@ pub async fn parallel_map(
     };
     if !matches!(
         f,
-        Value::NativeFunc(_) | Value::UserFunc { .. } | Value::Compiled(_)
+        Value::NativeFunc(_) | Value::UserFunc { .. } | Value::Compiled(_) | Value::LocalCell(_)
     ) {
         return Err(EvalFailure::message(USAGE));
     }

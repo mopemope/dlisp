@@ -535,6 +535,10 @@ pub fn install(env: &mut Environment) {
         "txn-commit!".to_string(),
         Value::NativeFunc(concurrency::commit),
     );
+    env.set(
+        "local-cell".to_string(),
+        Value::NativeFunc(concurrency::local_cell),
+    );
     env.set("atom".to_string(), Value::NativeFunc(concurrency::atom_new));
     env.set("deref".to_string(), Value::NativeFunc(concurrency::deref));
     env.set("reset!".to_string(), Value::NativeFunc(concurrency::reset));

@@ -175,13 +175,16 @@
 (defun remove (pred xs)
   (filter (lambda (x) (not (pred x))) xs))
 
-;; Keep the predicate outside a loop so an interpreter callback can
-;; recur to its caller. Wrap a match because index zero is falsey.
+;; Let every own the traversal so a predicate can recur to its caller.
+;; The private index advances only over the unmatched prefix.
 (defun find-index (pred xs)
   (if (or (list? xs) (vector? xs))
-      (let ((hit (some (lambda (pair) (when (pred (nth pair 1)) pair))
-                       (map-indexed (lambda (i x) [i x]) xs))))
-        (when hit (nth hit 0)))
+      (let ((index (local-cell 0)))
+        (if (every (lambda (x)
+                     (if (pred x) false (do (index (+ (index) 1)) true)))
+                   xs)
+            nil
+            (index)))
       (every pred xs)))
 
 (defun count-while (pred xs)
@@ -735,12 +738,12 @@
                       `(let ((,v ,expr)) (let ,pairs ,inner))))
                    (true (throw "expected a name or a vector of names")))))
          (initial (if collect
-                      `(do (setq ,result (,conj ,result ,body)) true)
+                      `(do (,result (,conj (,result) ,body)) true)
                       `(do ,@body true))))
     (loop [i (count bindings) inner initial]
       (if (= i 0)
           (if collect
-              `(let ((,result [])) ,inner ,result)
+              `(let ((,result (,local-cell []))) ,inner (,result))
               `(do ,inner nil))
           (let ((key (nth bindings (- i 2)))
                 (expr (nth bindings (- i 1))))
@@ -761,12 +764,12 @@
                        (item (gensym "#item-"))
                        (active (gensym "#active-"))
                        (k (gensym "#key-")))
-                   `(let ((,xs ,expr) (,active true))
+                   `(let ((,xs ,expr) (,active (,local-cell true)))
                       (dolist (,item (cond
                                        ((,map? ,xs) (map (lambda (,k) [,k (,get ,xs ,k)]) (,keys ,xs)))
                                        ((,set? ,xs) (,set-items ,xs))
                                        (true ,xs)))
-                        (when ,active (setq ,active ,(bind key item inner))))
+                        (when (,active) (,active ,(bind key item inner))))
                       true))))))))))
 
 (defmacro doseq (bindings &rest body)

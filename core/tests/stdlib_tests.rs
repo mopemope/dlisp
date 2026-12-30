@@ -136,6 +136,19 @@ stdlib_test!(collection_loops_stop_and_keep_first_occurrences, async {
     .await;
 });
 
+stdlib_test!(
+    find_index_handles_zero_and_stops_at_the_first_match,
+    async {
+        check_core_expression(
+            "[(find-index identity [true false]) (find-index identity '(nil false true))
+          (find-index identity [false nil]) (count-while identity [true true false])]",
+            &["find-index", "count-while"],
+            "[0 2 nil 2]",
+        )
+        .await;
+    }
+);
+
 stdlib_test!(collection_callbacks_keep_the_callers_loop, async {
     let (mut i, mut e) = setup();
     // A recur crossing a function boundary is interpreter-only.
@@ -184,6 +197,10 @@ stdlib_test!(collection_traversal_survives_rebound_arithmetic, async {
     )
     .await;
     assert_eq!(result, parse("[1 2]").unwrap().remove(0));
+    assert_eq!(
+        eval_str("(find-index identity [false true])", &mut i, &mut e).await,
+        Value::Integer(1)
+    );
 });
 
 stdlib_test!(range_prepends_before_advancing, async {
@@ -1110,7 +1127,16 @@ stdlib_test!(
     clojure_comprehensions_keep_builtin_bindings_in_eval,
     async {
         let (mut i, mut e) = setup();
-        for name in ["conj", "nth", "get", "map?", "set?", "keys", "set-items"] {
+        for name in [
+            "conj",
+            "nth",
+            "get",
+            "map?",
+            "set?",
+            "keys",
+            "set-items",
+            "local-cell",
+        ] {
             let source = format!(
                 "(let (({name} (lambda (&rest args) :wrong)))
                (eval '(for [[k v] {{:a 3}} x #{{1}}] [k v x])))"
@@ -1339,7 +1365,7 @@ stdlib_test!(underive_does_not_insert_missing_children, async {
            (derive :cat :animal)
            (defun unlink (x) (underive x :animal))
            [(unlink :absent) (unlink (lambda () 42))
-            (count *hierarchy*) (isa? :cat :animal)]"#,
+            (count (*hierarchy*)) (isa? :cat :animal)]"#,
         &mut i,
         &mut e,
     )
@@ -1537,5 +1563,165 @@ stdlib_test!(
                 );
             }
         }
+    }
+);
+
+#[test]
+fn bundled_libraries_do_not_assign_bindings() {
+    fn assigns(expr: &Value) -> bool {
+        match expr {
+            Value::List(items) | Value::Vector(items) => items.iter().any(assigns),
+            Value::MapLiteral(entries) => entries.iter().any(|(k, v)| assigns(k) || assigns(v)),
+            Value::Map(entries) => entries.iter().any(|(k, v)| assigns(k) || assigns(v)),
+            Value::Set(items) => items.iter().any(assigns),
+            Value::Symbol(name) => name == "setq",
+            _ => false,
+        }
+    }
+
+    // Walk quoted templates too, including the code emitted by for/doseq.
+    for name in dlisp_stdlib::module_names() {
+        let forms = parse(dlisp_stdlib::get_module(name).unwrap()).unwrap();
+        assert!(!forms.iter().any(assigns), "assignment in {name}");
+    }
+}
+
+stdlib_test!(local_cells_preserve_lexical_values_and_identity, async {
+    check_core_expression(
+        r#"(let* ((a (local-cell nil)) (b (local-cell nil))
+                  (alias a) (calls (local-cell 0))
+                  (fs (for [x [1 2]] (lambda () (+ x (calls))))))
+             [(a) (contains? (hash-map a true) b) (get (hash-map a true) alias) (alias false) (a)
+              (do (a (nth fs 0)) (calls 4) ((alias))) ((nth fs 1))
+              (try (a 1 2) (catch e :arity)) ((a))])"#,
+        &[],
+        "[nil false true false false 5 6 :arity 5]",
+    )
+    .await;
+});
+
+stdlib_test!(escaped_local_cells_keep_live_evaluator_callbacks, async {
+    for setup_slot in [
+        "(defun make-slot () (local-cell nil)) (defvar slot (make-slot))",
+        "(defun make-slot () ((nth [local-cell] 0) nil)) (defvar slot (make-slot))",
+        "(defvar slot nil) (defun save () (setq slot (local-cell nil)) nil) (save)",
+    ] {
+        let (mut i, mut e) = setup();
+        eval_str(setup_slot, &mut i, &mut e).await;
+        let v = eval_str(
+            "(defun plus () (+ 5 3))
+             (defun read-slot (s) ((s)))
+             (slot plus)
+             (setq + -)
+             [(plus) ((slot)) (read-slot slot) (do (slot 4) (slot))]",
+            &mut i,
+            &mut e,
+        )
+        .await;
+        assert_eq!(v.to_string(), "[2 2 2 4]", "{setup_slot}");
+    }
+});
+
+stdlib_test!(clojure_cells_keep_sibling_and_indirect_calls_live, async {
+    let (mut i, mut e) = setup();
+    let v = eval_str(
+        r#"(require "clojure")
+           (defvar pair (let ((c (local-cell nil))) [c (lambda () ((c)))]))
+           (defvar slot (let ((x nil)) (local-cell x)))
+           (defvar compiled-slot (make-registry))
+           (defvar global-slot (make-registry))
+           (defun store-global (f) (global-slot f) nil)
+           (defun plus () (+ 5 3))
+           (defun write (s f) (s f) nil)
+           (defun show (s) ((s)))
+           ((nth pair 0) plus)
+           (write slot plus)
+           (write compiled-slot plus)
+           (store-global plus)
+           (setq + -)
+           [(((nth pair 0))) ((nth pair 1)) ((slot)) (show slot) (show compiled-slot) (show global-slot)]"#,
+        &mut i,
+        &mut e,
+    )
+    .await;
+    assert_eq!(v.to_string(), "[2 2 2 2 2 2]");
+});
+
+stdlib_test!(clojure_registry_accepts_interpreted_dispatch, async {
+    let (mut i, mut e) = setup();
+    let v = eval_str(
+        r#"(require "clojure")
+           (defmulti ordinary identity)
+           (defmethod ordinary 1 [x] :one)
+           (defun lookup () ((get-method ordinary 1) 1))
+           (defmulti special (lambda (v) (eval v)))
+           (defmethod special 2 [x] :two)
+           [(ordinary 1) (special 2) (lookup) (count (methods special))]"#,
+        &mut i,
+        &mut e,
+    )
+    .await;
+    assert_eq!(v.to_string(), "[:one :two :one 1]");
+});
+
+stdlib_test!(local_cell_cycles_release_evaluator_captures, async {
+    let (mut i, mut e) = setup();
+    eval_str("nil", &mut i, &mut e).await;
+    let before = Rc::strong_count(&e);
+    eval_str(
+        "(let ((slot (local-cell nil))) (slot [(lambda () (slot))]) nil)",
+        &mut i,
+        &mut e,
+    )
+    .await;
+    assert_eq!(Rc::strong_count(&e), before);
+});
+
+stdlib_test!(
+    compiled_local_cell_keeps_then_releases_evaluator_capture,
+    async {
+        let (mut i, mut e) = setup();
+        eval_str(
+            r#"(require "clojure") (defvar slot (make-registry))"#,
+            &mut i,
+            &mut e,
+        )
+        .await;
+        assert!(matches!(e.borrow().get("slot"), Some(Value::Compiled(_))));
+        let before = Rc::strong_count(&e);
+        eval_str(
+            "(let ((x 42)) (slot (lambda () (eval x))) nil)",
+            &mut i,
+            &mut e,
+        )
+        .await;
+        unsafe extern "C" {
+            fn GC_gcollect();
+        }
+        unsafe { GC_gcollect() };
+        let v = eval_str("(list ((slot)) (slot nil) (slot))", &mut i, &mut e).await;
+        assert_eq!(v.to_string(), "(42 nil nil)");
+        assert_eq!(Rc::strong_count(&e), before);
+    }
+);
+
+stdlib_test!(
+    compiled_registry_rejects_incompatible_method_before_update,
+    async {
+        let (mut i, mut e) = setup();
+        let v = eval_str(
+            r#"(require "clojure")
+               (defmulti ordinary identity)
+               (defmethod ordinary 1 [x] :one)
+               (defprotocol Label (label [x]))
+               (extend-type :integer Label (label [x] :int))
+               [(try (defmethod ordinary 2 [x] (eval x)) (catch e :rejected))
+                (try (extend-type :integer Label (label [x] (eval x))) (catch e :rejected))
+                (try (ordinary 1) (catch e :broken)) (try (label 1) (catch e :broken))]"#,
+            &mut i,
+            &mut e,
+        )
+        .await;
+        assert_eq!(v.to_string(), "[:rejected :rejected :one :int]");
     }
 );

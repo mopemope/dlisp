@@ -162,7 +162,9 @@ pub fn usage(name: &str) -> &'static str {
         "txn-snapshot" => "cells",
         "txn-commit!" => "cells versions values",
         "reset!" => "atom value",
-        "not" | "json-stringify" | "type-of" | "atom" | "throw" | "error-value" => "value",
+        "not" | "json-stringify" | "type-of" | "atom" | "local-cell" | "throw" | "error-value" => {
+            "value"
+        }
         _ if name.ends_with('?') => "value",
         _ => "...",
     }

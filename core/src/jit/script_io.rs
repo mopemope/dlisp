@@ -22,16 +22,17 @@ struct Dependencies {
     // An atom-writing factory may return guarded closures, but must
     // never receive call-local adapters that it could store in a cell.
     guarded_atom: bool,
-    // The bundled sequence helpers dereference only private status and
-    // counter atoms. Track user dereferences separately, even through calls.
+    // User code can pass a writer obtained via deref or a fresh local
+    // cell to an arbitrary caller. Keep that distinct from library state.
     user_deref: bool,
+    user_cell: bool,
     library: bool,
     globals: HashSet<String>,
     streams_records: bool,
     lambda_needs_scope: bool,
     may_save_callback: bool,
     spawns: bool,
-    writes_unrestricted_global: bool,
+    writes_free_variable: bool,
     stores_in_registry: bool,
     module: bool,
     exported: bool,
@@ -45,11 +46,15 @@ struct Dependencies {
 pub(crate) fn retains_callback(name: &str) -> bool {
     matches!(
         name,
-        "atom" | "ref" | "reset!" | "ref-set" | "send" | "send-timeout" | "try-send"
+        "atom" | "ref" | "local-cell" | "reset!" | "ref-set" | "send" | "send-timeout" | "try-send"
     )
 }
 
 impl Dependencies {
+    fn user_mutable_callback(&self) -> bool {
+        self.user_deref || self.user_cell
+    }
+
     // Persistent callbacks do not get another evaluator preflight. They
     // must read mutable names through live slots, not direct links.
     fn stable_callback(&self, registry: &FunctionBindings) -> bool {
@@ -70,16 +75,21 @@ impl Dependencies {
         // A dereferenced value can itself be reset! or another writer.
         self.spawns
             || self.builtins.contains("deref")
-            || self.builtins.iter().any(|name| retains_callback(name))
+            || self.user_cell
+            || self
+                .builtins
+                .iter()
+                .any(|name| *name != "local-cell" && retains_callback(name))
     }
 
     fn include(&mut self, name: &str, code: usize, nested: &Self) {
         self.functions.insert((name.to_owned(), code));
         self.library |= nested.library;
         self.user_deref |= nested.user_deref;
+        self.user_cell |= nested.user_cell;
         self.spawns |= nested.spawns;
         self.touches_globals |= nested.touches_globals;
-        self.writes_unrestricted_global |= nested.writes_unrestricted_global;
+        self.writes_free_variable |= nested.writes_free_variable;
         self.stores_in_registry |= nested.stores_in_registry;
         // Effects and library use are transitive. Function names must be
         // resolved in the lexical environment of each direct caller.
@@ -176,7 +186,7 @@ impl ScriptIoBindings {
         // A returned lambda cannot refresh a directly linked, redefined
         // user function. Keep that lookup in its lexical environment.
         registry.get(&code).is_some_and(|used| {
-            (!used.user_deref || used.guarded_atom)
+            (!used.user_mutable_callback() || used.guarded_atom)
                 && (used.library
                     || used.live
                     || used.guarded_atom
@@ -221,7 +231,7 @@ impl ScriptIoBindings {
                     lambda_needs_scope: symbols.lambda_needs_scope,
                     may_save_callback: symbols.may_save_callback,
                     spawns: symbols.spawns,
-                    writes_unrestricted_global: symbols.writes_unrestricted_global,
+                    writes_free_variable: symbols.writes_free_variable,
                     stores_in_registry: symbols.stores_in_registry,
                     module: name.starts_with(prefix),
                     ..Dependencies::default()
@@ -250,7 +260,10 @@ impl ScriptIoBindings {
                         .iter()
                         .find(|(builtin, _)| *builtin == symbol)
                     {
-                        used.user_deref |= *builtin == "deref" && !used.defined_in_library;
+                        if !used.defined_in_library {
+                            used.user_deref |= *builtin == "deref";
+                            used.user_cell |= *builtin == "local-cell";
+                        }
                         used.builtins.insert(*builtin);
                         used.direct_builtins.insert(*builtin);
                     }
@@ -259,12 +272,13 @@ impl ScriptIoBindings {
                 if used.touches_globals != previous.touches_globals
                     || used.globals.len() > previous.globals.len()
                     || used.library != previous.library
+                    || used.user_cell != previous.user_cell
                     || used.user_deref != previous.user_deref
                     || used.streams_records != previous.streams_records
                     || used.lambda_needs_scope != previous.lambda_needs_scope
                     || used.may_save_callback != previous.may_save_callback
                     || used.spawns != previous.spawns
-                    || used.writes_unrestricted_global != previous.writes_unrestricted_global
+                    || used.writes_free_variable != previous.writes_free_variable
                     || used.stores_in_registry != previous.stores_in_registry
                     || used.module != previous.module
                     || used.builtins.len() > previous.builtins.len()
@@ -294,18 +308,28 @@ impl ScriptIoBindings {
         code: usize,
         env: &Environment,
         retained: bool,
+        args: &[Value],
     ) -> Option<Fallback> {
         let registry = self.by_address.lock();
         let used = registry.get(&code)?;
 
         // Check each edge in the environment where the call was compiled.
         // Visit each callee body once, including mutually recursive groups.
+        if used.user_cell && used.writes_free_variable {
+            return Some(Fallback::ClosureStorage);
+        }
+        // A cell may be supplied through a global instead of an argument.
+        // Registry calls already use persistent adapters with live bindings.
+        // Only temporary adapters must be kept out of reachable cells.
+        let adapting_callback = !used.stores_in_registry
+            && used.touches_globals
+            && argument_leaves(args).any(|v| matches!(v, Value::UserFunc { .. }));
         let standalone = !env.has_loaded_module("clojure");
         // A local alias or apply can use a builtin in value position to
         // retain a function read from a global, even through a helper.
         let registry_write = retained || used.stores_in_registry;
         let may_retain_global = used.retains_in_runtime() && standalone;
-        let writes = used.writes_unrestricted_global && standalone;
+        let writes = used.writes_free_variable && standalone;
         let mut seen = HashSet::from([code]);
         let mut pending = Vec::new();
         let mut enqueue = |used: &Dependencies, env: &Environment, pending: &mut Vec<_>| {
@@ -318,7 +342,7 @@ impl ScriptIoBindings {
             // A function returning nil can still export a lambda via setq.
             // Recheck this on every edge, including indirect callers.
             let may_store =
-                used.writes_unrestricted_global && !used.live && !env.has_loaded_module("clojure");
+                used.writes_free_variable && !used.live && !env.has_loaded_module("clojure");
             if may_store && (used.lambda_needs_scope || !used.functions.is_empty()) {
                 return Some(Fallback::ClosureStorage);
             }
@@ -361,7 +385,9 @@ impl ScriptIoBindings {
                                 };
                                 // A function published through a global slot is
                                 // an indirect call, even if its name is known.
-                                if registry.get(&code).is_some_and(|f| f.user_deref)
+                                if registry
+                                    .get(&code)
+                                    .is_some_and(|f| f.user_mutable_callback())
                                     || may_store
                                     || may_retain_global
                                     || (foreign_registry
@@ -372,6 +398,12 @@ impl ScriptIoBindings {
                                     return Some(Fallback::ClosureStorage);
                                 }
                                 (code, scope.clone())
+                            }
+                            Value::Compiled(f) if adapting_callback && f.cell_slot().is_some() => {
+                                return Some(Fallback::ClosureStorage);
+                            }
+                            Value::Compiled(f) if f.pending_cell() => {
+                                return Some(Fallback::ChangedGlobals);
                             }
                             Value::Compiled(f) if f.1.is_some() => {
                                 let guard = f.1.as_ref().unwrap();
@@ -446,7 +478,7 @@ impl ScriptIoBindings {
         // Only direct calls can check the actual arguments before a
         // dereferenced function receives them. It could be a writer.
         if (local_tasks && used.touches_globals)
-            || (context == CallContext::Adapter && used.user_deref)
+            || (context == CallContext::Adapter && used.user_mutable_callback())
             || ((local_tasks || used.spawns) && used.builtins.contains("deref"))
         {
             return Some(Fallback::MutableCallback);

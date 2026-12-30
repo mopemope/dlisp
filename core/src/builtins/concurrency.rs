@@ -162,6 +162,16 @@ pub fn channel_p(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
     })
 }
 
+// Evaluator values can contain lexical callbacks that cannot cross the
+// runtime bridge. Use a private scope so the cycle collector can trace them.
+pub fn local_cell(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
+    let result = match args {
+        [value] => Ok(Value::LocalCell(crate::ast::LocalCell::new(value.clone()))),
+        _ => Err("local-cell requires exactly 1 argument".into()),
+    };
+    Box::pin(async move { result })
+}
+
 pub fn atom_new(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
     let args = args.to_vec();
     Box::pin(async move {

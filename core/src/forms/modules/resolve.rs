@@ -283,14 +283,9 @@ impl Scope<'_> {
                 if args.is_empty() || !args.len().is_multiple_of(2) {
                     return Err("setq requires pairs of (symbol value) arguments".into());
                 }
-                for target in items.iter_mut().skip(1).step_by(2) {
+                for target in args.iter().step_by(2) {
                     let name = local_name(target)?;
-                    if self.locals.contains(name) {
-                        continue;
-                    }
-                    if let Some(Binding::Private(internal, None)) = self.names.lookup(name)? {
-                        *target = Value::Symbol(internal.clone());
-                    } else {
+                    if !self.locals.contains(name) {
                         return Err(format!("cannot assign non-local module name '{name}'"));
                     }
                 }

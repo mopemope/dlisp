@@ -62,6 +62,21 @@ async fn apply_compiled(
     args: Vec<Value>,
     env: &mut Rc<RefCell<Environment>>,
 ) -> Result<Value, EvalFailure> {
+    // Never persist a temporary function adapter in a cell. Reuse the
+    // evaluator's shared-capture storage for values without a runtime form.
+    if let Some(slot) = f.shared_cell(&interpreter.local_session.cells) {
+        return match args.as_slice() {
+            [] => slot
+                .read(&env.borrow())
+                .ok_or_else(|| "unsupported local cell value".to_owned().into()),
+            [value] => {
+                slot.write(value);
+                interpreter.local_session.cycles.borrow_mut().shared(&slot);
+                Ok(value.clone())
+            }
+            _ => Err("local cell expects zero or one argument".to_owned().into()),
+        };
+    }
     let concurrent = interpreter.has_other_local_tasks() || dlisp_runtime::http_cancel::in_job();
     if let Some(guard) = &f.1 {
         if !concurrent && guard.valid(&f, &interpreter.jit, false) {
@@ -85,9 +100,14 @@ async fn apply_compiled(
         }
         return Box::pin(apply(interpreter, original, args, env)).await;
     }
+    let library = env.borrow().library_lambda(&f);
+    let saved = library.as_ref().map(|_| args.clone());
     let call =
         crate::jit_runner::invoke_closure(Some(interpreter), &f, args, env, concurrent, false)
             .await?;
+    if let (JitCall::NotExecuted, Some(guard), Some(args)) = (&call, library, saved) {
+        return Box::pin(apply(interpreter, guard.recover(&f)?, args, env)).await;
+    }
     finish_call(interpreter, call, env)
 }
 
@@ -99,6 +119,15 @@ pub(super) async fn apply_with_source(
     source: Option<Rc<[SourceSpan]>>,
 ) -> Result<Value, EvalFailure> {
     match func {
+        Value::LocalCell(cell) => match args.as_slice() {
+            [] => Ok(cell.read()),
+            [value] => {
+                cell.write(value.clone());
+                interpreter.local_session.cycles.borrow_mut().cell(&cell.0);
+                Ok(value.clone())
+            }
+            _ => Err("local cell expects zero or one argument".to_owned().into()),
+        },
         Value::Compiled(f) => apply_compiled(interpreter, f, args, env).await,
         // NativeFunc receives only the arguments. Dispatch callbacks here,
         // by the resolved value, so aliases, shadowing and apply all work.
@@ -172,7 +201,9 @@ pub(super) async fn apply_with_source(
                     Some(Fallback::ClosureReturn)
                 } else if let Some(reason) = {
                     let bindings = captured_env.as_ref().unwrap_or(env).borrow();
-                    interpreter.jit.binding_fallback(code_ptr, &bindings)
+                    interpreter
+                        .jit
+                        .check_bindings(code_ptr, &bindings, false, &args)
                 } {
                     let scope = captured_env.as_ref().unwrap_or(env);
                     let original = scope.borrow().live.original(code_ptr);

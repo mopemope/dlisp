@@ -121,7 +121,7 @@ pub fn type_of(args: &[Value]) -> futures::future::LocalBoxFuture<'static, Resul
             Value::String(_) => "string",
             Value::Error(_) => "error",
             Value::NativeFunc(_) => "function",
-            Value::UserFunc { .. } | Value::Compiled(_) => "function",
+            Value::UserFunc { .. } | Value::Compiled(_) | Value::LocalCell(_) => "function",
             Value::Macro { .. } => "macro",
             Value::List(_) => "list",
             Value::Vector(_) => "vector",
