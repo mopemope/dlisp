@@ -494,12 +494,29 @@ fn last_iteration_closure_releases_unused_atom_roots() {
 }
 
 #[test]
+fn ordinary_calls_in_closures_release_unused_atom_roots() {
+    run_case_in_modes(
+        "(defun plus-one (n) (+ n 1))
+         (defvar before (gc-root-count))
+         (defvar reader
+            (loop [i 0 last nil]
+               (if (< i 2000)
+                 (let ((unused (atom i))) (recur (+ i 1) (lambda () (if true (plus-one i) (+ i 2)))))
+                 last)))
+         (print (reader) (- (gc-root-count) before))",
+        "2000 0\n",
+        0,
+        &["interpreter"],
+    );
+}
+
+#[test]
 fn dropping_a_chain_of_iteration_closures_is_stack_safe() {
     // Keep a real reference to the preceding closure. Exercise a compact
     // let, a dynamic scope, and a factory whose own parent is the root.
     for next in [
         "(let ((p previous) (k i)) (lambda () p k))",
-        "(let ((p previous)) (lambda () (if true p nil)))",
+        "(let ((p previous)) (lambda () (eval 'p)))",
         "(make previous)",
     ] {
         let program = format!(
@@ -3914,6 +3931,31 @@ fn direct_builtin_streams_and_exec() {
 }
 
 #[test]
+fn macro_expansion_of_a_function_body_is_fixed_at_definition() {
+    for mode in ["checked-jit", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("macro-body.lisp");
+        fs::write(
+            &source,
+            "(defmacro bump (x) (list '+ x 1))
+             (defun main () (print ((lambda (n) (bump n)) 5)))
+             (defmacro bump (x) 100)
+             (defmacro + (a b) 200)",
+        )
+        .unwrap();
+        source_command(&source, mode, &dir)
+            .assert()
+            .success()
+            .stdout("6\n")
+            .stderr(if mode == "checked-jit" {
+                "JIT main: compiled\n"
+            } else {
+                ""
+            });
+    }
+}
+
+#[test]
 fn direct_builtin_gensym_does_not_reuse_macro_symbols() {
     for mode in ["checked-jit", "aot", "aot-release"] {
         let dir = TempDir::new().unwrap();
@@ -4854,4 +4896,41 @@ fn dotimes_preserves_wide_counts_and_private_counter() {
         0,
         &["interpreter", "checked-jit", "aot", "aot-release"],
     );
+}
+
+#[test]
+fn macros_do_not_enter_jit_batches_or_become_unresolved_imports() {
+    run_case_in_modes(
+        "(defmacro + (a b) (defun down (n) (if (= n 0) 42 (down (- n 1)))) (down 2000))
+         (defun foo (x) (+ x 1))
+         (print (foo 0))
+         (defvar factory (lambda () (defun inner () (magic)) (inner)))
+         (defmacro magic () 7)
+         (print (try (factory) (catch e :bad)))",
+        "42\n:bad\n",
+        0,
+        &["interpreter"],
+    );
+}
+
+#[test]
+fn a_later_function_definition_supersedes_a_macro() {
+    for mode in ["interpreter", "aot", "aot-release"] {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("redefine.lisp");
+        fs::write(
+            &source,
+            "(defun magic () 7)
+             (defmacro magic () 42)
+             (print (magic))
+             (defun magic (n) (if (= n 0) 9 (magic (- n 1))))
+             (print (magic 1))",
+        )
+        .unwrap();
+        source_command(&source, mode, &dir)
+            .assert()
+            .success()
+            .stdout("42\n9\n")
+            .stderr("");
+    }
 }

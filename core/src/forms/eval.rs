@@ -18,7 +18,7 @@ pub async fn eval_form(
     let expr_to_eval = interpreter.eval_syntax(args[0].clone(), env).await?;
 
     // Now evaluate the returned data structure as an expression
-    let res = interpreter.eval(expr_to_eval, env).await?;
+    let res = interpreter.eval_fresh(expr_to_eval, env).await?;
 
     Ok(Some(res))
 }

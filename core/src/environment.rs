@@ -91,7 +91,6 @@ type Scope = Rc<RefCell<Environment>>;
 #[derive(Default, Debug)]
 struct Captures {
     views: RefCell<HashMap<Vec<String>, Weak<RefCell<Environment>>>>,
-    live_calls: RefCell<HashSet<String>>,
 }
 
 // Ordinary calls that never form a closure need no cache allocation.
@@ -117,6 +116,9 @@ pub struct Environment {
     pub(crate) live: crate::jit::LiveBindings,
     pub(crate) globals: HashMap<String, crate::jit::Global>,
     pub values: HashMap<String, Value>,
+    // A macro may shadow a function in syntax without replacing
+    // the run-time binding used by already expanded code.
+    pub(crate) macro_overrides: HashMap<String, Value>,
     pub(crate) imports: crate::forms::modules::Imports,
     pub loaded_modules: HashSet<String>,
     pub(crate) loading_files: Rc<RefCell<HashSet<String>>>,
@@ -136,13 +138,21 @@ impl Drop for Environment {
         // A closure can retain the previous iteration through a let,
         // a collection or a factory whose parent is unrelated to the
         // loop. Drain all nested Rc drops on this thread iteratively.
-        type Edges = (HashMap<String, Value>, Option<Scope>);
+        type Edges = (
+            HashMap<String, Value>,
+            HashMap<String, Value>,
+            Option<Scope>,
+        );
         thread_local! {
             static DROPS: RefCell<Option<Vec<Edges>>> = const { RefCell::new(None) };
         }
         // During TLS teardown leave the fields for normal drop glue.
         let _ = DROPS.try_with(|drops| {
-            let mut edges = (std::mem::take(&mut self.values), self.parent.take());
+            let mut edges = (
+                std::mem::take(&mut self.values),
+                std::mem::take(&mut self.macro_overrides),
+                self.parent.take(),
+            );
             if let Some(queue) = drops.borrow_mut().as_mut() {
                 queue.push(edges);
                 return;
@@ -169,6 +179,7 @@ impl Environment {
             live: Default::default(),
             globals: HashMap::new(),
             values: HashMap::new(),
+            macro_overrides: HashMap::new(),
             imports: Default::default(),
             loaded_modules: HashSet::new(),
             loading_files: Default::default(),
@@ -183,20 +194,7 @@ impl Environment {
 
     /// Preserve the live root and project lexical frames onto the sorted
     /// free names. Stop looking for a name at its innermost binding.
-    pub(crate) fn capture(scope: &Scope, mut names: Vec<String>, calls: &HashSet<String>) -> Scope {
-        // A nonlocal operator (including a builtin) can become a macro
-        // before invocation. A later local definition must not change the
-        // environment identity of the same lambda used as a Map key.
-        if !calls.is_empty() {
-            let frame = scope.borrow();
-            let mut live = frame.captures.get().live_calls.borrow_mut();
-            for name in calls {
-                if live.contains(name) || !frame.has_local_binding(name) {
-                    live.insert(name.clone());
-                    return scope.clone();
-                }
-            }
-        }
+    pub(crate) fn capture(scope: &Scope, mut names: Vec<String>) -> Scope {
         let mut frames = Vec::new();
         let mut current = scope.clone();
         let mut parent = loop {
@@ -283,9 +281,30 @@ impl Environment {
         }
     }
 
+    pub(crate) fn macro_binding(&self, name: &str) -> Option<Value> {
+        if let Some(value) = self.macro_overrides.get(name) {
+            return Some(value.clone());
+        }
+        match self.values.get(name) {
+            Some(value @ Value::Macro { .. }) => Some(value.clone()),
+            Some(_) => None,
+            None => self.parent.as_ref()?.borrow().macro_binding(name),
+        }
+    }
+
+    // AOT records a top-level defun without executing it at compile time.
+    pub(crate) fn clear_macro(&mut self, name: &str) {
+        self.macro_overrides.remove(name);
+        if matches!(self.values.get(name), Some(Value::Macro { .. })) {
+            self.values.remove(name);
+        }
+    }
+
     pub(crate) fn has_local_binding(&self, name: &str) -> bool {
         self.parent.as_ref().is_some_and(|parent| {
-            self.values.contains_key(name) || parent.borrow().has_local_binding(name)
+            self.values.contains_key(name)
+                || self.macro_overrides.contains_key(name)
+                || parent.borrow().has_local_binding(name)
         })
     }
 
@@ -297,6 +316,7 @@ impl Environment {
     }
 
     pub fn set(&mut self, name: String, value: Value) {
+        self.macro_overrides.remove(&name);
         self.pending_jit.remove(&name);
         self.jit_variables.remove(&name);
         self.function_sources.remove(&name);
@@ -312,6 +332,20 @@ impl Environment {
         value: Value,
         mut cycles: Option<&mut crate::jit::Candidates>,
     ) {
+        if matches!(value, Value::Macro { .. })
+            && matches!(
+                self.get(name),
+                Some(
+                    Value::NativeFunc(_)
+                        | Value::UserFunc { .. }
+                        | Value::LocalCell(_)
+                        | Value::Compiled(_)
+                )
+            )
+        {
+            self.macro_overrides.insert(name.to_owned(), value);
+            return;
+        }
         self.for_each_reader(name, |view| {
             view.borrow_mut()
                 .values

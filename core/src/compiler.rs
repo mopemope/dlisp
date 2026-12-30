@@ -407,7 +407,7 @@ impl AOTCompiler {
                 op.as_str(),
                 "defvar" | "defun" | "recur" | "lambda" | "spawn"
             ) || crate::forms::defun::is_interpreter_only_special_form(&op)
-                || matches!(env.get(&op), Some(Value::Macro { .. }))
+                || env.macro_binding(&op).is_some()
             {
                 return Err(format!("Unsupported form in callback eval: {op}"));
             }
@@ -603,7 +603,14 @@ impl AOTCompiler {
         }
 
         match compile_time_mode {
-            CompileTimeMode::None => {}
+            CompileTimeMode::None => {
+                if let Value::List(items) = &expanded
+                    && let [Value::Symbol(op), Value::Symbol(name), ..] = items.as_slice()
+                    && op == "defun"
+                {
+                    self.env.borrow_mut().clear_macro(name);
+                }
+            }
             CompileTimeMode::EvalAll => {
                 self.interpreter
                     .eval(expanded.clone(), &mut self.env)

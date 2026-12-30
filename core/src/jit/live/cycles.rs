@@ -136,7 +136,9 @@ impl Candidates {
         }
         for (i, scope) in graph.scopes.iter().enumerate() {
             if !live.contains(&i) {
-                scope.borrow_mut().values.clear();
+                let mut env = scope.borrow_mut();
+                env.values.clear();
+                env.macro_overrides.clear();
             }
         }
         Some(())
@@ -199,7 +201,12 @@ impl Graph {
             if let Some(parent) = &env.parent {
                 self.edge(parent, &mut edges);
             }
-            for v in env.values.values_mut() {
+            let Environment {
+                values,
+                macro_overrides,
+                ..
+            } = &mut *env;
+            for v in values.values_mut().chain(macro_overrides.values_mut()) {
                 self.value(v, &mut edges);
             }
             self.nodes[i].edges = edges;

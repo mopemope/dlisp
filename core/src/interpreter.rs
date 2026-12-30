@@ -59,6 +59,8 @@ pub struct Interpreter {
     pub max_eval_depth: usize,
     walk_depth: usize,
     pub(crate) building_syntax: bool,
+    // A function body and its subexpressions were expanded at definition.
+    expanded_body: bool,
     // Each pending or running local task keeps one reference to the session.
     pub(crate) local_session: Rc<LocalSession>,
 }
@@ -69,6 +71,7 @@ struct Frame<'a> {
     interpreter: &'a mut Interpreter,
     depth: usize,
     syntax: bool,
+    expanded_body: bool,
     library: bool,
 }
 
@@ -76,6 +79,7 @@ impl Drop for Frame<'_> {
     fn drop(&mut self) {
         self.interpreter.walk_depth = self.depth;
         self.interpreter.building_syntax = self.syntax;
+        self.interpreter.expanded_body = self.expanded_body;
         self.interpreter.jit.loading_library(self.library);
         if !std::thread::panicking() {
             self.interpreter
@@ -112,6 +116,7 @@ impl Interpreter {
             max_eval_depth: effective_max_eval_depth(),
             walk_depth: 0,
             building_syntax: false,
+            expanded_body: false,
             local_session,
         }
     }
@@ -135,6 +140,7 @@ impl Interpreter {
         Frame {
             depth: self.walk_depth,
             syntax: self.building_syntax,
+            expanded_body: self.expanded_body,
             library: self.jit.is_loading_library(),
             interpreter: self,
         }
@@ -180,7 +186,7 @@ impl Interpreter {
         env: &mut Rc<RefCell<Environment>>,
     ) -> Result<Value, EvalFailure> {
         let result = self
-            .eval(form.value, env)
+            .eval_fresh(form.value, env)
             .await
             .map_err(|err| err.at(form.span))?;
         if !form.body.is_empty()
@@ -269,7 +275,18 @@ impl Interpreter {
         expr: Value,
         env: &mut Rc<RefCell<Environment>>,
     ) -> Result<Value, EvalFailure> {
-        self.eval_in_context(expr, env, true).await
+        self.eval_in_context(expr, env, true, self.expanded_body)
+            .await
+    }
+
+    // New input from eval, load and require starts its own expansion pass.
+    pub(crate) async fn eval_fresh(
+        &mut self,
+        expr: Value,
+        env: &mut Rc<RefCell<Environment>>,
+    ) -> Result<Value, EvalFailure> {
+        self.eval_in_context(expr, env, self.building_syntax, false)
+            .await
     }
 
     pub(super) async fn eval_in_context(
@@ -277,9 +294,11 @@ impl Interpreter {
         expr: Value,
         env: &mut Rc<RefCell<Environment>>,
         building_syntax: bool,
+        expanded_body: bool,
     ) -> Result<Value, EvalFailure> {
         let frame = self.enter_walk()?;
         frame.interpreter.building_syntax = building_syntax;
+        frame.interpreter.expanded_body = expanded_body;
         let work = frame.interpreter.eval_inner(expr, env);
         if frame.depth == 0 {
             dlisp_runtime::http_cancel::task_scope(work).await
@@ -293,7 +312,8 @@ impl Interpreter {
         val: Value,
         env: &mut Rc<RefCell<Environment>>,
     ) -> Result<Value, EvalFailure> {
-        self.eval_in_context(val, env, self.building_syntax).await
+        self.eval_in_context(val, env, self.building_syntax, self.expanded_body)
+            .await
     }
 
     #[async_recursion(?Send)]
@@ -313,8 +333,11 @@ impl Interpreter {
                 .await?
                 .unwrap_or(Value::Nil));
         }
-        // Expand macros first
-        let expanded = self.expand(val, env).await?;
+        let expanded = if self.expanded_body {
+            val
+        } else {
+            self.expand(val, env).await?
+        };
 
         // Keep a lexical scope with its callbacks. A stateful reducer
         // must share the caller's actual cells, not copies of captured values.
@@ -469,12 +492,12 @@ impl Interpreter {
 
                 let mut is_try = false;
                 if let Value::Symbol(ref s) = list[0] {
-                    let (track_locals, module_expansion) = {
+                    let module_expansion = {
                         let scope = env.borrow();
                         scope.with_imports(|imports| {
                             imports
                                 .validate(s, &list[1..])
-                                .map(|()| (imports.tracks_locals(), imports.module_expansion))
+                                .map(|()| imports.module_expansion)
                         })?
                     };
                     // Check for special forms that need custom expansion handling
@@ -502,8 +525,7 @@ impl Interpreter {
                                     let value = std::mem::replace(expr, Value::Nil);
                                     *expr = self.expand_nested(value, env, visible).await?;
                                     // A macro can supply the entire binding.
-                                    if track_locals
-                                        && let Value::List(pair) = binding
+                                    if let Value::List(pair) = binding
                                         && let [pattern, _] = pair.as_slice()
                                     {
                                         crate::forms::defun::collect_pattern_names(
@@ -521,7 +543,14 @@ impl Interpreter {
                         "defun" | "defmacro" | "lambda" => {
                             let header = if s == "lambda" { 2 } else { 3 };
                             let mut inner = locals.to_vec();
-                            if track_locals && let Some(params) = list.get(header - 1) {
+                            // A recursive call refers to this definition, even
+                            // when a previous macro has the same name.
+                            if s == "defun"
+                                && let Some(Value::Symbol(name)) = list.get(1)
+                            {
+                                inner.push(name.clone());
+                            }
+                            if let Some(params) = list.get(header - 1) {
                                 crate::forms::defun::collect_pattern_names(params, &mut inner);
                             }
                             for expr in list.iter_mut().skip(header) {
@@ -547,7 +576,7 @@ impl Interpreter {
                         if locals.contains(s) || (module_expansion && try_tail && s == "catch") {
                             None
                         } else {
-                            env.borrow().get(s)
+                            env.borrow().macro_binding(s)
                         };
                     if let Some(Value::Macro {
                         args,
@@ -603,7 +632,9 @@ impl Interpreter {
                         // Eval body
                         let mut result = Value::Nil;
                         for stmt in body {
-                            result = self.eval_syntax(stmt, &mut macro_env_rc).await?;
+                            result = self
+                                .eval_in_context(stmt, &mut macro_env_rc, true, false)
+                                .await?;
                         }
 
                         if module_macro {
@@ -616,54 +647,51 @@ impl Interpreter {
 
                     // A macro can replace the binding clause or even the entire
                     // handler. Establish the new scope only after that expansion.
-                    if track_locals {
-                        is_try = s == "try";
-                        let is_loop = matches!(s.as_str(), "loop" | "dotimes" | "dolist");
-                        let is_handler = try_tail && s == "catch";
-                        if (is_loop || is_handler) && list.len() >= 2 {
-                            let mut inner = locals.to_vec();
-                            let flat = s == "loop";
-                            let clause = list.get_mut(1).unwrap();
-                            // A loop binding named after a module macro is
-                            // a declaration. Only expand its initializer.
-                            if is_loop
-                                && let Value::List(header) = clause
-                                && let Some(Value::Symbol(key)) = header.first()
-                                && env.borrow().with_imports(|imports| {
-                                    imports.module_expansion
-                                        || imports.macro_scopes.contains_key(key)
-                                })
-                            {
-                                for init in header.iter_mut().skip(1).step_by(2) {
-                                    let value = std::mem::replace(init, Value::Nil);
-                                    *init = self.expand_nested(value, env, locals).await?;
-                                }
-                            } else {
-                                let value = std::mem::replace(clause, Value::Nil);
-                                *clause = self.expand_nested(value, env, locals).await?;
+                    is_try = s == "try";
+                    let is_loop = matches!(s.as_str(), "loop" | "dotimes" | "dolist");
+                    let is_handler = try_tail && s == "catch";
+                    if (is_loop || is_handler) && list.len() >= 2 {
+                        let mut inner = locals.to_vec();
+                        let flat = s == "loop";
+                        let clause = list.get_mut(1).unwrap();
+                        // A loop binding named after a module macro is
+                        // a declaration. Only expand its initializer.
+                        if is_loop
+                            && let Value::List(header) = clause
+                            && let Some(Value::Symbol(key)) = header.first()
+                            && env.borrow().with_imports(|imports| {
+                                imports.module_expansion || imports.macro_scopes.contains_key(key)
+                            })
+                        {
+                            for init in header.iter_mut().skip(1).step_by(2) {
+                                let value = std::mem::replace(init, Value::Nil);
+                                *init = self.expand_nested(value, env, locals).await?;
                             }
-                            if is_handler {
-                                if let Value::Symbol(name) = &list[1] {
-                                    inner.push(name.clone());
-                                }
-                            } else {
-                                if let Value::List(items) | Value::Vector(items) = &list[1] {
-                                    for [target, _] in items.as_chunks::<2>().0 {
-                                        if let Value::Symbol(name) = target {
-                                            inner.push(name.clone());
-                                        }
-                                        if !flat {
-                                            break;
-                                        }
+                        } else {
+                            let value = std::mem::replace(clause, Value::Nil);
+                            *clause = self.expand_nested(value, env, locals).await?;
+                        }
+                        if is_handler {
+                            if let Value::Symbol(name) = &list[1] {
+                                inner.push(name.clone());
+                            }
+                        } else {
+                            if let Value::List(items) | Value::Vector(items) = &list[1] {
+                                for [target, _] in items.as_chunks::<2>().0 {
+                                    if let Value::Symbol(name) = target {
+                                        inner.push(name.clone());
+                                    }
+                                    if !flat {
+                                        break;
                                     }
                                 }
                             }
-                            for expr in list.iter_mut().skip(2) {
-                                let value = std::mem::replace(expr, Value::Nil);
-                                *expr = self.expand_nested(value, env, &inner).await?;
-                            }
-                            return Ok(val);
                         }
+                        for expr in list.iter_mut().skip(2) {
+                            let value = std::mem::replace(expr, Value::Nil);
+                            *expr = self.expand_nested(value, env, &inner).await?;
+                        }
+                        return Ok(val);
                     }
                 }
 
