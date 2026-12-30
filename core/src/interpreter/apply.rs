@@ -66,7 +66,7 @@ async fn apply_compiled(
     if let Some(guard) = &f.1 {
         if !concurrent && guard.valid(&f, &interpreter.jit, false) {
             let call = crate::jit_runner::invoke_closure(
-                Some(interpreter),
+                (!interpreter.jit.guarded_atom(guard.owner)).then_some(&mut *interpreter),
                 &f,
                 args.clone(),
                 env,
@@ -194,7 +194,8 @@ pub(super) async fn apply_with_source(
                 } else {
                     let scope = captured_env.as_ref().unwrap_or(env);
                     let adapt = registry
-                        || scope.borrow().has_loaded_module("clojure")
+                        || (scope.borrow().has_loaded_module("clojure")
+                            && !interpreter.jit.guarded_atom(code_ptr))
                         || (scope.borrow().has_loaded_module("core")
                             && interpreter.jit.accepts_core_callbacks(code_ptr))
                         || interpreter.jit.accepts_temporary_callbacks(code_ptr)

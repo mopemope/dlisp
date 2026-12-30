@@ -1,5 +1,5 @@
 //! Interpreter/JIT bindings for the closure bridge.
-use super::JIT;
+use super::{CallContext, JIT};
 use crate::ast::Value;
 use crate::environment::Environment;
 
@@ -422,7 +422,7 @@ impl crate::interpreter::Interpreter {
             code
         };
         if self.jit.binding_fallback(code as usize, env).is_some()
-            || self.jit.requires_cooperation(code as usize, &[])
+            || !self.jit.can_enter(code as usize, CallContext::Adapter)
         {
             return None;
         }
@@ -490,7 +490,7 @@ impl crate::interpreter::Interpreter {
                 code
             };
             if self.jit.binding_fallback(code, &scope).is_some()
-                || self.jit.requires_cooperation(code, &[])
+                || !self.jit.can_enter(code, CallContext::Adapter)
             {
                 return None;
             }
@@ -506,7 +506,7 @@ impl crate::interpreter::Interpreter {
                 return None;
             }
             if self.jit.binding_fallback(*code, &scope).is_some()
-                || self.jit.requires_cooperation(*code, &[])
+                || !self.jit.can_enter(*code, CallContext::Adapter)
             {
                 return None;
             }

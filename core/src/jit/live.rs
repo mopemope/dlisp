@@ -1,7 +1,7 @@
 //! Recover the lexical definition of a function crossing the JIT boundary.
 //! Machine addresses are identities, never substitutes for current bindings.
 mod cycles;
-use super::JIT;
+use super::{CallContext, JIT};
 use crate::ast::{CompiledClosure, Value};
 use crate::codegen::context::ClosureForm;
 use crate::environment::Environment;
@@ -105,7 +105,7 @@ impl Guard {
         Some(unsafe { std::slice::from_raw_parts(data.env.cast(), self.captures.len()) })
     }
 
-    pub(crate) fn scalar_captures(&self, f: &CompiledClosure) -> bool {
+    pub(crate) fn stable_captures(&self, f: &CompiledClosure) -> bool {
         use dlisp_runtime::value::ValueType;
         if self.scope.upgrade().is_none() {
             return false;
@@ -135,15 +135,18 @@ impl Guard {
                                 | ValueType::String
                                 | ValueType::Symbol
                                 | ValueType::Keyword
+                                // Capture the handle itself. Its contents are
+                                // read at call time, never frozen in the guard.
+                                | ValueType::Atom
                         )
                 })
         })
     }
 
     pub(crate) fn valid(&self, f: &CompiledClosure, jit: &JIT, retained: bool) -> bool {
-        jit.live(self.owner)
+        (jit.live(self.owner) || jit.guarded_atom(self.owner))
             && (!retained || jit.stable_registry_callback(self.owner))
-            && self.scalar_captures(f)
+            && self.stable_captures(f)
             && self.scope.upgrade().is_some_and(|scope| {
                 jit.check_bindings(self.owner, &scope.borrow(), retained)
                     .is_none()
@@ -315,6 +318,36 @@ impl Environment {
     }
 }
 
+// A function obtained by deref may be a writer. Checking arguments
+// at the bridge is sufficient only when every generated lambda is
+// returned directly, never passed to that writer inside the factory.
+fn returns_all_lambdas(def: &Value, forms: &[ClosureForm]) -> bool {
+    let Value::UserFunc { body, .. } = def else {
+        return false;
+    };
+    if forms.is_empty() || forms.iter().any(|f| !f.nested.is_empty()) {
+        return false;
+    }
+    let mut result = body.last();
+    while let Some(Value::List(items)) = result
+        && matches!(items.first(), Some(Value::Symbol(op)) if matches!(op.as_str(), "let" | "let*" | "do" | "progn"))
+    {
+        result = items.last();
+    }
+    let returned = match result {
+        Some(Value::Vector(xs)) => xs.as_slice(),
+        Some(expr) => std::slice::from_ref(expr),
+        None => return false,
+    };
+    let lambdas = returned.iter().filter_map(|expr| match expr {
+        Value::List(xs) if matches!(xs.first(), Some(Value::Symbol(op)) if op == "lambda") => {
+            Some(xs.as_slice())
+        }
+        _ => None,
+    });
+    lambdas.eq(forms.iter().map(|f| f.form.as_slice()))
+}
+
 impl JIT {
     pub(super) fn is_imported_function(&self, scope: &Environment, name: &str) -> bool {
         !scope.has_local_binding(name)
@@ -344,9 +377,10 @@ impl JIT {
             return;
         }
         env.live.remember(code, def, scope);
-        if self.requires_cooperation(code, &[]) {
+        if !self.can_enter(code, CallContext::Direct) {
             return;
         }
+        let direct_lambdas = returns_all_lambdas(def, &forms);
         let mut guards = Vec::new();
         while let Some(ClosureForm {
             entry,
@@ -374,7 +408,7 @@ impl JIT {
             ));
         }
         env.live.0.borrow_mut().lambdas.extend(guards);
-        self.script_io_bindings.mark_live(code);
+        self.script_io_bindings.mark_live(code, direct_lambdas);
     }
 }
 
@@ -824,7 +858,7 @@ impl crate::interpreter::Interpreter {
                 }
             }
             if persistent {
-                self.jit.script_io_bindings.mark_live(code as usize);
+                self.jit.script_io_bindings.mark_live(code as usize, false);
             }
             self.relinks.insert(
                 key.clone(),
@@ -836,7 +870,7 @@ impl crate::interpreter::Interpreter {
             );
         }
         let factory = self.relinks.get(&key)?;
-        if self.jit.requires_cooperation(factory.code, &[])
+        if !self.jit.can_enter(factory.code, CallContext::Adapter)
             || self
                 .jit
                 .check_bindings(factory.code, &scope, persistent)

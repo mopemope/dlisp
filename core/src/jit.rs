@@ -8,7 +8,7 @@ mod live;
 pub(crate) use live::{Candidates, Factory, Guard, LiveBindings};
 mod script_io;
 mod values;
-use script_io::ScriptIoBindings;
+use script_io::{CallContext, ScriptIoBindings};
 pub(crate) use script_io::{ScriptIoRegistry, retains_callback};
 pub(crate) use values::Global;
 
@@ -834,18 +834,26 @@ impl JIT {
         self.script_io_bindings.live(code)
     }
 
+    pub(crate) fn guarded_atom(&self, code: usize) -> bool {
+        self.script_io_bindings.guarded_atom(code)
+    }
+
     pub(crate) fn accepts_temporary_callbacks(&self, code: usize) -> bool {
         self.script_io_bindings.accepts_temporary_callbacks(code)
     }
 
     pub(crate) fn bridges_closures(&self, code: usize, args: &[Value]) -> bool {
-        self.script_io_bindings.has_stable_links(code) && !self.requires_cooperation(code, args)
+        self.script_io_bindings.has_stable_links(code)
+            && self
+                .script_io_bindings
+                .escape_fallback(code, args, CallContext::Direct)
+                .is_none()
     }
 
-    pub(crate) fn requires_cooperation(&self, code: usize, args: &[Value]) -> bool {
+    fn can_enter(&self, code: usize, context: CallContext) -> bool {
         self.script_io_bindings
-            .escape_fallback(code, args)
-            .is_some()
+            .escape_fallback(code, &[], context)
+            .is_none()
     }
 
     pub(crate) fn returns_closure(&self, code: usize) -> bool {
@@ -857,7 +865,8 @@ impl JIT {
         code: usize,
         args: &[Value],
     ) -> Option<crate::interpreter::explanation::Fallback> {
-        self.script_io_bindings.local_task_fallback(code, args)
+        self.script_io_bindings
+            .escape_fallback(code, args, CallContext::LocalTasks)
     }
 
     pub(crate) fn has_compiled_binding(&self, name: &str, code: usize) -> bool {

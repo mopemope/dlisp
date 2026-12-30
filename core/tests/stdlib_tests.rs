@@ -1178,6 +1178,29 @@ stdlib_test!(lazy_sequences_memoize_without_reading_ahead, async {
     ).await;
 });
 
+stdlib_test!(lazy_cells_retry_and_keep_lexical_values, async {
+    check_expression(
+        "clojure",
+        r#"(let* ((calls (atom 0))
+                  (xs (lazy-seq
+                        (reset! calls (inc (deref calls)))
+                        (if (= (deref calls) 1)
+                            (throw :retry)
+                            [(lambda () (deref calls))])))
+                  (xf (comp (drop 1) (take 1)))
+                  (a (xf (completing conj)))
+                  (b (xf (completing conj))))
+             [(try (first xs) (catch err (error-value err)))
+              (realized? xs) ((first xs)) (realized? xs)
+              (do (reset! calls 9) ((first xs)))
+              (a [] :skip) (unreduced (a [] :a)) (unreduced (a [] :extra))
+              (b [] :skip) (unreduced (b [] :b)) (deref calls)])"#,
+        &["make-lazy-step", "taking", "dropping"],
+        "[:retry false 2 true 9 [] [:a] [] [] [:b] 9]",
+    )
+    .await;
+});
+
 stdlib_test!(transducers_are_reusable_and_finish_once, async {
     check_expression(
         "clojure",

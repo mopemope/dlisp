@@ -1945,6 +1945,56 @@ async fn rebound_calls_use_the_current_target_even_without_evaluator_bodies() {
 }
 
 #[tokio::test]
+async fn atom_captures_share_updates_across_compiled_and_interpreted_calls() {
+    for compiled in [false, true] {
+        let mut interpreter = Interpreter::new();
+        let mut env = default_env();
+        for form in parse(
+            "(defun counter (start)
+               (let ((cell (atom start)))
+                 [(lambda (delta) (reset! cell (+ (deref cell) delta)))
+                  (lambda () (deref cell)) cell]))
+             (defun advance (cell n) (reset! cell (+ (deref cell) n)))",
+        )
+        .unwrap()
+        {
+            interpreter.eval(form, &mut env).await.unwrap();
+        }
+        for name in ["counter", "advance"] {
+            let mut scope = env.borrow_mut();
+            let Some(Value::UserFunc { body, jit_code, .. }) = scope.values.get_mut(name) else {
+                panic!("missing {name}")
+            };
+            assert!(jit_code.is_some(), "{name} must compile");
+            if compiled {
+                body.clear();
+            } else {
+                *jit_code = None;
+            }
+        }
+        for form in parse("(defvar p (counter 1)) (defvar q (counter 20))").unwrap() {
+            interpreter.eval(form, &mut env).await.unwrap();
+        }
+        let Some(Value::Vector(pair)) = env.borrow().get("p") else {
+            panic!("counter must run on the selected path")
+        };
+        assert_eq!(matches!(pair[0], Value::Compiled(_)), compiled);
+        let form = parse(
+            "[((nth p 0) 3) (deref (nth p 2)) (advance (nth p 2) 1) ((nth p 1))
+              (do (reset! (nth p 2) 10) ((nth p 1)))
+              (do (setq + -) ((nth p 0) 2))
+              ((nth p 1)) ((nth q 1))]",
+        )
+        .unwrap()
+        .remove(0);
+        assert_eq!(
+            interpreter.eval(form, &mut env).await.unwrap(),
+            parse("[4 4 5 5 10 8 8 20]").unwrap().remove(0)
+        );
+    }
+}
+
+#[tokio::test]
 async fn shared_slots_and_indirect_dispatch_survive_multiple_rebindings() {
     for compiled in [false, true] {
         let mut interpreter = Interpreter::new();

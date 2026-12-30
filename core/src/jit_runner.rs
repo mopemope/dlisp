@@ -170,10 +170,14 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut Bridge<'a, '_>) -> Option<*m
             Some(ptr)
         }
         Value::Compiled(f) => {
-            if let Some(guard) = &f.1
-                && !guard.valid(f, &syntax.jit.as_deref()?.jit, syntax.registry)
-            {
-                return None;
+            if let Some(guard) = &f.1 {
+                let jit = &syntax.jit.as_deref()?.jit;
+                // An indirect caller could pass a temporary callback from
+                // its globals, its body or another argument into an atom.
+                // Only a direct invocation can check the actual arguments.
+                if jit.guarded_atom(guard.owner) || !guard.valid(f, jit, syntax.registry) {
+                    return None;
+                }
             }
             Some(f.0.ptr())
         }
