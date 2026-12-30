@@ -383,6 +383,49 @@ async fn test_jit_dotimes_loop() {
 }
 
 #[tokio::test]
+async fn closures_keep_their_iteration_and_share_only_explicit_state() {
+    // Only a string crosses the JIT boundary, even if a callback throws.
+    let source = "(defun probe () (try
+        (let ((saved (local-cell nil)) (shared (atom 0)) (keys (local-cell {})))
+          (dotimes (i 3)
+            (keys (assoc (keys) (lambda () i) i))
+            (if (= i 0) (saved (lambda () [i (deref shared)]))))
+          (reset! shared 9)
+          (let ((first ((saved))))
+            (dolist (i [10 20])
+              (if (= i 10) (saved (lambda () (lambda () i)))))
+            (loop [i 0 f nil]
+              (if (= i 0)
+                  (recur 1 (lambda () i))
+                  (str [first (((saved))) (f) i (count (keys))])))))
+        (catch e :unexpected)))";
+    for compiled in [false, true] {
+        let mut env = default_env();
+        let mut interpreter = Interpreter::new();
+        interpreter
+            .eval(parse(source).unwrap().remove(0), &mut env)
+            .await
+            .unwrap();
+        let mut function = env.borrow().get("probe").unwrap();
+        let Value::UserFunc { jit_code, body, .. } = &mut function else {
+            unreachable!()
+        };
+        assert!(jit_code.is_some(), "probe must compile");
+        if compiled {
+            body.clear();
+        } else {
+            *jit_code = None;
+        }
+        env.borrow_mut().set("probe".into(), function);
+        let got = interpreter
+            .eval(parse("(probe)").unwrap().remove(0), &mut env)
+            .await
+            .unwrap();
+        assert_eq!(got.to_string(), "[[0 9] 10 0 1 3]", "compiled={compiled}");
+    }
+}
+
+#[tokio::test]
 async fn dotimes_shadowing_does_not_change_the_iteration_count() {
     let mut env = default_env();
     let mut interpreter = Interpreter::new();

@@ -1904,25 +1904,27 @@ stdlib_test!(method_deref_reloads_bindings_and_lexical_handles, async {
     assert_eq!(got.to_string(), "[[6 7 14 23] [4 4] [42 42 3] 69 71]");
 });
 
-stdlib_test!(method_deref_does_not_snapshot_iteration_bindings, async {
+stdlib_test!(method_deref_keeps_iteration_values_and_live_atoms, async {
     let (mut i, mut e) = setup();
     let got = eval_str(
         r#"(require "clojure")
            (defvar state (atom 11))
            (defmulti action identity)
-           (defmethod action 0 [k] :original)
-           (defvar result
-             (try (dotimes (i 3) (defmethod action i [k] [(deref state) i]))
-                  (catch e :rejected)))
-           (dotimes (i 2)
-             (let ((copy i))
-               (defmethod action (+ i 1) [k] [(deref state) copy])))
-           [result (action 0) (action 1) (action 2)]"#,
+           (dotimes (i 3) (defmethod action i [k] [(deref state) i]))
+           (dolist (x [4 5]) (defmethod action x [k] [(deref state) x]))
+           (loop [n 6]
+             (defmethod action n [k] [(deref state) n])
+             (if (< n 7) (recur (+ n 1))))
+           (reset! state 12)
+           [(action 0) (action 1) (action 2) (action 4) (action 5) (action 6) (action 7)]"#,
         &mut i,
         &mut e,
     )
     .await;
-    assert_eq!(got.to_string(), "[:rejected :original [11 0] [11 1]]");
+    assert_eq!(
+        got.to_string(),
+        "[[12 0] [12 1] [12 2] [12 4] [12 5] [12 6] [12 7]]"
+    );
 });
 
 stdlib_test!(

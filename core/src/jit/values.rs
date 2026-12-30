@@ -660,8 +660,8 @@ impl crate::interpreter::Interpreter {
             lambda()
         };
         let body = std::slice::from_ref(&expr);
-        // Never snapshot a lexical variable. The evaluator owns those
-        // bindings and a compiled copy could miss an iteration update.
+        // This adapter has no lexical environment. Local values require
+        // a closure factory or the original evaluator scope.
         for name in crate::codegen::forms::binding_uses::free_variables(body, &[]) {
             if scope.has_local_binding(&name)
                 || (standalone

@@ -60,12 +60,11 @@ across compiled collection operations.
 
 Compiled function identities remain available as Map keys. The JIT can exchange
 closures through `jit_runner::Bridge` without loading a module. Check standalone
-closures with arguments, immutable captures and shared mutable locals. In `core/src/jit/live.rs`,
+closures with arguments, immutable captures and explicit local cells. In `core/src/jit/live.rs`,
 the finalized entry selects the capture layout, while the Map key identifies
 the function. Verify both after rebinding. Relinking caches factories by
-syntax and supplies the current callees on each call. Reuse the original
-traced slot for a shared capture, including when recovering the evaluator
-scope. Check descendants and shadowing, distinct factory invocations and
+syntax and supplies the current callees on each call. Keep the original
+handle for an explicit cell when recovering the evaluator scope. Check descendants and shadowing, distinct factory invocations and
 writes through an interpreter-only target. Force GC with a live sibling and
 discarded instances to check the lifetime of evaluator-only values.
 For cycles through shared slots check `core/src/jit/live/cycles.rs` and
@@ -294,7 +293,7 @@ live in `core/tests/jit_parity_tests.rs`,
   `list` evaluates arguments left to right and stops at the first exception
 - `dlisp_vector_to_list`: vector→list normalization used by `dolist`
 - `dotimes`: evaluates the count once and checks it with `dlisp_require_dotimes_count`
-  before comparing integers. Invalid counts raise catchable errors. Assignment to
+  before comparing integers. Invalid counts raise catchable errors. Shadowing
   the local variable leaves the iteration counter unchanged.
 - `dolist`: evaluates its collection once, accepts lists, vectors, and nil,
   and raises a catchable error for other input types before entering the body.
@@ -319,7 +318,9 @@ interpreter. Fixed false positives, pinned by
 Compiled lambdas scan `let*` initializers with the preceding bindings in scope
 and `let` initializers in the enclosing scope. This keeps the Map `match`
 expansion's temporary bindings local to the lambda. Closures capture immutable
-bindings by value. Only captured loop variables need a shared iteration slot.
+bindings by value. For `loop`, `dotimes` and `dolist`, check both the captured
+value and the closure Map key across iterations. Each iteration creates a new
+lexical scope. A method can capture its iteration variable directly.
 Check shared state through explicit `atom` or `local-cell` values, including
 the evaluator boundary for cells that retain callbacks.
 

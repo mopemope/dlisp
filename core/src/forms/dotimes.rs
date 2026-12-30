@@ -44,14 +44,13 @@ pub async fn dotimes_form(
     };
 
     let body = &args[1..];
-    let mut loop_env = Rc::new(RefCell::new(Environment::iteration(env.clone())));
 
     let mut ticks = 0;
     for i in 0..count {
         dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
-        loop_env
-            .borrow_mut()
-            .set(var_name.clone(), Value::Integer(i));
+        let mut scope = Environment::new(Some(env.clone()));
+        scope.set(var_name.clone(), Value::Integer(i));
+        let mut loop_env = Rc::new(RefCell::new(scope));
         for expr in body {
             interpreter.eval(expr.clone(), &mut loop_env).await?;
         }

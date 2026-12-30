@@ -89,6 +89,26 @@ async fn test_require_core_is_loaded_once_per_environment() {
 }
 
 #[tokio::test]
+async fn child_require_does_not_publish_local_values_to_jit_globals() {
+    let (mut interp, mut env) = setup();
+    eval_str("(defvar x 4) (defun read-x () x)", &mut interp, &mut env)
+        .await
+        .unwrap();
+    let Some(Value::UserFunc { jit_code, .. }) = env.borrow().get("read-x") else {
+        unreachable!()
+    };
+    assert!(jit_code.is_some());
+    let result = eval_str(
+        r#"[(let ((x 7)) (require "clojure") x) x (read-x)]"#,
+        &mut interp,
+        &mut env,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.to_string(), "[7 4 4]");
+}
+
+#[tokio::test]
 async fn test_require_in_child_scope_does_not_mark_parent_loaded() {
     let (mut interp, mut env) = setup();
     let res = eval_str(

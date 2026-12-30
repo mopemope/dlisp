@@ -24,11 +24,10 @@ pub(crate) struct Guard {
     pub(crate) scope: Weak<RefCell<Environment>>,
     entry: usize,
     form: Vec<Value>,
-    captures: Vec<(String, bool)>,
+    captures: Vec<String>,
 }
 
-// bind_local allocates one traced, pointer-sized word per mutable binding.
-// A recovered evaluator scope owns the same word as the generated code.
+// An explicit local-cell owns a traced word shared with the evaluator.
 #[derive(Clone, Debug)]
 pub(crate) struct SharedSlot {
     root: Root,
@@ -62,7 +61,7 @@ impl CompiledClosure {
 
 impl SharedSlot {
     fn slot(&self) -> &AtomicPtr<DlispValue> {
-        // SAFETY: constructed only for a shared capture in a checked layout.
+        // SAFETY: constructed only for a checked local-cell layout.
         // The root pins the aligned word for the lifetime of the reference.
         unsafe { &*self.root.ptr().cast() }
     }
@@ -95,7 +94,7 @@ impl SharedSlot {
             // still in the GC heap that have never crossed into Rust.
             // The marker carries GC edges during cycle collection.
             let (marker, pending) = TraceMarker::allocate();
-            // SAFETY: bind_local allocates each shared word separately.
+            // SAFETY: the runtime allocates each cell slot separately.
             let slot = unsafe { WeakLink::new(&self.root) };
             registry.pending.insert(
                 key,
@@ -122,7 +121,7 @@ impl Guard {
         // SAFETY: only decode constructs CompiledClosure, from a checked
         // Closure tag. Match the exact finalized entry, not just its Map
         // key. compile_lambda emits an immutable array in free_vars order.
-        // f roots the array and all values or shared slots it references.
+        // f roots the array and all values it references.
         let data = unsafe { &*(*f.0.ptr()).payload.closure_val };
         if data.func_ptr as usize != self.entry || data.env.is_null() {
             return None;
@@ -136,24 +135,12 @@ impl Guard {
             return false;
         }
         self.cells(f).is_some_and(|cells| {
-            cells
-                .iter()
-                .zip(&self.captures)
-                .all(|(&slot, (_, shared))| {
-                    // SAFETY: the exact lambda entry selects the layout. Only
-                    // shared captures add a level of atomic indirection.
-                    let ptr = if *shared {
-                        if slot.is_null() {
-                            return false;
-                        }
-                        unsafe { &*slot.cast::<AtomicPtr<DlispValue>>() }.load(Ordering::Acquire)
-                    } else {
-                        slot
-                    };
-                    !ptr.is_null()
-                        && matches!(
-                            unsafe { (*ptr).type_ },
-                            ValueType::Int
+            cells.iter().all(|&ptr| {
+                // SAFETY: the rooted environment holds each captured value.
+                !ptr.is_null()
+                    && matches!(
+                        unsafe { (*ptr).type_ },
+                        ValueType::Int
                                 | ValueType::Float
                                 | ValueType::Bool
                                 | ValueType::Nil
@@ -163,8 +150,8 @@ impl Guard {
                                 // Capture the handle itself. Its contents are
                                 // read at call time, never frozen in the guard.
                                 | ValueType::Atom
-                        )
-                })
+                    )
+            })
         })
     }
 
@@ -187,23 +174,11 @@ impl Guard {
             .ok_or("missing closure scope".to_owned())?;
         let mut local = Environment::new(Some(parent.clone()));
         let cells = self.cells(f).ok_or("invalid closure layout".to_owned())?;
-        for ((name, shared), &cell) in self.captures.iter().zip(cells) {
+        for (name, &cell) in self.captures.iter().zip(cells) {
             // SAFETY: cells is borrowed from the rooted closure above.
-            if *shared {
-                if cell.is_null() {
-                    return Err("missing shared capture".to_owned().into());
-                }
-                let slot = SharedSlot {
-                    root: unsafe { Root::new(cell) },
-                    owner: parent.borrow().live.clone(),
-                };
-                local.live.0.borrow_mut().shared.insert(name.clone(), slot);
-                local.set(name.clone(), Value::Nil);
-            } else {
-                let value = unsafe { crate::jit_runner::decode_global(cell, &parent.borrow()) }
-                    .ok_or("unsupported closure capture".to_owned())?;
-                local.set(name.clone(), value);
-            }
+            let value = unsafe { crate::jit_runner::decode_global(cell, &parent.borrow()) }
+                .ok_or("unsupported closure capture".to_owned())?;
+            local.set(name.clone(), value);
         }
         crate::forms::lambda::lambda(&self.form[1..], &mut Rc::new(RefCell::new(local)))?
             .ok_or_else(|| "missing lambda".to_owned().into())
@@ -220,7 +195,6 @@ struct Registry {
     lambdas: HashMap<usize, Rc<Guard>>,
     library_lambdas: HashMap<usize, Rc<Guard>>,
     method_installer: Option<usize>,
-    shared: HashMap<String, SharedSlot>,
     pending: HashMap<u64, Pending>,
 }
 
@@ -245,16 +219,6 @@ impl Registry {
     }
 }
 
-impl Environment {
-    fn shared_binding(&self, name: &str) -> Option<SharedSlot> {
-        if self.values.contains_key(name) {
-            self.live.shared(name)
-        } else {
-            self.parent.as_ref()?.borrow().shared_binding(name)
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LiveBindings(Rc<RefCell<Registry>>);
 
@@ -266,10 +230,6 @@ impl PartialEq for LiveBindings {
 }
 
 impl LiveBindings {
-    pub(crate) fn shared(&self, name: &str) -> Option<SharedSlot> {
-        self.0.borrow().shared.get(name).cloned()
-    }
-
     pub(crate) fn original(&self, code: usize) -> Option<Value> {
         let registry = self.0.borrow();
         let (value, owner) = registry.originals.get(&code)?;
@@ -460,8 +420,7 @@ impl JIT {
                 // Its evaluator instance can own all newly allocated state.
                 // Never recover a writer into an existing compiled registry:
                 // its siblings cannot read evaluator-only method bodies.
-                if captures.iter().any(|(_, shared)| *shared)
-                    || !matches!(tail_expression(&form[2..]), Some(Value::List(xs))
+                if !matches!(tail_expression(&form[2..]), Some(Value::List(xs))
                         if matches!(xs.first(), Some(Value::Symbol(op)) if op == "lambda"))
                 {
                     continue;
@@ -864,17 +823,11 @@ impl crate::interpreter::Interpreter {
         let mut factory_body = Vec::new();
         for name in uses.names {
             let value = scope.get(&name)?;
-            // Iteration slots are live. A relink must not snapshot one.
-            if scope.shared_binding(&name).is_some() {
-                return None;
-            }
             if mode == LinkMode::Method {
                 // Keep globals live and copy only immutable local data or
                 // the handle itself. The contents are read at dispatch.
                 if scope.has_local_binding(&name) {
-                    if scope.is_iteration_binding(&name)
-                        || (!scalar(&value) && !matches!(value, Value::Atom(_) | Value::Ref(_)))
-                    {
+                    if !scalar(&value) && !matches!(value, Value::Atom(_) | Value::Ref(_)) {
                         return None;
                     }
                 } else if matches!(value, Value::NativeFunc(_)) {

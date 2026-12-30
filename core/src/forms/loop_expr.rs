@@ -50,20 +50,23 @@ impl SpecialForm for LoopForm {
         let args = args.to_vec();
         Box::pin(async move {
             let bindings = loop_bindings(&args).map_err(EvalFailure::message)?;
-            let mut loop_env = Environment::iteration(env.clone());
-            for &(name, init) in &bindings {
-                let val = interp.eval(init.clone(), env).await?;
-                loop_env.set(name.clone(), val);
+            let mut values = Vec::with_capacity(bindings.len());
+            for &(_, init) in &bindings {
+                values.push(interp.eval(init.clone(), env).await?);
             }
-            let mut loop_env = Rc::new(RefCell::new(loop_env));
-            let body = &args[1..];
 
             let mut ticks = 0;
-            loop {
+            'iterations: loop {
                 dlisp_runtime::http_cancel::loop_checkpoint(&mut ticks).await?;
+                // Each frame extends the outer scope, never the previous
+                // iteration. Escaped closures keep their original bindings.
+                let mut scope = Environment::new(Some(env.clone()));
+                for (&(name, _), value) in bindings.iter().zip(values) {
+                    scope.set(name.clone(), value);
+                }
+                let mut loop_env = Rc::new(RefCell::new(scope));
                 let mut last = Value::Nil;
-                let mut recurred = false;
-                for expr in body {
+                for expr in &args[1..] {
                     match interp.eval(expr.clone(), &mut loop_env).await {
                         Ok(val) => last = val,
                         Err(EvalFailure::Recur(new_vals)) => {
@@ -73,23 +76,13 @@ impl SpecialForm for LoopForm {
                                     new_vals.len(),
                                 )));
                             }
-                            {
-                                let mut borrowed = loop_env.borrow_mut();
-                                for (&(name, _), val) in bindings.iter().zip(new_vals) {
-                                    borrowed.set(name.clone(), val);
-                                }
-                            }
-                            interp.local_session.cycles.borrow_mut().scope(&loop_env);
-                            recurred = true;
-                            break;
+                            values = new_vals;
+                            continue 'iterations;
                         }
                         Err(other) => return Err(other),
                     }
                 }
-                // A pass over the whole body without recur exits the loop.
-                if !recurred {
-                    return Ok(Some(last));
-                }
+                return Ok(Some(last));
             }
         })
     }

@@ -51,17 +51,15 @@ pub fn compile_lambda<M: Module>(
     // 3. Populate Environment
     let mut captures = HashMap::new();
     let mut lexical = true;
-    let mut layout = Vec::with_capacity(free_vars.len());
     for (i, var_name) in free_vars.iter().enumerate() {
-        let (value, shared) = ctx.capture_variable(var_name)?;
+        let value = ctx.resolve_variable(var_name)?;
         // A linked function is a late lookup, not an immutable local.
         lexical &= ctx.is_variable_bound(var_name);
-        layout.push((var_name.clone(), shared));
         let offset = (i * ptr_size) as i32;
         ctx.builder
             .ins()
             .store(MemFlagsData::new(), value, env_ptr_val, offset);
-        captures.insert(var_name.clone(), CapturedVariable { offset, shared });
+        captures.insert(var_name.clone(), CapturedVariable { offset });
     }
 
     // 4. Compile Lambda Function
@@ -152,7 +150,7 @@ pub fn compile_lambda<M: Module>(
             form: list.to_vec(),
             key: key_form,
             entry: id,
-            captures: layout,
+            captures: free_vars,
             lexical,
             nested,
         });

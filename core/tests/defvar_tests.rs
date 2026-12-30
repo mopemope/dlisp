@@ -23,6 +23,44 @@ async fn eval_str(
 }
 
 #[tokio::test]
+async fn definitions_cannot_overwrite_local_bindings() {
+    let (mut i, mut env) = setup();
+    for definition in ["(defun x () 3)", "(defmacro x () 3)"] {
+        for form in [
+            format!("(let ((x 5)) [(try {definition} (catch e :blocked)) x])"),
+            format!("((lambda (x) [(try {definition} (catch e :blocked)) x]) 5)"),
+            format!("(loop [x 5] [(try {definition} (catch e :blocked)) x])"),
+        ] {
+            let result = eval_str(&form, &mut i, &mut env).await;
+            assert_eq!(result.to_string(), "[:blocked 5]", "{form}");
+        }
+        // Parallel initializers share a scope. A new definition there
+        // must not redirect a previously captured outer binding.
+        let form = format!(
+            "(let ((x 5)) (let ((z 1))
+               (let ((old (lambda () x)) (r (try {definition} (catch e :blocked))))
+                 [r (old) x])))"
+        );
+        assert_eq!(
+            eval_str(&form, &mut i, &mut env).await.to_string(),
+            "[:blocked 5 5]",
+            "{form}"
+        );
+    }
+    for form in ["(defun x () 1)", "(defun x () 2)"] {
+        eval_str(form, &mut i, &mut env).await;
+    }
+    assert_eq!(eval_str("(x)", &mut i, &mut env).await, Value::Integer(2));
+}
+
+#[tokio::test]
+async fn defvar_keeps_the_first_completed_initializer() {
+    let (mut i, mut env) = setup();
+    eval_str("(defvar x (do (defvar x 1) 2))", &mut i, &mut env).await;
+    assert_eq!(eval_str("x", &mut i, &mut env).await, Value::Integer(1));
+}
+
+#[tokio::test]
 async fn test_defvar_basic() {
     let (mut interpreter, mut env) = setup();
 

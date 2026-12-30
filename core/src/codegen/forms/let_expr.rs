@@ -60,14 +60,14 @@ fn compile_bindings<M: Module>(
         if sequential {
             ctx.push_scope(HashMap::new());
             for (name, val) in pending.drain(..) {
-                ctx.bind_local(name, val, false);
+                ctx.bind_local(name, val);
             }
         }
     }
     if !sequential {
         ctx.push_scope(HashMap::new());
         for (name, val) in pending {
-            ctx.bind_local(name, val, false);
+            ctx.bind_local(name, val);
         }
     }
 

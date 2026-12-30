@@ -444,7 +444,7 @@ fn dotimes_counts_and_shadowing_match_across_execution_modes() {
 }
 
 #[test]
-fn captured_loop_variables_follow_cell_updates_and_iteration() {
+fn captured_loop_variables_keep_their_iteration_and_share_explicit_cells() {
     run_case_in_modes(
         r#"(try
              (do
@@ -462,12 +462,44 @@ fn captured_loop_variables_follow_cell_updates_and_iteration() {
                (let ((saved (local-cell nil)))
                  (dotimes (i 2)
                    (if (= i 0) (saved (lambda () i)) (print ((saved))))))
+               (let ((saved (local-cell nil)) (keys (local-cell {})))
+                 (dolist (i [10 20 30])
+                   (keys (assoc (keys) (lambda () i) i))
+                   (if (= i 10) (saved (lambda () (lambda () i)))))
+                 (print (((saved))) (count (keys))))
+               (print (loop [i 0 f nil]
+                 (if (= i 0) (recur 1 (lambda () i)) [(f) i])))
                nil)
              (catch e (print :unexpected)))"#,
-        "5\n5\n6\n6\n1\n1\n",
+        "5\n5\n6\n6\n0\n0\n10 3\n[0 1]\n",
         0,
         &["interpreter", "checked-jit", "aot", "aot-release"],
     );
+}
+
+#[test]
+fn dropping_a_chain_of_iteration_closures_is_stack_safe() {
+    // Keep a real reference to the preceding closure. Exercise a nested
+    // let, a dynamic scope, and a factory whose own parent is the root.
+    for next in [
+        "(let ((p previous) (k i)) (lambda () p k))",
+        "(let ((p previous)) (lambda () (if true p nil)))",
+        "(make previous)",
+    ] {
+        let program = format!(
+            "(defvar make (lambda (old) (lambda () old)))
+             (print (do
+                (loop [i 0 previous nil]
+                   (if (< i 20000) (recur (+ i 1) {next}) previous))
+                5))"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        program_command(&program, "interpreter", &dir)
+            .timeout(Duration::from_secs(60))
+            .assert()
+            .success()
+            .stdout("5\n");
+    }
 }
 
 #[test]

@@ -791,6 +791,8 @@ pub(crate) fn defun_with_explanation(
     }
     let body = args[2..].to_vec();
 
+    env.borrow().check_definition(&func_name)?;
+
     // The AOT compiler emits its own code for these library functions.
     if env.borrow().interpret_library_definitions {
         let function = Value::UserFunc {
