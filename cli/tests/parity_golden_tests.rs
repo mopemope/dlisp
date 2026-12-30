@@ -689,3 +689,28 @@ fn vector_search_mapping_and_reduction_match_in_jit_and_aot() {
     assert_eq!(compiled.code, 0);
     assert_eq!(compiled.stdout, expected);
 }
+
+#[test]
+fn atom_function_arguments_follow_redefined_builtins() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("atom-arguments.lisp");
+    fs::write(
+        &source,
+        r#"(require "clojure")
+           (defvar sink (atom nil))
+           (defun plus () (+ 5 3))
+           (defun save (f) (reset! sink f))
+           (defun box-it (f) (atom f))
+           (save plus)
+           (defvar other (box-it plus))
+           (print [(plus) ((deref sink)) ((deref other))])
+           (defun + (x y) (- x y))
+           (print [(plus) ((deref sink)) ((deref other))])"#,
+    )
+    .unwrap();
+    let interpreted = run_interpreted(&source);
+    let compiled = run_compiled(&source, &TempDir::new().unwrap(), "atom-arguments.lisp");
+    assert_parity("atom-arguments", &interpreted, &compiled);
+    assert_eq!(compiled.stdout, "[8 8 8]\n[2 2 2]\n");
+    assert_eq!(compiled.code, 0);
+}

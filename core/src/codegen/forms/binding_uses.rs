@@ -54,8 +54,16 @@ struct Uses<'a> {
     creates_closure: bool,
     indirect_call: bool,
     free_calls: HashSet<String>,
+    parameters: HashMap<String, usize>,
+    atom_inputs: Vec<usize>,
     throws: bool,
     spawns: bool,
+}
+
+impl Uses<'_> {
+    fn bound(&self, locals: &HashSet<String>, name: &str) -> bool {
+        locals.contains(name) || self.parameters.contains_key(name)
+    }
 }
 
 pub(crate) struct Symbols {
@@ -67,6 +75,7 @@ pub(crate) struct Symbols {
     pub creates_closure: bool,
     pub indirect_call: bool,
     pub free_calls: HashSet<String>,
+    pub atom_inputs: Vec<usize>,
     pub spawns: bool,
     pub stores_in_registry: bool,
 }
@@ -86,9 +95,15 @@ pub(super) fn lambda_symbols(
 ) -> Symbols {
     let mut uses = Uses {
         outer_lexical,
+        parameters: args
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(i, n)| (n, i))
+            .collect(),
         ..Default::default()
     };
-    visit_body(body, &args.iter().cloned().collect(), false, &mut uses);
+    visit_body(body, &HashSet::new(), false, &mut uses);
     // An escaped closure cannot re-check a free name after a redefinition.
     uses.lambda_needs_scope |= uses.variables.values().any(|v| v.captured);
     let mut names: Vec<_> = uses.variables.into_keys().collect();
@@ -102,6 +117,7 @@ pub(super) fn lambda_symbols(
         creates_closure: uses.creates_closure,
         indirect_call: uses.indirect_call,
         free_calls: uses.free_calls,
+        atom_inputs: uses.atom_inputs,
         spawns: uses.spawns,
         stores_in_registry: uses.stores_in_registry,
     }
@@ -125,7 +141,7 @@ fn visit_body(body: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
 
 fn visit_expr(expr: &Value, bound: &HashSet<String>, in_lambda: bool, uses: &mut Uses) {
     match expr {
-        Value::Symbol(name) if !bound.contains(name) => {
+        Value::Symbol(name) if !uses.bound(bound, name) => {
             // Passing deref itself as a value can hide a reader behind an alias.
             uses.indirect_call |= name == "deref";
             if let Some(aot) = &mut uses.aot {
@@ -195,6 +211,16 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
     {
         aot.eval_calls.insert(op.clone());
     }
+    // Keep the parameter positions so an unrelated callback in the same
+    // call need not satisfy the rules for values retained by an Atom.
+    if !uses.bound(bound, op)
+        && let ("atom", [Value::Symbol(input)]) | ("reset!", [_, Value::Symbol(input)]) =
+            (op.as_str(), args)
+        && !bound.contains(input)
+        && let Some(&index) = uses.parameters.get(input)
+    {
+        uses.atom_inputs.push(index);
+    }
     uses.spawns |= op == "spawn";
     uses.creates_closure |= matches!(op.as_str(), "lambda" | "spawn" | "defvar");
     uses.throws |= op == "throw";
@@ -211,7 +237,7 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
                 visit_expr(arg, bound, in_lambda, uses);
                 // Dynamic calls must use the same live slots as direct calls.
                 for &name in dlisp_runtime::callback_eval::OPERATORS {
-                    if !bound.contains(name) {
+                    if !uses.bound(bound, name) {
                         uses.variables.entry(name.into()).or_default().captured |= in_lambda;
                     }
                 }
@@ -228,7 +254,7 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
             // Capture a visible outer binding even if only defvar tests it.
             // Its skipped initializer must not introduce any imports.
             if let Some(Value::Symbol(name)) = args.first() {
-                if bound.contains(name) {
+                if uses.bound(bound, name) {
                     return;
                 }
                 if uses.outer_lexical.is_some_and(|outer| outer(name)) {
@@ -316,12 +342,12 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
             // A returned lambda can receive an evaluator-only callback
             // long after we have chosen how to build its environment.
             let indirect =
-                bound.contains(op) || op == "pmap" || crate::forms::defun::is_callback_form(op);
+                uses.bound(bound, op) || op == "pmap" || crate::forms::defun::is_callback_form(op);
             uses.indirect_call |= indirect;
             uses.lambda_needs_scope |= in_lambda && indirect;
             if !is_codegen_special_form(op)
                 && !is_interpreter_only_special_form(op)
-                && !bound.contains(op)
+                && !uses.bound(bound, op)
             {
                 uses.free_calls.insert(op.clone());
                 uses.variables.entry(op.clone()).or_default().captured |= in_lambda;
@@ -341,6 +367,13 @@ fn visit_list(list: &[Value], bound: &HashSet<String>, in_lambda: bool, uses: &m
 mod tests {
     use super::free_variables;
     use crate::parser::parse;
+
+    #[test]
+    fn atom_inputs_distinguish_parameters_from_shadowing_locals() {
+        let body = parse("(let ((f 42)) (atom f)) (reset! sink g) (lambda (g) (atom g))").unwrap();
+        let used = super::symbols(&body, &["f".into(), "g".into()]);
+        assert_eq!(used.atom_inputs, [1]);
+    }
 
     #[test]
     fn defvar_only_visits_its_initializer() {

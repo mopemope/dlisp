@@ -216,6 +216,7 @@ impl Guard {
 struct Registry {
     originals: HashMap<usize, (Value, Weak<RefCell<Environment>>)>,
     anonymous: HashMap<Value, usize>,
+    atom_callbacks: HashMap<Value, Root>,
     lambdas: HashMap<usize, Rc<Guard>>,
     library_lambdas: HashMap<usize, Rc<Guard>>,
     method_installer: Option<usize>,
@@ -287,6 +288,15 @@ impl LiveBindings {
         };
         *env = None;
         Some(key)
+    }
+
+    pub(crate) fn stored_callback(&self, value: &Value) -> Option<CompiledClosure> {
+        let registry = self.0.borrow();
+        if registry.atom_callbacks.is_empty() {
+            return None;
+        }
+        let root = registry.atom_callbacks.get(&Self::detached(value)?)?;
+        Some(CompiledClosure(root.clone(), None))
     }
 
     pub(crate) fn anonymous_code(&self, value: &Value) -> Option<usize> {
@@ -751,6 +761,45 @@ impl crate::interpreter::Interpreter {
         }
         self.publish_callback_names(names, &root).ok()?;
         self.link_callback(function, &mut 1, LinkMode::Registry)
+    }
+
+    /// A call-local adapter cannot be recovered by a later deref. Cache
+    /// the original body per root scope, with live links to its free names.
+    pub(crate) fn atom_callback(&mut self, function: &Value) -> Option<CompiledClosure> {
+        let Value::UserFunc {
+            env: Some(scope), ..
+        } = function
+        else {
+            return None;
+        };
+        let env = scope.borrow();
+        if env.parent.is_some() || !env.has_loaded_module("clojure") {
+            return None;
+        }
+        let live = env.live.clone();
+        drop(env);
+        let key = LiveBindings::detached(function)?;
+        if let Some(root) = live.0.borrow().atom_callbacks.get(&key) {
+            return Some(CompiledClosure(root.clone(), None));
+        }
+        let (root, code) = self.link_atom_callback(function, scope)?;
+        if let Value::UserFunc {
+            jit_code: Some(original),
+            ..
+        } = function
+        {
+            // The freshly compiled adapter is private until published here.
+            // SAFETY: the root pins the named closure and its unique header.
+            unsafe {
+                (*(*root.ptr()).payload.closure_val).key_scope = *original as *const _;
+            }
+        }
+        let mut registry = live.0.borrow_mut();
+        registry
+            .originals
+            .insert(code, (key.clone(), Rc::downgrade(scope)));
+        registry.atom_callbacks.insert(key, root.clone());
+        Some(CompiledClosure(root, None))
     }
 
     pub(crate) fn method_callback(&mut self, method: &Value) -> Option<CompiledClosure> {

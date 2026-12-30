@@ -35,6 +35,7 @@ struct Bridge<'a, 'j> {
     env: Option<&'j crate::environment::Environment>,
     global: Option<&'a Value>,
     temporary: Option<&'a Value>,
+    atom_arguments: Vec<&'a Value>,
     other_callable: bool,
     has_cell: bool,
     allow_local: bool,
@@ -155,6 +156,8 @@ unsafe fn encode<'a>(value: &'a Value, syntax: &mut Bridge<'a, '_>) -> Option<*m
             let interpreter = syntax.jit.as_deref_mut()?;
             let f = if syntax.registry {
                 interpreter.registry_callback(value)?
+            } else if syntax.atom_arguments.contains(&value) {
+                interpreter.atom_callback(value)?
             } else {
                 let linked = if syntax.global.is_some() {
                     interpreter.global_callable(value)?
@@ -535,7 +538,17 @@ pub(crate) async fn invoke_closure(
     } else {
         Value::list(args)
     };
+    let atom_arguments = match (&jit, &input) {
+        (Some(i), Value::List(args)) => {
+            // SAFETY: the root pins the compiled entry, including the
+            // original code address of wide named functions.
+            let code = unsafe { (*(*f.0.ptr()).payload.closure_val).func_ptr } as usize;
+            i.jit.atom_arguments(code, args)
+        }
+        _ => Vec::new(),
+    };
     let mut syntax = Bridge {
+        atom_arguments,
         jit,
         registry,
         ..Default::default()
@@ -702,6 +715,10 @@ pub(crate) unsafe fn invoke_with_adapters(
         return JitCall::NotExecuted;
     }
     let mut syntax = Bridge {
+        atom_arguments: jit
+            .as_ref()
+            .map(|i| i.jit.atom_arguments(code_ptr as usize, args))
+            .unwrap_or_default(),
         registry: jit
             .as_ref()
             .is_some_and(|i| i.jit.stores_in_registry(code_ptr as usize)),

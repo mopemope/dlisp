@@ -172,13 +172,27 @@ pub fn local_cell(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
     Box::pin(async move { result })
 }
 
+// deref restores the evaluator identity for Map keys. Copying that
+// value to another Atom can reuse the already rooted, persistent entry.
+// No new closure is adapted by the interpreter's concurrency builtins.
+fn atom_value(value: &Value) -> Result<*mut DlispValue, String> {
+    if let Value::UserFunc {
+        env: Some(scope), ..
+    } = value
+        && let Some(f) = scope.borrow().live.stored_callback(value)
+    {
+        return Ok(f.0.ptr());
+    }
+    unsafe { to_runtime(value) }
+}
+
 pub fn atom_new(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
     let args = args.to_vec();
     Box::pin(async move {
         if args.len() != 1 {
             return Err("atom requires exactly 1 argument".to_string());
         }
-        let val = unsafe { to_runtime(&args[0])? };
+        let val = atom_value(&args[0])?;
         unsafe { from_runtime(dlisp_runtime::dlisp_atom_new(val)) }
     })
 }
@@ -206,8 +220,12 @@ pub fn reset(args: &[Value]) -> LocalBoxFuture<'static, BuiltinResult> {
             return Err("reset! requires exactly 2 arguments (atom value)".to_string());
         }
         let addr = require_atom(&args[0], "reset!")?;
-        let val = unsafe { to_runtime(&args[1])? };
+        let val = atom_value(&args[1])?;
         let stored = unsafe { dlisp_runtime::dlisp_atom_reset(handle_ptr(addr), val) };
+        // Keep the original function key on a successful copy, just like deref.
+        if stored == val && matches!(args[1], Value::UserFunc { .. }) {
+            return Ok(args[1].clone());
+        }
         unsafe { from_runtime(stored) }
     })
 }

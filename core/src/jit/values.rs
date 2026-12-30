@@ -226,7 +226,7 @@ impl Environment {
 }
 
 impl crate::interpreter::Interpreter {
-    fn prepare_method_helper(
+    fn prepare_retained_helper(
         &mut self,
         name: &str,
         value: &Value,
@@ -243,15 +243,17 @@ impl crate::interpreter::Interpreter {
             && std::rc::Rc::ptr_eq(scope, root)
             && root.borrow().linked_code(name).is_none()
         {
-            if !self.jit.stable_registry_callback(*code)
-                && let Some(callees) = self.jit.script_io_bindings.method_callees(*code)
-            {
-                // Bound recursive definitions before publishing any cycle.
+            let callees = self.jit.script_io_bindings.retained_callees(*code);
+            if let Some(callees) = &callees {
+                // A global can itself be an adapter with direct builtin
+                // links. Check its dependencies even when this edge is live.
                 let depth = depth.checked_sub(1)?;
                 for callee in callees {
-                    let function = root.borrow().get(&callee)?;
-                    self.prepare_method_helper(&callee, &function, root, depth)?;
+                    let function = root.borrow().get(callee)?;
+                    self.prepare_retained_helper(callee, &function, root, depth)?;
                 }
+            }
+            if callees.is_some() && !self.jit.stable_registry_callback(*code) {
                 let (f, linked) =
                     self.link_registry_helper(args, rest_param.as_ref(), body, root)?;
                 self.jit.publish(name, f, &mut root.borrow_mut()).ok()?;
@@ -271,13 +273,61 @@ impl crate::interpreter::Interpreter {
         Some(())
     }
 
+    pub(super) fn link_atom_callback(
+        &mut self,
+        function: &Value,
+        scope: &std::rc::Rc<std::cell::RefCell<Environment>>,
+    ) -> Option<(Root, usize)> {
+        let Value::UserFunc {
+            args,
+            rest_param,
+            body,
+            ..
+        } = function
+        else {
+            return None;
+        };
+        let used = super::script_io::dependencies(args, rest_param.as_ref(), body);
+        if used.indirect_call
+            || used.may_save_callback
+            || used.stores_in_registry
+            || used.streams_records
+        {
+            return None;
+        }
+        for name in used.names {
+            let value = scope.borrow().get(&name)?;
+            match value {
+                Value::UserFunc {
+                    jit_code: Some(code),
+                    ..
+                } => {
+                    self.jit.script_io_bindings.retained_callees(code)?;
+                    self.prepare_retained_helper(&name, &value, scope, 16)?;
+                }
+                Value::NativeFunc(_) => {
+                    let (builtin, _) = crate::builtins::TRACKED_COMPILED_BUILTINS
+                        .iter()
+                        .find(|(_, f)| value == Value::NativeFunc(*f))?;
+                    if *builtin == "deref" || super::retains_callback(builtin) {
+                        return None;
+                    }
+                }
+                _ if super::live::scalar(&value) && self.jit.has_global(&name, &scope.borrow()) => {
+                }
+                _ => return None,
+            }
+        }
+        self.link_registry_helper(args, rest_param.as_ref(), body, scope)
+    }
+
     pub(super) fn method_operator(
         &mut self,
         name: &str,
         value: &Value,
         root: &std::rc::Rc<std::cell::RefCell<Environment>>,
     ) -> Option<Value> {
-        self.prepare_method_helper(name, value, root, 16)?;
+        self.prepare_retained_helper(name, value, root, 16)?;
         let mut env = root.borrow_mut();
         // SAFETY: bind_slot uses a GC-traced JIT global. The wrapper loads
         // it on each call, so a later defun can replace the original target.
@@ -519,6 +569,11 @@ impl crate::interpreter::Interpreter {
         };
         let owner = scope;
         let scope = scope.borrow();
+        if jit_code.is_none()
+            && let Some(f) = scope.live.stored_callback(value)
+        {
+            return Some(Value::Compiled(f));
+        }
         // The core library can capture its own already compiled functions
         // before the final form has marked the module as loaded.
         let loading_core_function = self.jit.is_loading_library()

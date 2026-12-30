@@ -1924,3 +1924,98 @@ stdlib_test!(method_deref_does_not_snapshot_iteration_bindings, async {
     .await;
     assert_eq!(got.to_string(), "[:rejected :original [11 0] [11 1]]");
 });
+
+stdlib_test!(
+    atom_arguments_keep_the_body_and_follow_live_bindings,
+    async {
+        let (mut i, mut e) = setup();
+        eval_str(
+            r#"(require "clojure")
+           (defvar sink (atom nil))
+           (defvar count-writes (atom 0))
+           (defun plus () (+ 5 3))
+           (defun helper (x) (+ x 3))
+           (defun middle (x) (helper x))
+           (defun through () (middle 5))
+           (defun via (f)
+             (reset! count-writes (inc (deref count-writes)))
+             (reset! sink f))
+           (defun box-it (f) (atom f))
+           (defun wide (a b c d e f g h callback) (atom callback))
+           (defun read-it (a) ((deref a)))"#,
+            &mut i,
+            &mut e,
+        )
+        .await;
+        for name in ["via", "box-it", "wide", "read-it"] {
+            let mut root = e.borrow_mut();
+            let Some(Value::UserFunc { jit_code, body, .. }) = root.values.get_mut(name) else {
+                panic!("missing {name}");
+            };
+            assert!(jit_code.is_some(), "{name}");
+            body.clear();
+        }
+        let got = eval_str(
+            r#"(defvar returned (via plus))
+           (defvar boxed (box-it through))
+           (defvar other (wide 0 1 2 3 4 5 6 7 (lambda () (+ 6 4))))
+           (defvar before [(returned) ((deref sink)) (read-it boxed) (read-it other)])
+           (defun + (x y) (- x y))
+           (defvar changed [(plus) ((deref sink)) (read-it sink) (read-it boxed) (read-it other)])
+           (defun plus () 99)
+           (defun helper (x) 77)
+           [before changed (plus) (read-it sink) (read-it boxed) (deref count-writes)]"#,
+            &mut i,
+            &mut e,
+        )
+        .await;
+        assert_eq!(got.to_string(), "[[8 8 8 10] [2 2 2 2 2] 99 2 77 1]");
+    }
+);
+
+stdlib_test!(atom_arguments_forwarding_and_keys, async {
+    let (mut i, mut e) = setup();
+    eval_str(
+        r#"(require "clojure")
+           (defvar sink (atom nil))
+           (defvar second-sink (atom nil))
+           (defvar third-sink (atom nil))
+           (defun plus () (+ 5 3))
+           (defun via (dest f) (reset! dest f))
+           (defun forward (g) (via sink g))
+           (defun global-writer () (via second-sink plus))
+           (defun invoke-writer (writer f) (writer third-sink f))
+           (defun read-it (a) ((deref a)))
+           (defun lookup (a f) (get {f :ok} (deref a) :lost))
+           (defvar saved-keys {plus :ok})"#,
+        &mut i,
+        &mut e,
+    )
+    .await;
+    for name in ["via", "read-it", "lookup"] {
+        let mut root = e.borrow_mut();
+        let Some(Value::UserFunc { jit_code, body, .. }) = root.values.get_mut(name) else {
+            panic!("missing {name}");
+        };
+        assert!(jit_code.is_some(), "{name}");
+        body.clear();
+    }
+    let got = eval_str(
+        r#"(forward plus)
+           (global-writer)
+           (invoke-writer via plus)
+           (defvar copied (atom (deref sink)))
+           (defvar updated (atom nil))
+           (defvar check [(lookup sink plus)
+                          (get saved-keys (deref sink) :lost)
+                          (get saved-keys (reset! updated (deref sink)) :lost)
+                          (get saved-keys (deref updated) :lost)])
+           (defun + (x y) (- x y))
+           [check (read-it sink) (read-it second-sink) (read-it third-sink)
+                  (read-it copied) (read-it updated)]"#,
+        &mut i,
+        &mut e,
+    )
+    .await;
+    assert_eq!(got.to_string(), "[[:ok :ok :ok :ok] 2 2 2 2 2]");
+});

@@ -33,6 +33,7 @@ struct Dependencies {
     may_save_callback: bool,
     spawns: bool,
     stores_in_registry: bool,
+    atom_inputs: Vec<usize>,
     module: bool,
     exported: bool,
     touches_globals: bool,
@@ -50,6 +51,10 @@ pub(crate) fn retains_callback(name: &str) -> bool {
 }
 
 impl Dependencies {
+    fn writes_atom_argument(&self) -> bool {
+        !self.defined_in_library && !self.atom_inputs.is_empty()
+    }
+
     fn user_mutable_callback(&self) -> bool {
         self.user_deref || self.user_cell
     }
@@ -181,7 +186,7 @@ impl ScriptIoBindings {
 
     // Recompile pure helpers from their callees outwards. A pre-existing
     // direct edge (e.g. bump -> inc -> +) must not survive registration.
-    pub(super) fn method_callees(&self, code: usize) -> Option<Vec<String>> {
+    pub(super) fn retained_callees(&self, code: usize) -> Option<Vec<String>> {
         let registry = self.by_address.lock();
         let used = registry.get(&code)?;
         if used.may_save_callback
@@ -195,6 +200,7 @@ impl ScriptIoBindings {
             used.functions
                 .iter()
                 .map(|(name, _)| name.clone())
+                .chain(used.globals.iter().cloned())
                 .collect(),
         )
     }
@@ -250,6 +256,7 @@ impl ScriptIoBindings {
                     may_save_callback: symbols.may_save_callback,
                     spawns: symbols.spawns,
                     stores_in_registry: symbols.stores_in_registry,
+                    atom_inputs: symbols.atom_inputs.clone(),
                     module: name.starts_with(prefix),
                     ..Dependencies::default()
                 };
@@ -338,6 +345,16 @@ impl ScriptIoBindings {
             && used.touches_globals
             && argument_leaves(args).any(|v| matches!(v, Value::UserFunc { .. }));
         let standalone = !env.has_loaded_module("clojure");
+        // The writer itself can be a higher-order argument. As with
+        // named forwarding calls below, it needs its own argument bridge.
+        if !standalone
+            && argument_leaves(args).any(|value| {
+                matches!(value, Value::UserFunc { jit_code: Some(entry), .. }
+                if registry.get(entry).is_some_and(Dependencies::writes_atom_argument))
+            })
+        {
+            return Some(Fallback::ClosureStorage);
+        }
         // A local alias or apply can use a builtin in value position to
         // retain a function read from a global, even through a helper.
         let registry_write = retained || used.stores_in_registry;
@@ -450,10 +467,16 @@ impl ScriptIoBindings {
             return Some(reason);
         }
         while let Some((code, captured)) = pending.pop() {
-            if let Some(callee) = registry.get(&code)
-                && let Some(reason) = enqueue(callee, &captured.borrow(), &mut pending)
-            {
-                return Some(reason);
+            if let Some(callee) = registry.get(&code) {
+                // A compiled forwarding call skips the writer's argument
+                // bridge. Let the evaluator enter that writer directly,
+                // before any caller effects, even for a global function.
+                if !standalone && callee.writes_atom_argument() {
+                    return Some(Fallback::ClosureStorage);
+                }
+                if let Some(reason) = enqueue(callee, &captured.borrow(), &mut pending) {
+                    return Some(reason);
+                }
             }
         }
         None
@@ -624,6 +647,24 @@ fn argument_leaves(args: &[Value]) -> impl Iterator<Item = &Value> {
 }
 
 impl super::JIT {
+    pub(crate) fn atom_arguments<'a>(&self, code: usize, args: &'a [Value]) -> Vec<&'a Value> {
+        if !args.iter().any(|v| matches!(v, Value::UserFunc { .. })) {
+            return Vec::new();
+        }
+        let registry = self.script_io_bindings.by_address.lock();
+        let Some(used) = registry
+            .get(&code)
+            .filter(|used| used.writes_atom_argument())
+        else {
+            return Vec::new();
+        };
+        used.atom_inputs
+            .iter()
+            .filter_map(|&i| args.get(i))
+            .filter(|v| matches!(v, Value::UserFunc { .. }))
+            .collect()
+    }
+
     pub(crate) fn stores_in_registry(&self, code: usize) -> bool {
         self.script_io_bindings
             .by_address
