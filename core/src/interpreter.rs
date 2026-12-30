@@ -350,7 +350,9 @@ impl Interpreter {
                         };
                         env.borrow().check_definition(&name)?;
                         env.borrow_mut().set(name.clone(), macro_val);
-                        self.local_session.cycles.borrow_mut().scope(env);
+                        let mut cycles = self.local_session.cycles.borrow_mut();
+                        cycles.scope(env);
+                        env.borrow().publish_local_definition(&name, &mut cycles);
                         return Ok(Value::Symbol(name));
                     }
 

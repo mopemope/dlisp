@@ -31,6 +31,7 @@ pub trait SpecialForm {
 pub struct FormRegistry {
     map: HashMap<String, Rc<dyn SpecialForm>>,
     pub(crate) standard_defun: bool,
+    standard_bindings: bool,
 }
 
 impl FormRegistry {
@@ -38,6 +39,7 @@ impl FormRegistry {
         Self {
             map: HashMap::new(),
             standard_defun: false,
+            standard_bindings: false,
         }
     }
 
@@ -46,6 +48,7 @@ impl FormRegistry {
     where
         F: SpecialForm + 'static,
     {
+        self.standard_bindings = false;
         if name == "defun" {
             self.standard_defun =
                 std::any::TypeId::of::<F>() == std::any::TypeId::of::<DefunForm>();
@@ -89,6 +92,7 @@ impl SpecialForm for DefunForm {
         let res = crate::forms::defun::defun_with_explanation(
             &mut interpreter.jit,
             interpreter.script_batch.as_mut(),
+            interpreter.forms.standard_bindings,
             interpreter
                 .local_session
                 .jit_explanation
@@ -97,6 +101,10 @@ impl SpecialForm for DefunForm {
             args,
             env,
         );
+        if let Ok(Some(Value::Symbol(name))) = &res {
+            env.borrow()
+                .publish_local_definition(name, &mut interpreter.local_session.cycles.borrow_mut());
+        }
         Box::pin(async move { res })
     }
 }
@@ -184,7 +192,12 @@ impl SpecialForm for LambdaForm {
         {
             return Box::pin(async move { Err(err.into()) });
         }
-        let res = crate::forms::lambda::lambda(args, env);
+        // An extension can inspect arbitrary names or change binding rules.
+        let res = if interpreter.forms.standard_bindings {
+            crate::forms::lambda::lambda(args, env)
+        } else {
+            crate::forms::lambda::with_scope(args, env)
+        };
         Box::pin(async move { res })
     }
 }
@@ -700,5 +713,6 @@ pub fn standard_registry() -> FormRegistry {
     reg.register("export", crate::forms::modules::ExportForm);
     reg.register("try", TryCatchForm);
     reg.register("throw", ThrowForm);
+    reg.standard_bindings = true;
     reg
 }
